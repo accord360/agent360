@@ -119,3 +119,10 @@ events do not yet include model/tool transcripts. This scaffold must not host
 untrusted tools or production workloads.
 
 There are no Rig or LangChain dependencies. No cloud account is required.
+
+## Spec-driven development
+
+See [OPENSPEC.md](OPENSPEC.md) for OpenSpec tooling, the six shared workflow skills
+used by OpenCode, and artifact validation. Project constraints are configured in
+`openspec/config.yaml` at the repository root. Setup does not create a feature
+proposal or imply that the product roadmap is already specified or implemented.

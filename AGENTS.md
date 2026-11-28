@@ -61,3 +61,16 @@ cancellation, HTTP serving and GPUI integration remain deferred. Public status
 variants and version constants do not imply implemented workflows or stable
 compatibility guarantees. Document deferred wiring and limitations explicitly;
 do not present scaffolding as production durability or a completed product phase.
+
+## Spec-driven development
+
+OpenSpec uses the `spec-driven` schema in `openspec/config.yaml`. Shared workflow
+skills in `.agents/skills/openspec-*/` are intended for OpenCode and other clients
+that discover shared agent skills; there is no tool-specific skill copy.
+Read [docs/OPENSPEC.md](docs/OPENSPEC.md) for setup and workflow usage. Keep the
+product baseline in docs/PRODUCT.md and general documentation in docs/; use
+openspec/specs/ for accepted capability specifications and openspec/changes/ for
+change artifacts. Neither directory currently contains a feature specification.
+Use `openspec status --all --json` to inspect work and
+`openspec validate --all --strict --json --no-interactive` to check artifacts.
+These checks supplement, rather than replace, Rust verification.

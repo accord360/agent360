@@ -8,7 +8,7 @@ scaffold; the complete platform and Phase 1 journey are not implemented yet.
 
 - `apps/`: CLI executable, server API foundation and Studio view-data foundation.
 - `packages/`: contracts, SDK, harness, runtime, storage and provider libraries.
-- `docs/`: [product design](docs/PRODUCT.md) and [development guide](docs/DEVELOPMENT.md).
+- `docs/`: [product design](docs/PRODUCT.md), [development guide](docs/DEVELOPMENT.md), and [OpenSpec workflow](docs/OPENSPEC.md).
 
 ## Try it
 
