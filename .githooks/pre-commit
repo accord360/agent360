@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run from the workspace root, including when invoked manually from elsewhere.
+set -eu
+cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+
+printf '%s\n' 'Agent360: checking formatting...'
+cargo fmt --all -- --check
+printf '%s\n' 'Agent360: checking code...'
+cargo clippy --workspace --all-targets --locked -- -D warnings
+printf '%s\n' 'Agent360: running tests...'
+cargo test --workspace --locked --quiet

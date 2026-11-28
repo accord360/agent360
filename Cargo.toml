@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["apps/*", "packages/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+agent360-contracts = { path = "packages/contracts" }
+agent360-sdk = { path = "packages/sdk" }
+agent360-harness = { path = "packages/harness" }
+agent360-storage = { path = "packages/storage" }
+agent360-runtime = { path = "packages/runtime" }
+agent360-providers = { path = "packages/providers" }
+agent360-server = { path = "apps/server" }
+agent360-cli = { path = "apps/cli" }
+agent360-studio = { path = "apps/studio" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

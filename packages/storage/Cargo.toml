@@ -1,0 +1,11 @@
+[package]
+name = "agent360-storage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+agent360-contracts.workspace = true

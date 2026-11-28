@@ -1,0 +1,29 @@
+# Rust build output (including nested standalone crates).
+target/
+
+# Local credentials and environment overrides; keep shareable examples.
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+!.env.template
+/.cargo/credentials
+/.cargo/credentials.toml
+/.secrets/
+/agent360.local.toml
+
+# Local runtime state and artifacts.
+/.agent360/
+
+# OS and editor transient files.
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+.idea/
+*.swp
+*.swo
+*~
+
+# Cargo.lock is intentionally tracked for repeatable application builds.

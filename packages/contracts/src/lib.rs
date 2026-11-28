@@ -1,0 +1,104 @@
+//! Agent360-owned, versioned contracts. No provider credentials belong in messages.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fmt;
+
+pub const API_VERSION: &str = "v1";
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error(pub String);
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for Error {}
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub content: String,
+    pub tool_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelRequest {
+    pub model: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolDefinition>,
+    /// Explicit provider-specific options; never store credentials here.
+    pub extensions: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ModelResponse {
+    Text { text: String },
+    ToolCall { name: String, arguments: Value },
+}
+
+/// Synchronous text-only bootstrap interface; streaming and async are deferred.
+pub trait ModelProvider {
+    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse>;
+}
+
+pub trait Tool {
+    fn definition(&self) -> ToolDefinition;
+    fn invoke(&self, arguments: Value) -> Result<Value>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Queued,
+    Running,
+    WaitingForInput,
+    WaitingForApproval,
+    Paused,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunEvent {
+    pub sequence: u64,
+    pub status: RunStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunRecord {
+    pub schema_version: u32,
+    pub id: String,
+    pub status: RunStatus,
+    pub input: String,
+    pub output: Option<String>,
+    pub error: Option<String>,
+    pub events: Vec<RunEvent>,
+}
+
+/// Lifecycle storage only. Implementations must atomically compare the sequence,
+/// update the snapshot, and append the next event. This is not a worker lease API.
+pub trait RunStore {
+    fn create(&self, run: RunRecord) -> Result<()>;
+    fn get(&self, id: &str) -> Result<RunRecord>;
+    fn save(&self, expected_sequence: u64, run: RunRecord) -> Result<()>;
+}
