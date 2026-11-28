@@ -1,0 +1,25 @@
+# Send only workspace manifests, source and required packaged resources.
+# Keep this at the root so classic Docker builders also apply it.
+**
+!Cargo.toml
+!Cargo.lock
+!apps/
+!apps/**/
+!apps/**/Cargo.toml
+!apps/**/*.rs
+!apps/**/*.py
+!apps/**/requirements.lock
+!packages/
+!packages/**/
+!packages/**/Cargo.toml
+!packages/**/*.rs
+!packages/**/*.py
+!packages/**/*.sql
+
+# Exclude local output and credentials even inside a source directory.
+**/target
+**/.env*
+**/.secrets
+**/.aws
+**/credentials
+**/credentials.toml

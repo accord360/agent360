@@ -8,5 +8,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-agent360-contracts.workspace = true
+agent360-core.workspace = true
 serde_json.workspace = true

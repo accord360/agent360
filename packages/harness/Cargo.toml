@@ -8,5 +8,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-agent360-contracts.workspace = true
-agent360-sdk.workspace = true
+agent360-core.workspace = true

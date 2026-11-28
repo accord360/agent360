@@ -14,16 +14,19 @@ This repository is an initial scaffold, not the complete Phase 1 implementation.
 ## Layout and boundaries
 
 - `apps/cli/`: runnable CLI and local integration tests.
-- `apps/server/`: transport-neutral run-read API library; no HTTP listener yet.
+- `apps/examples/`: category directory; sales-agent/ is a runnable application crate.
+- `apps/server/`: application API library with Axum startup and optional Slack transports.
 - `apps/studio/`: connection and view-data library; no GPUI window yet.
-- `packages/`: reusable contracts, SDK, harness, runtime, storage and providers.
+- `packages/`: reusable core, SDK, harness, runtime, storage and provider libraries.
 - `docs/`: product and development documentation; keep the root README concise.
 - `.githooks/pre-commit`: repository-local formatting, lint and test checks.
 
-Keep public contracts provider-independent, the harness focused on the model/tool
-loop, and runtime lifecycle/storage responsibilities separate. Wire adapters in
-the application. Studio is an independent API client, not a database writer or
-owner of server execution.
+Keep public contracts in agent360-core provider-independent. The default harness
+owns Agent configuration and the model/tool loop. Runtime uses core Executor and
+RunStore traits and must not depend on the SDK or default harness. The SDK
+Agent360Harness owns named registrations and a shared runtime/store; CLI and
+server adapters use that root. Keep transport settings with adapters. Studio is
+an independent API client, not a database writer or owner of server execution.
 
 ## Development checks
 
@@ -56,8 +59,9 @@ and local runtime state out of source control.
 
 Preserve the requested task scope and update documentation when behavior changes.
 The demo currently uses a deterministic fixture provider, typed echo tool and
-in-memory lifecycle storage. Real providers, persistent recovery, streaming,
-cancellation, HTTP serving and GPUI integration remain deferred. Public status
+in-memory lifecycle storage. Real model providers, model-token streaming, cancellation and GPUI integration
+remain deferred. Workflow, approval, SQLite/PostgreSQL, scoped memory and API startup
+now have initial implementations; see docs/APPLICATION.md for precise limits. Public status
 variants and version constants do not imply implemented workflows or stable
 compatibility guarantees. Document deferred wiring and limitations explicitly;
 do not present scaffolding as production durability or a completed product phase.
@@ -70,7 +74,10 @@ that discover shared agent skills; there is no tool-specific skill copy.
 Read [docs/OPENSPEC.md](docs/OPENSPEC.md) for setup and workflow usage. Keep the
 product baseline in docs/PRODUCT.md and general documentation in docs/; use
 openspec/specs/ for accepted capability specifications and openspec/changes/ for
-change artifacts. Neither directory currently contains a feature specification.
+change artifacts. The `harness-neutral-core`, `application-registry` and `agent-platform-foundation`
+changes cover core/application composition and the implemented platform foundation. Accepted main specs remain empty
+until changes are reviewed and synced or archived. Read docs/APPLICATION.md for
+the implemented root API and its deferred capabilities.
 Use `openspec status --all --json` to inspect work and
 `openspec validate --all --strict --json --no-interactive` to check artifacts.
 These checks supplement, rather than replace, Rust verification.

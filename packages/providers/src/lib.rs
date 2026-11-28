@@ -1,5 +1,5 @@
 //! Provider adapter boundary. EchoProvider is a deterministic fixture, not an LLM.
-use agent360_contracts::{Error, ModelProvider, ModelRequest, ModelResponse, Result, Role};
+use agent360_core::{Error, ModelProvider, ModelRequest, ModelResponse, Result, Role};
 
 pub struct EchoProvider;
 impl ModelProvider for EchoProvider {

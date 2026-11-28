@@ -73,9 +73,12 @@ openspec status --all --json
 openspec validate --all --strict --json --no-interactive
 ```
 
-`openspec/specs/` and `openspec/changes/` are intentionally empty apart from
-tracking placeholders. Validation currently reports zero items, not conformance
-of Agent360 to its product design. Once a change exists, use
+The changes `harness-neutral-core`, `application-registry` and
+`agent-platform-foundation` cover the core paths, application composition and
+implemented graph/dispatch/recovery/startup foundation. The umbrella tasks record
+verified checks and explicit unverified live integrations. Main `openspec/specs/` remain empty until a
+reviewed change is synced or archived. Validation checks the scoped artifacts, not
+conformance of the entire platform to its product design. Use
 `openspec status --change <change-name>` and `openspec validate <change-name> --strict`
 to inspect it. OpenSpec validation checks artifacts; the Rust formatting, Clippy
 and test checks still run separately through `.githooks/pre-commit`.

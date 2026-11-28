@@ -1,4 +1,4 @@
-//! Agent360-owned, versioned contracts. No provider credentials belong in messages.
+//! Harness-independent public Agent360 foundation. No provider credentials belong in messages.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
@@ -56,11 +56,11 @@ pub enum ModelResponse {
 }
 
 /// Synchronous text-only bootstrap interface; streaming and async are deferred.
-pub trait ModelProvider {
+pub trait ModelProvider: Send + Sync {
     fn complete(&self, request: &ModelRequest) -> Result<ModelResponse>;
 }
 
-pub trait Tool {
+pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
     fn invoke(&self, arguments: Value) -> Result<Value>;
 }
@@ -97,8 +97,37 @@ pub struct RunRecord {
 
 /// Lifecycle storage only. Implementations must atomically compare the sequence,
 /// update the snapshot, and append the next event. This is not a worker lease API.
-pub trait RunStore {
+pub trait RunStore: Send + Sync {
+    /// Optional execution/conversation state capability; custom stores may omit it.
+    fn state_store(&self) -> Option<&dyn StateStore> {
+        None
+    }
     fn create(&self, run: RunRecord) -> Result<()>;
     fn get(&self, id: &str) -> Result<RunRecord>;
     fn save(&self, expected_sequence: u64, run: RunRecord) -> Result<()>;
 }
+
+mod tools;
+pub use tools::TypedTool;
+
+/// Minimal synchronous text execution seam for any harness.
+///
+/// The executor binds its own configuration, providers and tools. Calling this
+/// directly does not record a run or provide durability. Errors are execution
+/// failures; panics are not caught. Async, streaming and cancellation are deferred.
+pub trait Executor: Send + Sync {
+    fn execute_report(&self, input: &str, context: &Invocation) -> ExecutionReport {
+        ExecutionReport {
+            result: self.execute_with_context(input, context),
+            tools: vec![],
+        }
+    }
+    fn execute_with_context(&self, input: &str, _: &Invocation) -> Result<String> {
+        self.execute(input)
+    }
+    fn execute(&self, input: &str) -> Result<String>;
+}
+
+pub mod platform;
+pub use platform::*;
+pub mod telemetry;

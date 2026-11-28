@@ -1,7 +1,6 @@
-use agent360_contracts::{Error, Result, RunStatus, ToolDefinition};
+use agent360_core::{Error, Result, RunStatus, ToolDefinition};
 use agent360_providers::EchoProvider;
-use agent360_runtime::Runtime;
-use agent360_sdk::{Agent, TypedTool};
+use agent360_sdk::{Agent, Agent360Harness, TypedTool};
 use agent360_server::RunApi;
 use agent360_storage::MemoryRunStore;
 use serde::Deserialize;
@@ -47,9 +46,10 @@ fn run() -> Result<()> {
                 "Use the echo tool, then report its output.",
                 "fixture/echo",
             );
-            let runtime = Runtime::new(MemoryRunStore::default());
-            let run = runtime.run("demo-1", &agent, &EchoProvider, &[&tool], input)?;
-            let api = RunApi::new(runtime.store());
+            let mut app = Agent360Harness::new(MemoryRunStore::default());
+            app.register_agent("demo", agent, &EchoProvider, vec![&tool])?;
+            let run = app.run("demo", "demo-1", input)?;
+            let api = RunApi::new(&app);
             let snapshot = api.get_run(&run.id)?;
             println!(
                 "{}",

@@ -1,0 +1,184 @@
+//! Shared contracts for typed graph tasks and versioned state capabilities.
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{marker::PhantomData, sync::Arc};
+
+type Validator = dyn Fn(&Value) -> Result<()> + Send + Sync;
+#[derive(Clone)]
+pub struct Contract {
+    pub name: String,
+    validate: Arc<Validator>,
+}
+impl Contract {
+    pub fn typed<T: DeserializeOwned>() -> Self {
+        Self {
+            name: std::any::type_name::<T>().into(),
+            validate: Arc::new(|v| {
+                serde_json::from_value::<T>(v.clone())
+                    .map(|_| ())
+                    .map_err(|e| Error(format!("contract violation: {e}")))
+            }),
+        }
+    }
+    pub fn validate(&self, value: &Value) -> Result<()> {
+        (self.validate)(value)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VersionedState {
+    pub revision: u64,
+    pub value: Value,
+}
+/// Atomic snapshot capability. Scope is a structured caller-owned namespace.
+/// compare_exchange(None) creates only; Some(revision) updates only that revision.
+pub trait StateStore: Send + Sync {
+    fn list(&self, _scope: &str) -> Result<Vec<(String, VersionedState)>> {
+        Err(Error("state enumeration capability unavailable".into()))
+    }
+    fn load(&self, scope: &str, key: &str) -> Result<Option<VersionedState>>;
+    fn compare_exchange(
+        &self,
+        scope: &str,
+        key: &str,
+        expected: Option<u64>,
+        value: Value,
+    ) -> Result<u64>;
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Invocation {
+    #[serde(skip)]
+    pub trace: Option<crate::telemetry::TraceContext>,
+    #[serde(default)]
+    pub delegation: Vec<String>,
+    #[serde(default)]
+    pub durable: bool,
+    #[serde(default)]
+    pub workflow_stack: Vec<String>,
+    pub application: String,
+    pub caller: String,
+    #[serde(default)]
+    pub user_id: Option<String>,
+    pub conversation: Option<String>,
+    pub addressed_agent: Option<String>,
+    pub author: Option<String>,
+    pub run_id: String,
+    pub step_id: String,
+    #[serde(default)]
+    pub attempt: u32,
+    pub parent_step: Option<String>,
+    #[serde(default)]
+    pub parent_run: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ComponentCall {
+    Agent { key: String },
+    Tool { key: String },
+    Workflow { key: String },
+    Model { provider: String, model: String },
+    Delegate { parent: String, target: String },
+    Mcp { server: String, tool: String },
+    Remember { agent: String },
+}
+#[derive(Debug, Clone)]
+pub enum TaskOutcome {
+    Completed(Value),
+    Awaiting { child_run: String },
+}
+pub trait StepHost: Send + Sync {
+    fn call(
+        &self,
+        target: &ComponentCall,
+        input: Value,
+        context: &Invocation,
+    ) -> Result<TaskOutcome>;
+}
+pub trait GraphTask: Send + Sync {
+    fn references(&self) -> Vec<ComponentCall> {
+        vec![]
+    }
+    fn execute(
+        &self,
+        input: Value,
+        host: &dyn StepHost,
+        context: &Invocation,
+    ) -> Result<TaskOutcome>;
+}
+pub struct TypedTask<I, O, F> {
+    execute: F,
+    marker: PhantomData<fn(I) -> O>,
+}
+impl<I: DeserializeOwned, O: Serialize, F: Fn(I) -> Result<O> + Send + Sync> TypedTask<I, O, F> {
+    pub fn new(execute: F) -> Self {
+        Self {
+            execute,
+            marker: PhantomData,
+        }
+    }
+}
+impl<I: DeserializeOwned, O: Serialize, F: Fn(I) -> Result<O> + Send + Sync> GraphTask
+    for TypedTask<I, O, F>
+{
+    fn execute(&self, input: Value, _: &dyn StepHost, _: &Invocation) -> Result<TaskOutcome> {
+        let input =
+            serde_json::from_value(input).map_err(|e| Error(format!("invalid step input: {e}")))?;
+        serde_json::to_value((self.execute)(input)?)
+            .map(TaskOutcome::Completed)
+            .map_err(|e| Error(format!("invalid step output: {e}")))
+    }
+}
+/// Narrow externally supplied MCP transport. Registration is not protocol conformance.
+pub trait McpServer: Send + Sync {
+    fn tools(&self) -> Result<Vec<crate::ToolDefinition>>;
+    fn invoke(&self, tool: &str, arguments: Value, idempotency_key: &str) -> Result<Value>;
+}
+
+impl<T: StateStore + ?Sized> StateStore for Arc<T> {
+    fn list(&self, scope: &str) -> Result<Vec<(String, VersionedState)>> {
+        (**self).list(scope)
+    }
+    fn load(&self, scope: &str, key: &str) -> Result<Option<VersionedState>> {
+        (**self).load(scope, key)
+    }
+    fn compare_exchange(
+        &self,
+        scope: &str,
+        key: &str,
+        expected: Option<u64>,
+        value: Value,
+    ) -> Result<u64> {
+        (**self).compare_exchange(scope, key, expected, value)
+    }
+}
+impl<T: crate::RunStore + ?Sized> crate::RunStore for Arc<T> {
+    fn state_store(&self) -> Option<&dyn StateStore> {
+        (**self).state_store()
+    }
+    fn create(&self, run: crate::RunRecord) -> Result<()> {
+        (**self).create(run)
+    }
+    fn get(&self, id: &str) -> Result<crate::RunRecord> {
+        (**self).get(id)
+    }
+    fn save(&self, sequence: u64, run: crate::RunRecord) -> Result<()> {
+        (**self).save(sequence, run)
+    }
+}
+
+/// A call/result pair is one history item so trimming never splits the pair.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolExchange {
+    pub call_id: String,
+    pub tool: String,
+    pub arguments: Value,
+    pub result: Option<Value>,
+    pub error: Option<String>,
+}
+#[derive(Debug)]
+pub struct ExecutionReport {
+    pub result: Result<String>,
+    pub tools: Vec<ToolExchange>,
+}

@@ -1,5 +1,5 @@
 [package]
-name = "agent360-contracts"
+name = "agent360-core"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -10,3 +10,5 @@ workspace = true
 [dependencies]
 serde_json.workspace = true
 serde.workspace = true
+tracing = "0.1.44"
+getrandom = "0.4"

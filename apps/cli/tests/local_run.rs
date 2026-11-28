@@ -1,10 +1,9 @@
-use agent360_contracts::{
+use agent360_core::{
     ModelProvider, ModelRequest, ModelResponse, Result, RunStatus, RunStore, ToolDefinition,
 };
 use agent360_providers::EchoProvider;
 use agent360_runtime::Runtime;
-use agent360_sdk::{Agent, TypedTool};
-use agent360_server::RunApi;
+use agent360_sdk::{Agent, Executor, Harness, TypedTool};
 use agent360_storage::MemoryRunStore;
 use serde::Deserialize;
 
@@ -26,8 +25,18 @@ fn local_tool_run_is_inspectable_and_rejects_stale_updates() {
     );
     let runtime = Runtime::new(MemoryRunStore::default());
     let agent = Agent::new("test", "Echo", "fixture/echo");
+    assert_eq!(
+        Harness::new(&agent, &EchoProvider, &[&tool])
+            .execute("hello")
+            .unwrap(),
+        "Echo tool returned: \"hello\""
+    );
     let run = runtime
-        .run("one", &agent, &EchoProvider, &[&tool], "hello")
+        .run(
+            "one",
+            &Harness::new(&agent, &EchoProvider, &[&tool]),
+            "hello",
+        )
         .unwrap();
     assert_eq!(run.status, RunStatus::Succeeded);
     assert_eq!(run.output.as_deref(), Some("Echo tool returned: \"hello\""));
@@ -42,14 +51,15 @@ fn local_tool_run_is_inspectable_and_rejects_stale_updates() {
             (3, RunStatus::Succeeded)
         ]
     );
-    assert_eq!(
-        RunApi::new(runtime.store()).get_run("one").unwrap().output,
-        run.output
-    );
+    assert_eq!(runtime.store().get("one").unwrap().output, run.output);
     assert!(runtime.store().save(1, run).is_err());
     assert!(
         runtime
-            .run("one", &agent, &EchoProvider, &[&tool], "again")
+            .run(
+                "one",
+                &Harness::new(&agent, &EchoProvider, &[&tool]),
+                "again"
+            )
             .is_err()
     );
 }
@@ -78,9 +88,11 @@ fn malformed_tool_input_is_recorded_as_a_failed_run() {
     let run = runtime
         .run(
             "bad",
-            &Agent::new("test", "Echo", "fixture"),
-            &MalformedProvider,
-            &[&tool],
+            &Harness::new(
+                &Agent::new("test", "Echo", "fixture"),
+                &MalformedProvider,
+                &[&tool],
+            ),
             "hello",
         )
         .unwrap();
@@ -98,7 +110,11 @@ fn model_call_budget_stops_a_run() {
     agent.max_model_calls = 0;
     let runtime = Runtime::new(MemoryRunStore::default());
     let run = runtime
-        .run("limited", &agent, &EchoProvider, &[], "hello")
+        .run(
+            "limited",
+            &Harness::new(&agent, &EchoProvider, &[]),
+            "hello",
+        )
         .unwrap();
     assert_eq!(run.status, RunStatus::Failed);
     assert_eq!(run.error.as_deref(), Some("model call limit reached"));

@@ -1,0 +1,1128 @@
+use crate::{Agent360Harness, ComponentKind, constants};
+use agent360_core::{
+    Error, Invocation, Message, ModelRequest, ModelResponse, Result, Role, RunStatus, RunStore,
+    StateStore, telemetry,
+};
+use agent360_runtime::graph::GraphRun;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, str::FromStr, sync::Arc};
+
+/// Construct only after the host application has verified its own user identity.
+#[derive(Debug, Clone)]
+pub struct VerifiedCaller {
+    id: String,
+}
+impl VerifiedCaller {
+    pub fn new(id: impl Into<String>) -> Result<Self> {
+        let id = id.into();
+        if id.trim().is_empty() {
+            return Err(Error("verified caller must not be blank".into()));
+        }
+        Ok(Self { id })
+    }
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatSurface {
+    Web,
+    Slack,
+}
+#[derive(Debug, Clone)]
+pub enum Trigger {
+    UserMessage,
+    Webhook,
+    Cron { expression: String },
+}
+pub struct Binding {
+    pub trigger: String,
+    pub target: Option<String>,
+    pub workflow: String,
+    pub translate: fn(Value) -> Result<Value>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncomingEvent {
+    pub trigger: String,
+    pub event_id: String,
+    pub target: Option<String>,
+    pub surface: Option<String>,
+    pub thread: Option<String>,
+    pub conversation: Option<String>,
+    pub payload: Value,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationMessage {
+    pub id: String,
+    pub target: String,
+    pub author: String,
+    pub content: Value,
+    pub run_id: String,
+    pub parent_step: Option<String>,
+    #[serde(default)]
+    pub author_user: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Conversation {
+    pub id: String,
+    pub application: String,
+    pub caller: String,
+    pub default_target: String,
+    #[serde(default)]
+    pub user_id: Option<String>,
+    pub messages: Vec<ConversationMessage>,
+    #[serde(default)]
+    pub history: Vec<ConversationHistory>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConversationHistory {
+    Message {
+        message: ConversationMessage,
+    },
+    Tool {
+        id: String,
+        agent: String,
+        run_id: String,
+        step_id: String,
+        #[serde(default)]
+        attempt: u32,
+        exchange: agent360_core::ToolExchange,
+    },
+}
+type ToolRedactor = dyn Fn(&mut agent360_core::ToolExchange) + Send + Sync;
+#[derive(Clone)]
+pub struct ToolHistoryPolicy {
+    pub enabled: bool,
+    pub keep_arguments: bool,
+    pub keep_results: bool,
+    pub redactor: Option<Arc<ToolRedactor>>,
+}
+impl Default for ToolHistoryPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            keep_arguments: true,
+            keep_results: true,
+            redactor: None,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DispatchResult {
+    pub run: GraphRun,
+    pub conversation: Option<String>,
+    pub messages: Vec<ConversationMessage>,
+}
+#[derive(Clone)]
+pub enum AgentStrategy {
+    DefaultLoop,
+    Router { provider: String, model: String },
+    Workflow { key: String },
+}
+#[derive(Clone)]
+pub struct LongTermMemory {
+    pub retention_seconds: u64,
+    pub max_entries: usize,
+    pub retrieve_limit: usize,
+    pub write_after_reply: bool,
+}
+#[derive(Clone)]
+pub struct AgentPolicy {
+    pub surfaces: BTreeSet<String>,
+    pub allowed_subagents: BTreeSet<String>,
+    pub short_term_messages: usize,
+    pub tool_history: ToolHistoryPolicy,
+    pub long_term: Option<LongTermMemory>,
+    pub strategy: AgentStrategy,
+}
+impl Default for AgentPolicy {
+    fn default() -> Self {
+        Self {
+            surfaces: BTreeSet::new(),
+            allowed_subagents: BTreeSet::new(),
+            short_term_messages: 0,
+            tool_history: ToolHistoryPolicy::default(),
+            long_term: None,
+            strategy: AgentStrategy::DefaultLoop,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryEntry {
+    pub id: String,
+    pub created_seconds: u64,
+    pub content: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    workflow: String,
+    workflow_version: String,
+    release: String,
+    run_id: String,
+    conversation: Option<String>,
+    input: Value,
+    payload: Value,
+}
+fn state_key(parts: &[&str]) -> String {
+    serde_json::to_string(parts).expect("string tuple serialization")
+}
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn mutate<T: Serialize + for<'de> Deserialize<'de>>(
+    store: &dyn StateStore,
+    scope: &str,
+    key: &str,
+    initial: impl Fn() -> T,
+    edit: impl Fn(&mut T) -> Result<()>,
+) -> Result<T> {
+    for _ in 0..16 {
+        let saved = store.load(scope, key)?;
+        let mut state = match &saved {
+            Some(s) => serde_json::from_value(s.value.clone()).map_err(|e| Error(e.to_string()))?,
+            None => initial(),
+        };
+        edit(&mut state)?;
+        match store.compare_exchange(
+            scope,
+            key,
+            saved.as_ref().map(|s| s.revision),
+            serde_json::to_value(&state).map_err(|e| Error(e.to_string()))?,
+        ) {
+            Ok(_) => return Ok(state),
+            Err(e) if e.0 == "stale state revision" => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Error("state contention limit exceeded".into()))
+}
+impl<S: RunStore> Agent360Harness<'_, S> {
+    pub fn set_conversation_store(&mut self, store: Arc<dyn StateStore>) {
+        self.conversations = Some(store)
+    }
+    pub fn set_memory_store(&mut self, store: Arc<dyn StateStore>) {
+        self.memory = Some(store)
+    }
+    pub fn register_surface(&mut self, key: impl Into<String>, surface: ChatSurface) -> Result<()> {
+        let key = key.into();
+        if key.trim().is_empty() || self.surfaces.contains_key(&key) {
+            return Err(Error("blank or duplicate surface".into()));
+        }
+        self.surfaces.insert(key, surface);
+        Ok(())
+    }
+    pub fn register_trigger(&mut self, key: impl Into<String>, trigger: Trigger) -> Result<()> {
+        let key = key.into();
+        if key.trim().is_empty() || self.triggers.contains_key(&key) {
+            return Err(Error("blank or duplicate trigger".into()));
+        }
+        if let Trigger::Cron { expression } = &trigger {
+            cron::Schedule::from_str(expression).map_err(|e| Error(e.to_string()))?;
+        }
+        self.triggers.insert(key, trigger);
+        Ok(())
+    }
+    pub fn bind(&mut self, binding: Binding) -> Result<()> {
+        let key = (binding.trigger.clone(), binding.target.clone());
+        if self.bindings.contains_key(&key) {
+            return Err(Error("duplicate trigger/agent binding".into()));
+        }
+        self.bindings.insert(key, binding);
+        Ok(())
+    }
+    /// Check whether a registered agent handles this user-message trigger and surface.
+    pub fn has_chat_binding(&self, agent: &str, surface: &str, trigger: &str) -> bool {
+        matches!(self.triggers.get(trigger), Some(Trigger::UserMessage))
+            && self
+                .policies
+                .get(agent)
+                .is_some_and(|policy| policy.surfaces.contains(surface))
+            && self
+                .bindings
+                .contains_key(&(trigger.into(), Some(agent.into())))
+    }
+
+    pub fn set_agent_policy(&mut self, key: &str, policy: AgentPolicy) -> Result<()> {
+        if !self
+            .components()
+            .iter()
+            .any(|c| c.key == key && c.kind == ComponentKind::Agent)
+        {
+            return Err(Error("agent policy target not found".into()));
+        }
+        self.policies.insert(key.into(), policy);
+        Ok(())
+    }
+    pub(crate) fn validate_dispatch(&self) -> Result<()> {
+        for policy in self.policies.values() {
+            if policy
+                .surfaces
+                .iter()
+                .any(|key| !self.surfaces.contains_key(key))
+                || policy.allowed_subagents.iter().any(|key| {
+                    !self
+                        .components()
+                        .iter()
+                        .any(|c| c.key == key && c.kind == ComponentKind::Agent)
+                })
+            {
+                return Err(Error("unresolved agent surface/subagent policy".into()));
+            }
+            match &policy.strategy {
+                AgentStrategy::Router { provider, .. }
+                    if !self.providers.contains_key(provider) =>
+                {
+                    return Err(Error("router provider not found".into()));
+                }
+                AgentStrategy::Workflow { key } if !self.workflows.contains_key(key) => {
+                    return Err(Error("agent workflow not found".into()));
+                }
+                _ => {}
+            }
+        }
+        for binding in self.bindings.values() {
+            let trigger = self
+                .triggers
+                .get(&binding.trigger)
+                .ok_or_else(|| Error("binding trigger not found".into()))?;
+            if !self.workflows.contains_key(&binding.workflow) {
+                return Err(Error("binding workflow not found".into()));
+            }
+            match trigger {
+                Trigger::UserMessage => {
+                    if !binding.target.as_ref().is_some_and(|target| {
+                        self.components()
+                            .iter()
+                            .any(|c| c.key == target && c.kind == ComponentKind::Agent)
+                    }) {
+                        return Err(Error(
+                            "message binding requires a registered target agent".into(),
+                        ));
+                    }
+                }
+                _ if binding.target.is_some() => {
+                    return Err(Error(
+                        "webhook/cron binding must not require an agent target".into(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    pub fn conversation(&self, caller: &VerifiedCaller, id: &str) -> Result<Conversation> {
+        let store = self
+            .conversations
+            .as_deref()
+            .ok_or_else(|| Error("conversation storage not configured".into()))?;
+        let saved = store
+            .load(
+                constants::CONVERSATION_SCOPE,
+                &state_key(&[&self.settings.application, caller.id(), id]),
+            )?
+            .ok_or_else(|| Error("conversation not found in caller scope".into()))?;
+        serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))
+    }
+    /// Explicit linking is a host operation after verifying the same caller's identities.
+    pub fn link_surface(
+        &self,
+        caller: &VerifiedCaller,
+        conversation: &str,
+        surface: &str,
+        thread: &str,
+    ) -> Result<()> {
+        self.conversation(caller, conversation)?;
+        if !self.surfaces.contains_key(surface) {
+            return Err(Error("surface not found".into()));
+        }
+        let store = self
+            .conversations
+            .as_deref()
+            .ok_or_else(|| Error("conversation storage not configured".into()))?;
+        let key = state_key(&[&self.settings.application, caller.id(), surface, thread]);
+        let existing = store.load(constants::SURFACE_MAPPING_SCOPE, &key)?;
+        if existing
+            .as_ref()
+            .is_some_and(|s| s.value != json!(conversation))
+        {
+            return Err(Error(
+                "surface already linked to another conversation".into(),
+            ));
+        }
+        if existing.is_none() {
+            store.compare_exchange(
+                constants::SURFACE_MAPPING_SCOPE,
+                &key,
+                None,
+                json!(conversation),
+            )?;
+        }
+        Ok(())
+    }
+    fn append_message(
+        &self,
+        caller: &VerifiedCaller,
+        id: &str,
+        message: ConversationMessage,
+    ) -> Result<()> {
+        let store = self
+            .conversations
+            .as_deref()
+            .ok_or_else(|| Error("conversation storage not configured".into()))?;
+        let key = state_key(&[&self.settings.application, caller.id(), id]);
+        self.conversation(caller, id)?;
+        mutate(
+            store,
+            constants::CONVERSATION_SCOPE,
+            &key,
+            || unreachable!("conversation checked above"),
+            |c: &mut Conversation| {
+                if !c.messages.iter().any(|m| m.id == message.id) {
+                    c.messages.push(message.clone());
+                    c.history.push(ConversationHistory::Message {
+                        message: message.clone(),
+                    });
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+    fn append_tool_history(
+        &self,
+        caller: &VerifiedCaller,
+        id: &str,
+        agent: &str,
+        context: &Invocation,
+        exchange: agent360_core::ToolExchange,
+    ) -> Result<()> {
+        let store = self
+            .conversations
+            .as_deref()
+            .ok_or_else(|| Error("conversation storage not configured".into()))?;
+        let key = state_key(&[&self.settings.application, caller.id(), id]);
+        let item_id = format!(
+            "{}/{}/{}/{}/{}",
+            context.run_id, agent, context.step_id, context.attempt, exchange.call_id
+        );
+        mutate(
+            store,
+            constants::CONVERSATION_SCOPE,
+            &key,
+            || unreachable!("conversation exists"),
+            |c: &mut Conversation| {
+                if !c
+                    .history
+                    .iter()
+                    .any(|item| matches!(item,ConversationHistory::Tool{id,..} if id==&item_id))
+                {
+                    c.history.push(ConversationHistory::Tool {
+                        id: item_id.clone(),
+                        agent: agent.into(),
+                        run_id: context.run_id.clone(),
+                        step_id: context.step_id.clone(),
+                        attempt: context.attempt,
+                        exchange: exchange.clone(),
+                    });
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+    pub fn dispatch(
+        &self,
+        event: IncomingEvent,
+        caller: &VerifiedCaller,
+        trusted_traceparent: Option<&str>,
+    ) -> Result<DispatchResult> {
+        self.dispatch_mode(event, caller, trusted_traceparent, false)
+    }
+    /// Durably accept a delivery without executing task code, suitable for fast transport ACK.
+    pub fn enqueue_event(
+        &self,
+        event: IncomingEvent,
+        caller: &VerifiedCaller,
+        trusted_traceparent: Option<&str>,
+    ) -> Result<DispatchResult> {
+        self.dispatch_mode(event, caller, trusted_traceparent, true)
+    }
+    fn dispatch_mode(
+        &self,
+        event: IncomingEvent,
+        caller: &VerifiedCaller,
+        trusted_traceparent: Option<&str>,
+        enqueue_only: bool,
+    ) -> Result<DispatchResult> {
+        self.validate()?;
+        if event.event_id.trim().is_empty() {
+            return Err(Error("event ID must not be blank".into()));
+        }
+        let trigger = self
+            .triggers
+            .get(&event.trigger)
+            .ok_or_else(|| Error("trigger not found".into()))?;
+        let mut target = event.target.clone();
+        let mut conversation = None;
+        if matches!(trigger, Trigger::UserMessage) {
+            let surface = event
+                .surface
+                .as_deref()
+                .ok_or_else(|| Error("chat surface required".into()))?;
+            if !self.surfaces.contains_key(surface) {
+                return Err(Error("surface not registered".into()));
+            }
+            if let Some(target) = &target {
+                let policy = self
+                    .policies
+                    .get(target)
+                    .ok_or_else(|| Error("agent has no chat policy".into()))?;
+                if !policy.surfaces.contains(surface) {
+                    return Err(Error("agent has not enabled this surface".into()));
+                }
+                if !self
+                    .bindings
+                    .contains_key(&(event.trigger.clone(), Some(target.clone())))
+                {
+                    return Err(Error("trigger/agent binding not found".into()));
+                }
+            }
+            let store = self
+                .conversations
+                .as_deref()
+                .ok_or_else(|| Error("conversation storage not configured".into()))?;
+            let thread = event
+                .thread
+                .as_deref()
+                .ok_or_else(|| Error("surface thread required".into()))?;
+            let map_key = state_key(&[&self.settings.application, caller.id(), surface, thread]);
+            let mapping = store.load(constants::SURFACE_MAPPING_SCOPE, &map_key)?;
+            let id = if let Some(mapped) = mapping {
+                mapped
+                    .value
+                    .as_str()
+                    .ok_or_else(|| Error("invalid surface mapping".into()))?
+                    .to_owned()
+            } else {
+                if event.conversation.is_some() {
+                    return Err(Error(
+                        "link external surface explicitly before selecting its conversation".into(),
+                    ));
+                }
+                let id = telemetry::TraceContext::fresh().trace_id;
+                let selected = target
+                    .clone()
+                    .ok_or_else(|| Error("new conversation requires an addressed agent".into()))?;
+                let key = state_key(&[&self.settings.application, caller.id(), &id]);
+                let c = Conversation {
+                    id: id.clone(),
+                    application: self.settings.application.clone(),
+                    caller: caller.id.clone(),
+                    default_target: selected,
+                    user_id: Some(self.ensure_user(caller)?.id),
+                    messages: vec![],
+                    history: vec![],
+                };
+                store.compare_exchange(
+                    constants::CONVERSATION_SCOPE,
+                    &key,
+                    None,
+                    serde_json::to_value(c).map_err(|e| Error(e.to_string()))?,
+                )?;
+                self.link_surface(caller, &id, surface, thread)?;
+                id
+            };
+            if event
+                .conversation
+                .as_ref()
+                .is_some_and(|asked| asked != &id)
+            {
+                return Err(Error("surface conversation mismatch".into()));
+            }
+            let c = self.conversation(caller, &id)?;
+            if target.is_none() {
+                target = Some(c.default_target);
+            }
+            let policy = target
+                .as_ref()
+                .and_then(|key| self.policies.get(key))
+                .ok_or_else(|| Error("agent has no chat policy".into()))?;
+            if !policy.surfaces.contains(surface) {
+                return Err(Error("agent has not enabled this surface".into()));
+            }
+            conversation = Some(id);
+        } else if target.is_some() || event.surface.is_some() || event.conversation.is_some() {
+            return Err(Error("non-chat event cannot select chat identity".into()));
+        }
+        let binding = self
+            .bindings
+            .get(&(event.trigger.clone(), target.clone()))
+            .ok_or_else(|| Error("trigger/agent binding not found".into()))?;
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("execution state capability unavailable".into()))?;
+        let delivery_key = state_key(&[
+            &self.settings.application,
+            caller.id(),
+            &event.trigger,
+            target.as_deref().unwrap_or(""),
+            event.surface.as_deref().unwrap_or(""),
+            event.thread.as_deref().unwrap_or(""),
+            &event.event_id,
+        ]);
+        let receipt: Receipt =
+            if let Some(saved) = store.load(constants::EVENT_SCOPE, &delivery_key)? {
+                let receipt: Receipt =
+                    serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
+                if receipt.payload != event.payload
+                    || receipt.conversation != conversation
+                    || receipt.workflow != binding.workflow
+                    || receipt.workflow_version != self.workflow(&binding.workflow)?.version
+                    || receipt.release != self.settings.release
+                {
+                    return Err(Error(
+                        "duplicate event changed payload or conversation".into(),
+                    ));
+                }
+                receipt
+            } else {
+                let receipt = Receipt {
+                    workflow: binding.workflow.clone(),
+                    workflow_version: self.workflow(&binding.workflow)?.version.clone(),
+                    release: self.settings.release.clone(),
+                    run_id: telemetry::TraceContext::fresh().trace_id,
+                    conversation: conversation.clone(),
+                    input: (binding.translate)(event.payload.clone())?,
+                    payload: event.payload.clone(),
+                };
+                store.compare_exchange(
+                    constants::EVENT_SCOPE,
+                    &delivery_key,
+                    None,
+                    serde_json::to_value(&receipt).map_err(|e| Error(e.to_string()))?,
+                )?;
+                receipt
+            };
+        let trace_key = telemetry::propagation_key(&self.settings.application, &receipt.run_id);
+        let parent = if let Some(saved) = store.load(telemetry::TRACE_SCOPE, &trace_key)? {
+            serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?
+        } else {
+            trusted_traceparent
+                .and_then(telemetry::TraceContext::parse)
+                .unwrap_or_else(telemetry::TraceContext::fresh)
+        };
+        let mut signal = telemetry::Operation::continue_from(telemetry::DISPATCH, &parent);
+        if store.load(telemetry::TRACE_SCOPE, &trace_key)?.is_none() {
+            store.compare_exchange(
+                telemetry::TRACE_SCOPE,
+                &trace_key,
+                None,
+                serde_json::to_value(signal.context()).map_err(|e| Error(e.to_string()))?,
+            )?;
+        }
+        let canonical_user = self.ensure_user(caller)?;
+        let context = Invocation {
+            user_id: Some(canonical_user.id.clone()),
+            trace: Some(signal.context()),
+            application: self.settings.application.clone(),
+            caller: caller.id.clone(),
+            conversation: conversation.clone(),
+            addressed_agent: target.clone(),
+            run_id: receipt.run_id.clone(),
+            ..Invocation::default()
+        };
+        if let (Some(id), Some(target)) = (&conversation, &target) {
+            self.append_message(
+                caller,
+                id,
+                ConversationMessage {
+                    id: format!("{}/incoming", receipt.run_id),
+                    target: target.clone(),
+                    author: caller.id.clone(),
+                    content: event.payload,
+                    run_id: receipt.run_id.clone(),
+                    parent_step: None,
+                    author_user: Some(canonical_user.id.clone()),
+                },
+            )?;
+        }
+        let run = if enqueue_only {
+            self.enqueue_workflow(&binding.workflow, &receipt.run_id, receipt.input, context)?
+        } else {
+            self.run_workflow(&binding.workflow, &receipt.run_id, receipt.input, context)?
+        };
+        let messages = if let Some(id) = &conversation {
+            let existing = self.conversation(caller, id)?;
+            if run.status == RunStatus::Succeeded
+                && !existing.messages.iter().any(|m| {
+                    (m.run_id == run.id || m.run_id.starts_with(&format!("{}/", run.id)))
+                        && m.author != caller.id
+                })
+                && let Some(target) = &target
+            {
+                self.append_message(
+                    caller,
+                    id,
+                    ConversationMessage {
+                        id: format!("{}/result", run.id),
+                        target: target.clone(),
+                        author: target.clone(),
+                        content: run.output.clone().unwrap_or(Value::Null),
+                        run_id: run.id.clone(),
+                        parent_step: None,
+                        author_user: None,
+                    },
+                )?;
+            }
+            self.conversation(caller, id)?
+                .messages
+                .into_iter()
+                .filter(|m| m.run_id == run.id || m.run_id.starts_with(&format!("{}/", run.id)))
+                .collect()
+        } else {
+            vec![]
+        };
+        signal.outcome(if run.status == RunStatus::Succeeded {
+            telemetry::SUCCESS
+        } else if run.status == RunStatus::WaitingForApproval {
+            telemetry::PAUSED
+        } else {
+            telemetry::FAILURE
+        });
+        Ok(DispatchResult {
+            run,
+            conversation,
+            messages,
+        })
+    }
+    /// Authorized adapter polling for a known delivery, including while dispatch is running.
+    pub fn delivery_run(
+        &self,
+        event: &IncomingEvent,
+        caller: &VerifiedCaller,
+    ) -> Result<Option<agent360_runtime::graph::GraphRun>> {
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("execution state capability unavailable".into()))?;
+        let key = state_key(&[
+            &self.settings.application,
+            caller.id(),
+            &event.trigger,
+            event.target.as_deref().unwrap_or(""),
+            event.surface.as_deref().unwrap_or(""),
+            event.thread.as_deref().unwrap_or(""),
+            &event.event_id,
+        ]);
+        let Some(receipt) = store.load(constants::EVENT_SCOPE, &key)? else {
+            return Ok(None);
+        };
+        let receipt: Receipt =
+            serde_json::from_value(receipt.value).map_err(|e| Error(e.to_string()))?;
+        store
+            .load(
+                &format!("execution:{}", self.settings.application),
+                &receipt.run_id,
+            )?
+            .map(|state| serde_json::from_value(state.value).map_err(|e| Error(e.to_string())))
+            .transpose()
+    }
+    pub fn trigger(&self, key: &str) -> Result<&Trigger> {
+        self.triggers
+            .get(key)
+            .ok_or_else(|| Error("trigger not found".into()))
+    }
+    pub fn surface(&self, key: &str) -> Result<&ChatSurface> {
+        self.surfaces
+            .get(key)
+            .ok_or_else(|| Error("surface not found".into()))
+    }
+    pub fn tick(&self, unix_seconds: i64) -> Result<Vec<DispatchResult>> {
+        let at = chrono::DateTime::from_timestamp(unix_seconds, 0)
+            .ok_or_else(|| Error("invalid scheduler time".into()))?;
+        let caller = VerifiedCaller::new("scheduler")?;
+        let mut results = vec![];
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("scheduler state capability unavailable".into()))?;
+        for (key, trigger) in &self.triggers {
+            if let Trigger::Cron { expression } = trigger {
+                let cursor_key = state_key(&[&self.settings.application, key]);
+                let saved = store.load(constants::SCHEDULE_SCOPE, &cursor_key)?;
+                let previous = saved
+                    .as_ref()
+                    .and_then(|s| s.value.as_i64())
+                    .unwrap_or(unix_seconds.saturating_sub(1));
+                if previous > unix_seconds {
+                    return Err(Error("scheduler clock moved behind stored cursor".into()));
+                }
+                if previous == unix_seconds {
+                    continue;
+                }
+                let from = chrono::DateTime::from_timestamp(previous, 0)
+                    .ok_or_else(|| Error("invalid scheduler cursor".into()))?;
+                let schedule =
+                    cron::Schedule::from_str(expression).map_err(|e| Error(e.to_string()))?;
+                let due: Vec<_> = schedule
+                    .after(&from)
+                    .take_while(|t| *t <= at)
+                    .take(constants::MAX_CRON_CATCHUP)
+                    .collect();
+                let next_cursor = if due.len() == constants::MAX_CRON_CATCHUP {
+                    due.last()
+                        .map(|time| time.timestamp())
+                        .unwrap_or(unix_seconds)
+                } else {
+                    unix_seconds
+                };
+                for scheduled in due {
+                    results.push(self.dispatch(
+                        IncomingEvent {
+                            trigger: key.clone(),
+                            event_id: scheduled.timestamp().to_string(),
+                            target: None,
+                            surface: None,
+                            thread: None,
+                            conversation: None,
+                            payload: json!({"scheduled_at":scheduled.timestamp()}),
+                        },
+                        &caller,
+                        None,
+                    )?);
+                }
+                store.compare_exchange(
+                    constants::SCHEDULE_SCOPE,
+                    &cursor_key,
+                    saved.as_ref().map(|s| s.revision),
+                    json!(next_cursor),
+                )?;
+            }
+        }
+        Ok(results)
+    }
+    pub fn remember(
+        &self,
+        caller: &VerifiedCaller,
+        agent: &str,
+        id: &str,
+        content: &str,
+        created_seconds: u64,
+    ) -> Result<()> {
+        let policy = self
+            .policies
+            .get(agent)
+            .and_then(|p| p.long_term.as_ref())
+            .ok_or_else(|| Error("long-term memory is not enabled for agent".into()))?;
+        let store = self
+            .memory
+            .as_deref()
+            .ok_or_else(|| Error("memory storage not configured".into()))?;
+        let key = state_key(&[&self.settings.application, caller.id(), agent]);
+        mutate(
+            store,
+            constants::MEMORY_SCOPE,
+            &key,
+            Vec::new,
+            |entries: &mut Vec<MemoryEntry>| {
+                entries.retain(|e| {
+                    created_seconds.saturating_sub(e.created_seconds) <= policy.retention_seconds
+                        && e.id != id
+                });
+                entries.push(MemoryEntry {
+                    id: id.into(),
+                    created_seconds,
+                    content: content.into(),
+                });
+                if entries.len() > policy.max_entries {
+                    entries.drain(..entries.len() - policy.max_entries);
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+    pub fn recall(
+        &self,
+        caller: &VerifiedCaller,
+        agent: &str,
+        at_seconds: u64,
+    ) -> Result<Vec<MemoryEntry>> {
+        let policy = self
+            .policies
+            .get(agent)
+            .and_then(|p| p.long_term.as_ref())
+            .ok_or_else(|| Error("long-term memory is not enabled for agent".into()))?;
+        let store = self
+            .memory
+            .as_deref()
+            .ok_or_else(|| Error("memory storage not configured".into()))?;
+        let key = state_key(&[&self.settings.application, caller.id(), agent]);
+        let mut entries: Vec<MemoryEntry> = store
+            .load(constants::MEMORY_SCOPE, &key)?
+            .map(|s| serde_json::from_value(s.value).map_err(|e| Error(e.to_string())))
+            .transpose()?
+            .unwrap_or_default();
+        entries
+            .retain(|e| at_seconds.saturating_sub(e.created_seconds) <= policy.retention_seconds);
+        entries.reverse();
+        entries.truncate(policy.retrieve_limit);
+        Ok(entries)
+    }
+    pub(crate) fn selected_context(
+        &self,
+        key: &str,
+        input: &str,
+        context: &Invocation,
+    ) -> Result<String> {
+        let policy = self.policies.get(key).cloned().unwrap_or_default();
+        let mut selected = input.to_owned();
+        if !context.caller.is_empty() {
+            let caller = VerifiedCaller::new(context.caller.clone())?;
+            let mut history = vec![];
+            if let Some(id) = &context.conversation
+                && policy.short_term_messages > 0
+            {
+                let c = self.conversation(&caller, id)?;
+                let items = if c.history.is_empty() {
+                    c.messages
+                        .into_iter()
+                        .map(|message| ConversationHistory::Message { message })
+                        .collect()
+                } else {
+                    c.history
+                };
+                history = items
+                    .into_iter()
+                    .filter(|item| match item {
+                        ConversationHistory::Message { message } => {
+                            message.target == key || message.author == key
+                        }
+                        ConversationHistory::Tool { agent, .. } => agent == key,
+                    })
+                    .rev()
+                    .take(policy.short_term_messages)
+                    .collect();
+                history.reverse();
+            }
+            let memory = if policy.long_term.is_some() {
+                self.recall(&caller, key, now())?
+            } else {
+                vec![]
+            };
+            if !history.is_empty() || !memory.is_empty() {
+                selected = json!({"current":input,"history":history,"memory":memory}).to_string();
+            }
+        }
+        Ok(selected)
+    }
+    pub(crate) fn run_agent_graph(
+        &self,
+        key: &str,
+        workflow: &str,
+        selected: String,
+        context: &Invocation,
+    ) -> Result<GraphRun> {
+        if context.delegation.iter().any(|agent| agent == key)
+            || context.delegation.len() >= constants::MAX_DELEGATION_DEPTH
+        {
+            return Err(Error("delegation cycle/depth limit".into()));
+        }
+        let mut child = context.clone();
+        child.delegation.push(key.into());
+        child.parent_step = Some(context.step_id.clone());
+        child.parent_run = Some(context.run_id.clone());
+        let id = format!("{}/agent:{key}:{}", context.run_id, context.step_id);
+        if context.durable {
+            self.run_workflow(workflow, &id, json!(selected), child)
+        } else {
+            self.execute_workflow(workflow, json!(selected), child)
+        }
+    }
+    pub(crate) fn invoke_with_context(
+        &self,
+        key: &str,
+        input: &str,
+        context: &Invocation,
+    ) -> Result<String> {
+        let mut execution = context
+            .trace
+            .as_ref()
+            .map(|p| telemetry::Operation::continue_from(telemetry::AGENT, p))
+            .unwrap_or_else(|| telemetry::Operation::start(telemetry::AGENT));
+        let mut traced = context.clone();
+        traced.trace = Some(execution.context());
+        let context = &traced;
+        let component = self
+            .components
+            .get(key)
+            .ok_or_else(|| Error(format!("component not found: {key}")))?;
+        if context.delegation.iter().any(|agent| agent == key)
+            || context.delegation.len() >= constants::MAX_DELEGATION_DEPTH
+        {
+            return Err(Error("delegation cycle/depth limit".into()));
+        }
+        let policy = self.policies.get(key).cloned().unwrap_or_default();
+        let selected = self.selected_context(key, input, context)?;
+        let result = match &policy.strategy {
+            AgentStrategy::DefaultLoop => {
+                let report = component.executor.execute_report(&selected, context);
+                if let Some(id) = &context.conversation
+                    && policy.tool_history.enabled
+                {
+                    let caller = VerifiedCaller::new(context.caller.clone())?;
+                    for mut exchange in report.tools {
+                        if !policy.tool_history.keep_arguments {
+                            exchange.arguments = Value::Null;
+                        }
+                        if !policy.tool_history.keep_results {
+                            exchange.result = None;
+                            exchange.error = None;
+                        }
+                        if let Some(redact) = &policy.tool_history.redactor {
+                            redact(&mut exchange);
+                        }
+                        self.append_tool_history(&caller, id, key, context, exchange)?;
+                    }
+                }
+                report.result?
+            }
+            AgentStrategy::Router { provider, model } => {
+                if component
+                    .agent
+                    .as_ref()
+                    .is_some_and(|agent| agent.max_model_calls == 0)
+                {
+                    return Err(Error("model call limit reached".into()));
+                }
+                #[derive(Serialize, Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Choice {
+                    target: String,
+                    context: String,
+                }
+                let key_for_choice = state_key(&[
+                    &self.settings.application,
+                    &context.run_id,
+                    &context.step_id,
+                    key,
+                ]);
+                let store = self.runtime.store().state_store();
+                let saved = if !context.run_id.is_empty() {
+                    store
+                        .map(|s| s.load(constants::ROUTER_SCOPE, &key_for_choice))
+                        .transpose()?
+                        .flatten()
+                } else {
+                    None
+                };
+                let choice: Choice = if let Some(saved) = saved {
+                    serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?
+                } else {
+                    let mut model_signal = execution.child(telemetry::MODEL);
+                    let response=self.providers.get(provider).ok_or_else(||Error("router provider missing".into()))?.complete(&ModelRequest{
+                        model:model.clone(),messages:vec![Message{role:Role::System,content:format!("{}\nSelect one allowed agent and selected context as JSON: {:?}", component.agent.as_ref().map(|agent| agent.instructions.as_str()).unwrap_or(""), policy.allowed_subagents),tool_name:None},Message{role:Role::User,content:selected,tool_name:None}],tools:vec![],extensions:Value::Null})?;
+                    let ModelResponse::Text { text } = response else {
+                        return Err(Error(
+                            "router requires a single structured text selection".into(),
+                        ));
+                    };
+                    let choice: Choice =
+                        serde_json::from_str(&text).map_err(|e| Error(e.to_string()))?;
+                    if !policy.allowed_subagents.contains(&choice.target) {
+                        return Err(Error("router selected a disallowed target".into()));
+                    }
+                    if !context.run_id.is_empty() {
+                        let store = store.ok_or_else(|| {
+                            Error("router decision state capability unavailable".into())
+                        })?;
+                        store.compare_exchange(
+                            constants::ROUTER_SCOPE,
+                            &key_for_choice,
+                            None,
+                            serde_json::to_value(&choice).map_err(|e| Error(e.to_string()))?,
+                        )?;
+                    }
+                    model_signal.success();
+                    choice
+                };
+                self.delegate(key, &choice.target, &choice.context, context)?
+            }
+            AgentStrategy::Workflow { key: workflow } => {
+                let run = self.run_agent_graph(key, workflow, selected, context)?;
+                run.output
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| v.to_string())
+                    })
+                    .ok_or_else(|| Error(format!("agent graph is paused or failed: {}", run.id)))?
+            }
+        };
+        if let Some(id) = &context.conversation {
+            let caller = VerifiedCaller::new(context.caller.clone())?;
+            if matches!(policy.strategy, AgentStrategy::DefaultLoop) {
+                self.append_message(
+                    &caller,
+                    id,
+                    ConversationMessage {
+                        id: format!("{}/{key}/{}/reply", context.run_id, context.step_id),
+                        target: context
+                            .addressed_agent
+                            .clone()
+                            .unwrap_or_else(|| key.into()),
+                        author: key.into(),
+                        content: json!(result),
+                        run_id: context.run_id.clone(),
+                        parent_step: context.parent_step.clone(),
+                        author_user: None,
+                    },
+                )?;
+            }
+            if policy
+                .long_term
+                .as_ref()
+                .is_some_and(|p| p.write_after_reply)
+            {
+                self.remember(
+                    &caller,
+                    key,
+                    &format!("{}/{}", context.run_id, context.step_id),
+                    &result,
+                    now(),
+                )?;
+            }
+        }
+        execution.success();
+        Ok(result)
+    }
+    pub(crate) fn delegate(
+        &self,
+        parent: &str,
+        target: &str,
+        selected_context: &str,
+        context: &Invocation,
+    ) -> Result<String> {
+        if !self
+            .policies
+            .get(parent)
+            .is_some_and(|p| p.allowed_subagents.contains(target))
+        {
+            return Err(Error("delegation target is not allowed".into()));
+        }
+        let mut child = context.clone();
+        child.delegation.push(parent.into());
+        child.parent_step = Some(context.step_id.clone());
+        child.parent_run = Some(context.run_id.clone());
+        self.invoke_with_context(target, selected_context, &child)
+    }
+}

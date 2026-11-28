@@ -1,0 +1,888 @@
+//! Bounded graph execution with persisted outputs, explicit decisions and approvals.
+use crate::constants;
+use agent360_core::telemetry;
+use agent360_core::{
+    Contract, Error, GraphTask, Invocation, Result, RunStatus, StateStore, StepHost,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+type Router = dyn Fn(&Value) -> Result<Option<String>> + Send + Sync;
+#[derive(Clone)]
+pub enum Transition {
+    End,
+    Next(String),
+    Route {
+        allowed: Vec<String>,
+        select: Arc<Router>,
+    },
+    Parallel {
+        branches: BTreeMap<String, String>,
+        join: String,
+    },
+}
+#[derive(Clone)]
+pub enum Input {
+    Root,
+    Previous,
+    Named(BTreeMap<String, String>),
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Effect {
+    Pure,
+    Idempotent,
+    Reconcile,
+}
+#[derive(Clone)]
+pub struct Node {
+    pub id: String,
+    pub version: String,
+    pub task: Arc<dyn GraphTask>,
+    pub input: Input,
+    pub output: Contract,
+    pub next: Transition,
+    pub effect: Effect,
+    pub reviewer: Option<String>,
+}
+pub struct Graph {
+    pub id: String,
+    pub version: String,
+    pub start: String,
+    pub nodes: BTreeMap<String, Node>,
+    pub input: Contract,
+    pub output: Contract,
+    pub max_steps: usize,
+}
+impl Graph {
+    pub fn validate(&self) -> Result<()> {
+        if self.id.trim().is_empty()
+            || self.version.trim().is_empty()
+            || self.max_steps == 0
+            || !self.nodes.contains_key(&self.start)
+        {
+            return Err(Error("invalid graph identity, start or step limit".into()));
+        }
+        for (id, node) in &self.nodes {
+            if id != &node.id || node.version.is_empty() {
+                return Err(Error("invalid node identity/version".into()));
+            }
+            let targets: Vec<&String> = match &node.next {
+                Transition::End => vec![],
+                Transition::Next(key) => vec![key],
+                Transition::Route { allowed, .. } => allowed.iter().collect(),
+                Transition::Parallel { branches, join } => {
+                    if branches.is_empty() {
+                        return Err(Error("parallel requires branches".into()));
+                    }
+                    let mut v: Vec<_> = branches.values().collect();
+                    v.push(join);
+                    v
+                }
+            };
+            if targets.iter().any(|key| !self.nodes.contains_key(*key)) {
+                return Err(Error(format!("unknown edge from {id}")));
+            }
+            if let Input::Named(names) = &node.input
+                && names.values().any(|key| !self.nodes.contains_key(key))
+            {
+                return Err(Error("unknown named output".into()));
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Decision {
+    End,
+    Next(String),
+    Parallel {
+        branches: BTreeMap<String, String>,
+        join: String,
+    },
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Approval {
+    pub reviewer: String,
+    pub action: Value,
+    pub decision: Option<bool>,
+    #[serde(default)]
+    pub decided_by: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttemptRecord {
+    pub step: String,
+    pub number: usize,
+    pub input: Value,
+    pub output: Option<Value>,
+    pub error: Option<String>,
+    pub outcome: String,
+    pub started_unix_ms: u64,
+    pub finished_unix_ms: Option<u64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepRecord {
+    pub node: String,
+    pub version: String,
+    pub input: Value,
+    #[serde(default)]
+    pub action: Value,
+    pub output: Option<Value>,
+    pub decision: Option<Decision>,
+    pub status: String,
+    pub attempts: usize,
+    #[serde(default)]
+    pub attempt_history: Vec<AttemptRecord>,
+    pub order: usize,
+    pub approval: Option<Approval>,
+    #[serde(default)]
+    pub pending_child: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphEvent {
+    pub sequence: u64,
+    pub step: String,
+    pub status: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Reconciliation {
+    pub step: String,
+    pub operator: String,
+    pub output: Value,
+    pub at_unix_ms: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphRun {
+    pub schema_version: u32,
+    pub id: String,
+    pub workflow: String,
+    pub version: String,
+    pub release: String,
+    pub input: Value,
+    pub output: Option<Value>,
+    pub status: RunStatus,
+    pub error: Option<String>,
+    pub steps: BTreeMap<String, StepRecord>,
+    pub events: Vec<GraphEvent>,
+    pub context: Invocation,
+    #[serde(default)]
+    pub reconciliations: Vec<Reconciliation>,
+}
+struct Session<'a> {
+    store: &'a dyn StateStore,
+    scope: String,
+    state: Mutex<(u64, GraphRun)>,
+    trace: telemetry::Operation,
+}
+impl Session<'_> {
+    fn update<T>(&self, edit: impl FnOnce(&mut GraphRun) -> Result<T>) -> Result<T> {
+        let mut signal = self.trace.child(telemetry::CHECKPOINT);
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| Error("graph lock poisoned".into()))?;
+        let mut run = guard.1.clone();
+        let result = edit(&mut run)?;
+        let value = serde_json::to_value(&run).map_err(|e| Error(e.to_string()))?;
+        let revision = self
+            .store
+            .compare_exchange(&self.scope, &run.id, Some(guard.0), value)?;
+        *guard = (revision, run);
+        signal.success();
+        Ok(result)
+    }
+    fn snapshot(&self) -> GraphRun {
+        self.state.lock().expect("graph state lock").1.clone()
+    }
+}
+fn event(run: &mut GraphRun, step: &str, status: &str) {
+    run.events.push(GraphEvent {
+        sequence: run.events.len() as u64 + 1,
+        step: step.into(),
+        status: status.into(),
+    });
+}
+/// Graph state is one atomic snapshot, including pending action and continuation.
+pub fn run_graph(
+    graph: &Graph,
+    store: &dyn StateStore,
+    host: &dyn StepHost,
+    release: &str,
+    id: &str,
+    input: Value,
+    context: Invocation,
+) -> Result<GraphRun> {
+    let trace_key = telemetry::propagation_key(&context.application, id);
+    let parent = if let Some(saved) = store.load(telemetry::TRACE_SCOPE, &trace_key)? {
+        let saved: telemetry::TraceContext =
+            serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
+        if telemetry::TraceContext::parse(&saved.header()).is_none() {
+            return Err(Error("invalid stored trace context".into()));
+        }
+        context
+            .trace
+            .clone()
+            .filter(|c| {
+                c.trace_id == saved.trace_id
+                    && telemetry::TraceContext::parse(&c.header()).is_some()
+            })
+            .unwrap_or(saved)
+    } else {
+        let parent = context
+            .trace
+            .clone()
+            .filter(|trace| telemetry::TraceContext::parse(&trace.header()).is_some())
+            .unwrap_or_else(telemetry::TraceContext::fresh);
+        store.compare_exchange(
+            telemetry::TRACE_SCOPE,
+            &trace_key,
+            None,
+            serde_json::to_value(&parent).map_err(|e| Error(e.to_string()))?,
+        )?;
+        parent
+    };
+    let mut trace = telemetry::Operation::continue_from(telemetry::WORKFLOW, &parent);
+    graph.validate()?;
+    graph.input.validate(&input)?;
+    let scope = format!("execution:{}", context.application);
+    let (revision, run) = if let Some(saved) = store.load(&scope, id)? {
+        let run: GraphRun =
+            serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
+        if run.schema_version != 1
+            || run.workflow != graph.id
+            || run.version != graph.version
+            || run.release != release
+            || run.input != input
+            || run.context.caller != context.caller
+            || run.context.user_id != context.user_id
+            || run.context.conversation != context.conversation
+            || run.context.addressed_agent != context.addressed_agent
+        {
+            return Err(Error(
+                "incompatible workflow/release/input/caller for resume".into(),
+            ));
+        }
+        (saved.revision, run)
+    } else {
+        let run = GraphRun {
+            schema_version: 1,
+            id: id.into(),
+            workflow: graph.id.clone(),
+            version: graph.version.clone(),
+            release: release.into(),
+            input: input.clone(),
+            output: None,
+            status: RunStatus::Running,
+            error: None,
+            steps: BTreeMap::new(),
+            events: vec![],
+            context,
+            reconciliations: vec![],
+        };
+        let rev = store.compare_exchange(
+            &scope,
+            id,
+            None,
+            serde_json::to_value(&run).map_err(|e| Error(e.to_string()))?,
+        )?;
+        (rev, run)
+    };
+    if run.status == RunStatus::Succeeded {
+        trace.success();
+        return Ok(run);
+    }
+    let mut session = Session {
+        store,
+        scope,
+        state: Mutex::new((revision, run)),
+        trace,
+    };
+    session.update(|run| {
+        run.status = RunStatus::Running;
+        event(run, "", constants::RUNNING);
+        Ok(())
+    })?;
+    let result = walk(graph, &session, host, &graph.start, "main", input, None);
+    let result = result.and_then(|value| {
+        if let Some(output) = &value {
+            graph.output.validate(output)?;
+        }
+        Ok(value)
+    });
+    match result {
+        Ok(Some(output)) => {
+            session.update(|r| {
+                r.output = Some(output);
+                r.status = RunStatus::Succeeded;
+                r.error = None;
+                event(r, "", constants::SUCCEEDED);
+                Ok(())
+            })?;
+        }
+        Ok(None) => {
+            session.update(|r| {
+                r.status = RunStatus::WaitingForApproval;
+                event(r, "", "waiting_for_approval");
+                Ok(())
+            })?;
+        }
+        Err(error) => {
+            session.update(|r| {
+                r.status = RunStatus::Failed;
+                r.error = Some(error.to_string());
+                event(r, "", constants::FAILED);
+                Ok(())
+            })?;
+        }
+    }
+    let run = session.snapshot();
+    session.trace.outcome(match run.status {
+        RunStatus::Succeeded => telemetry::SUCCESS,
+        RunStatus::WaitingForApproval => telemetry::PAUSED,
+        _ => telemetry::FAILURE,
+    });
+    Ok(run)
+}
+fn walk(
+    graph: &Graph,
+    session: &Session<'_>,
+    host: &dyn StepHost,
+    start: &str,
+    prefix: &str,
+    mut previous: Value,
+    stop: Option<&str>,
+) -> Result<Option<Value>> {
+    let mut current = start.to_owned();
+    let mut index = 0;
+    loop {
+        if stop == Some(current.as_str()) {
+            return Ok(Some(previous));
+        }
+        if index >= graph.max_steps {
+            return Err(Error("graph transition limit exceeded".into()));
+        }
+        let mut step_signal = session.trace.child(telemetry::STEP);
+        let node = graph
+            .nodes
+            .get(&current)
+            .ok_or_else(|| Error("unknown graph node".into()))?;
+        let path = format!("{prefix}/{index}:{}", node.id);
+        let snapshot = session.snapshot();
+        let record = if let Some(record) = snapshot.steps.get(&path) {
+            record.clone()
+        } else {
+            let input = match &node.input {
+                Input::Root => snapshot.input.clone(),
+                Input::Previous => previous.clone(),
+                Input::Named(names) => {
+                    let mut values = serde_json::Map::new();
+                    for (alias, name) in names {
+                        let output = previous
+                            .get(name)
+                            .cloned()
+                            .or_else(|| {
+                                snapshot
+                                    .steps
+                                    .iter()
+                                    .filter(|(key, s)| {
+                                        key.rsplit_once('/')
+                                            .is_some_and(|(parent, _)| parent == prefix)
+                                            && &s.node == name
+                                            && s.output.is_some()
+                                    })
+                                    .map(|(_, s)| s)
+                                    .max_by_key(|s| s.order)
+                                    .and_then(|s| s.output.clone())
+                            })
+                            .ok_or_else(|| Error(format!("missing named output: {name}")))?;
+                        values.insert(alias.clone(), output);
+                    }
+                    Value::Object(values)
+                }
+            };
+            session.update(|r| {
+                if r.steps.len() >= graph.max_steps {
+                    return Err(Error("graph step limit exceeded".into()));
+                }
+                let record = StepRecord {
+                    node: node.id.clone(),
+                    version: node.version.clone(),
+                    input: input.clone(),
+                    action:serde_json::json!({"node":node.id,"version":node.version,"targets":node.task.references(),"arguments":input,"reviewer":node.reviewer,"effect":node.effect}),
+                    output: None,
+                    decision: None,
+                    status: constants::READY.into(),
+                    attempts: 0,
+                    attempt_history: vec![],
+                    order: r.steps.len(),
+                    pending_child: None,
+                    approval: node.reviewer.as_ref().map(|reviewer| Approval {
+                        reviewer: reviewer.clone(),
+                        action: serde_json::json!({"node":node.id,"version":node.version,"targets":node.task.references(),"arguments":input,"reviewer":node.reviewer,"effect":node.effect}),
+                        decision: None,
+                        decided_by: None,
+                    }),
+                };
+                r.steps.insert(path.clone(), record.clone());
+                event(r, &path, constants::READY);
+                Ok(record)
+            })?
+        };
+        let actual_action = serde_json::json!({"node":node.id,"version":node.version,"targets":node.task.references(),"arguments":record.input,"reviewer":node.reviewer,"effect":node.effect});
+        if !record.action.is_null() && record.action != actual_action {
+            return Err(Error("pending action changed during resume".into()));
+        }
+        if record.version != node.version {
+            return Err(Error("step version changed during resume".into()));
+        }
+        if let Some(approval) = &record.approval {
+            match approval.decision {
+                None => {
+                    step_signal.outcome(telemetry::PAUSED);
+                    return Ok(None);
+                }
+                Some(false) => return Err(Error("approval denied".into())),
+                Some(true) => {}
+            }
+        }
+        let (output, decision) =
+            if let (Some(output), Some(decision)) = (record.output, record.decision) {
+                (output, decision)
+            } else {
+                if record.status == constants::RUNNING && node.effect == Effect::Reconcile {
+                    return Err(Error(format!(
+                        "ambiguous effect requires reconciliation: {path}"
+                    )));
+                }
+                session.update(|r| {
+                    let step = r
+                        .steps
+                        .get_mut(&path)
+                        .ok_or_else(|| Error("missing step".into()))?;
+                    step.status = constants::RUNNING.into();
+                    if let Some(previous) = step.attempt_history.last_mut()
+                        && previous.outcome == constants::RUNNING
+                    {
+                        previous.outcome = constants::INTERRUPTED.into();
+                        previous.error = Some("execution ended before committing result".into());
+                    }
+                    step.attempts += 1;
+                    step.attempt_history.push(AttemptRecord {
+                        step: path.clone(),
+                        number: step.attempts,
+                        input: step.input.clone(),
+                        output: None,
+                        error: None,
+                        outcome: constants::RUNNING.into(),
+                        started_unix_ms: unix_ms(),
+                        finished_unix_ms: None,
+                    });
+                    event(r, &path, constants::RUNNING);
+                    Ok(())
+                })?;
+                let mut context = session.snapshot().context;
+                context.run_id = session.snapshot().id;
+                context.step_id = path.clone();
+                context.attempt = session.snapshot().steps[&path].attempts as u32;
+                context.trace = Some(step_signal.context());
+                let attempted_output = match node.task.execute(record.input, host, &context) {
+                    Ok(agent360_core::TaskOutcome::Completed(value)) => Ok(value),
+                    Ok(agent360_core::TaskOutcome::Awaiting { child_run }) => {
+                        session.update(|r| {
+                            let step = r
+                                .steps
+                                .get_mut(&path)
+                                .ok_or_else(|| Error("missing step".into()))?;
+                            step.pending_child = Some(child_run.clone());
+                            step.status = constants::WAITING_FOR_CHILD.into();
+                            if let Some(attempt) = step.attempt_history.last_mut() {
+                                attempt.outcome = constants::PAUSED.into();
+                                attempt.finished_unix_ms = Some(unix_ms());
+                            }
+                            event(r, &path, constants::WAITING_FOR_CHILD);
+                            Ok(())
+                        })?;
+                        step_signal.outcome(telemetry::PAUSED);
+                        return Ok(None);
+                    }
+                    Err(error) => Err(error),
+                };
+                let concrete_output = attempted_output.as_ref().ok().cloned();
+                let attempted = attempted_output.and_then(|output| {
+                    node.output.validate(&output)?;
+                    let decision = choose(node, &output)?;
+                    Ok((output, decision))
+                });
+                let (output, decision) = match attempted {
+                    Ok(value) => value,
+                    Err(error) => {
+                        session.update(|r| {
+                            let step = r
+                                .steps
+                                .get_mut(&path)
+                                .ok_or_else(|| Error("missing step".into()))?;
+                            if let Some(attempt) = step.attempt_history.last_mut() {
+                                attempt.output = concrete_output.clone();
+                                attempt.error = Some(error.to_string());
+                                attempt.outcome = constants::FAILED.into();
+                                attempt.finished_unix_ms = Some(unix_ms());
+                            }
+                            event(r, &path, "attempt_failed");
+                            Ok(())
+                        })?;
+                        return Err(error);
+                    }
+                };
+                session.update(|r| {
+                    let step = r
+                        .steps
+                        .get_mut(&path)
+                        .ok_or_else(|| Error("missing step".into()))?;
+                    step.output = Some(output.clone());
+                    step.decision = Some(decision.clone());
+                    step.status = constants::COMPLETED.into();
+                    if let Some(attempt) = step.attempt_history.last_mut() {
+                        attempt.output = Some(output.clone());
+                        attempt.outcome = constants::SUCCEEDED.into();
+                        attempt.finished_unix_ms = Some(unix_ms());
+                    }
+                    event(r, &path, constants::COMPLETED);
+                    Ok(())
+                })?;
+                (output, decision)
+            };
+        match decision {
+            Decision::End => {
+                step_signal.success();
+                return Ok(Some(output));
+            }
+            Decision::Next(next) => {
+                previous = output;
+                current = next;
+            }
+            Decision::Parallel { branches, join } => {
+                let results = std::thread::scope(|scope| {
+                    let handles: Vec<_> = branches
+                        .iter()
+                        .map(|(name, start)| {
+                            let prefix = format!("{path}/{name}");
+                            let input = output.clone();
+                            let join = &join;
+                            (
+                                name.clone(),
+                                scope.spawn(move || {
+                                    walk(graph, session, host, start, &prefix, input, Some(join))
+                                }),
+                            )
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|(name, h)| {
+                            Ok((
+                                name,
+                                h.join()
+                                    .map_err(|_| Error("parallel branch panicked".into()))??,
+                            ))
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })?;
+                let mut joined = serde_json::Map::new();
+                for (name, value) in results {
+                    match value {
+                        Some(value) => {
+                            joined.insert(name, value);
+                        }
+                        None => {
+                            step_signal.outcome(telemetry::PAUSED);
+                            return Ok(None);
+                        }
+                    }
+                }
+                previous = Value::Object(joined);
+                current = join;
+            }
+        }
+        step_signal.success();
+        index += 1;
+    }
+}
+/// Authorized decisions are CAS updates of the same checkpoint as the action.
+pub fn decide(
+    store: &dyn StateStore,
+    application: &str,
+    id: &str,
+    step: &str,
+    reviewer: &str,
+    allow: bool,
+) -> Result<()> {
+    decide_as(store, application, id, step, reviewer, None, allow)
+}
+
+pub fn decide_as(
+    store: &dyn StateStore,
+    application: &str,
+    id: &str,
+    step: &str,
+    reviewer: &str,
+    canonical_user: Option<&str>,
+    allow: bool,
+) -> Result<()> {
+    let parent = store
+        .load(
+            telemetry::TRACE_SCOPE,
+            &telemetry::propagation_key(application, id),
+        )?
+        .map(|s| {
+            serde_json::from_value::<telemetry::TraceContext>(s.value)
+                .map_err(|e| Error(e.to_string()))
+        })
+        .transpose()?;
+    let mut signal = parent
+        .as_ref()
+        .map(|p| telemetry::Operation::continue_from(telemetry::APPROVAL, p))
+        .unwrap_or_else(|| telemetry::Operation::start(telemetry::APPROVAL));
+    let scope = format!("execution:{application}");
+    let saved = store
+        .load(&scope, id)?
+        .ok_or_else(|| Error("run not found".into()))?;
+    let mut run: GraphRun =
+        serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
+    let record = run
+        .steps
+        .get_mut(step)
+        .ok_or_else(|| Error("approval step not found".into()))?;
+    let approval = record
+        .approval
+        .as_mut()
+        .ok_or_else(|| Error("step has no approval".into()))?;
+    if approval.reviewer != reviewer || approval.decision.is_some() {
+        return Err(Error("unauthorized or already resolved approval".into()));
+    }
+    approval.decision = Some(allow);
+    approval.decided_by = canonical_user.map(str::to_owned);
+    event(
+        &mut run,
+        step,
+        if allow {
+            constants::APPROVED
+        } else {
+            constants::DENIED
+        },
+    );
+    store.compare_exchange(
+        &scope,
+        id,
+        Some(saved.revision),
+        serde_json::to_value(run).map_err(|e| Error(e.to_string()))?,
+    )?;
+    signal.success();
+    Ok(())
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
+fn choose(node: &Node, output: &Value) -> Result<Decision> {
+    match &node.next {
+        Transition::End => Ok(Decision::End),
+        Transition::Next(key) => Ok(Decision::Next(key.clone())),
+        Transition::Route { allowed, select } => match select(output)? {
+            None => Ok(Decision::End),
+            Some(key) if allowed.contains(&key) => Ok(Decision::Next(key)),
+            Some(_) => Err(Error("route selected an undeclared edge".into())),
+        },
+        Transition::Parallel { branches, join } => Ok(Decision::Parallel {
+            branches: branches.clone(),
+            join: join.clone(),
+        }),
+    }
+}
+
+pub struct ReconcileAction<'a> {
+    pub application: &'a str,
+    pub run_id: &'a str,
+    pub step: &'a str,
+    pub operator: &'a str,
+    pub expected_action: Value,
+    pub output: Value,
+}
+/// The host must authorize the operator before using this low-level reconciliation API.
+pub fn reconcile(
+    graph: &Graph,
+    store: &dyn StateStore,
+    decision: ReconcileAction<'_>,
+) -> Result<()> {
+    let trace_key = telemetry::propagation_key(decision.application, decision.run_id);
+    let parent = store
+        .load(telemetry::TRACE_SCOPE, &trace_key)?
+        .and_then(|saved| serde_json::from_value::<telemetry::TraceContext>(saved.value).ok());
+    let mut signal = parent
+        .as_ref()
+        .map(|p| telemetry::Operation::continue_from(telemetry::RECONCILIATION, p))
+        .unwrap_or_else(|| telemetry::Operation::start(telemetry::RECONCILIATION));
+    let scope = format!("execution:{}", decision.application);
+    let saved = store
+        .load(&scope, decision.run_id)?
+        .ok_or_else(|| Error("run not found".into()))?;
+    let mut run: GraphRun =
+        serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
+    if run.workflow != graph.id || run.version != graph.version {
+        return Err(Error("reconciliation graph version mismatch".into()));
+    }
+    let record = run
+        .steps
+        .get_mut(decision.step)
+        .ok_or_else(|| Error("step not found".into()))?;
+    let node = graph
+        .nodes
+        .get(&record.node)
+        .ok_or_else(|| Error("node not found".into()))?;
+    if record.status != constants::RUNNING
+        || node.effect != Effect::Reconcile
+        || record.action != decision.expected_action
+        || record.output.is_some()
+    {
+        return Err(Error(
+            "action is stale, completed or not awaiting reconciliation".into(),
+        ));
+    }
+    if record
+        .approval
+        .as_ref()
+        .is_some_and(|a| a.decision != Some(true))
+    {
+        return Err(Error("unapproved action cannot be reconciled".into()));
+    }
+    node.output.validate(&decision.output)?;
+    record.decision = Some(choose(node, &decision.output)?);
+    record.output = Some(decision.output.clone());
+    record.status = constants::COMPLETED.into();
+    run.reconciliations.push(Reconciliation {
+        step: decision.step.into(),
+        operator: decision.operator.into(),
+        output: decision.output,
+        at_unix_ms: unix_ms(),
+    });
+    event(&mut run, decision.step, constants::RECONCILED);
+    store.compare_exchange(
+        &scope,
+        decision.run_id,
+        Some(saved.revision),
+        serde_json::to_value(run).map_err(|e| Error(e.to_string()))?,
+    )?;
+    signal.success();
+    Ok(())
+}
+
+/// Direct graph execution uses transient checkpoints that are discarded on return.
+pub fn execute_graph(
+    graph: &Graph,
+    host: &dyn StepHost,
+    input: Value,
+    mut context: Invocation,
+) -> Result<GraphRun> {
+    #[derive(Default)]
+    struct Transient(Mutex<BTreeMap<(String, String), agent360_core::VersionedState>>);
+    impl StateStore for Transient {
+        fn load(&self, scope: &str, key: &str) -> Result<Option<agent360_core::VersionedState>> {
+            Ok(self
+                .0
+                .lock()
+                .map_err(|_| Error("transient state lock".into()))?
+                .get(&(scope.into(), key.into()))
+                .cloned())
+        }
+        fn compare_exchange(
+            &self,
+            scope: &str,
+            key: &str,
+            expected: Option<u64>,
+            value: Value,
+        ) -> Result<u64> {
+            let mut map = self
+                .0
+                .lock()
+                .map_err(|_| Error("transient state lock".into()))?;
+            let pair = (scope.into(), key.into());
+            if map.get(&pair).map(|s| s.revision) != expected {
+                return Err(Error("stale state revision".into()));
+            }
+            let revision = expected.unwrap_or(0) + 1;
+            map.insert(pair, agent360_core::VersionedState { revision, value });
+            Ok(revision)
+        }
+    }
+    context.durable = false;
+    let id = telemetry::TraceContext::fresh().trace_id;
+    run_graph(
+        graph,
+        &Transient::default(),
+        host,
+        "direct",
+        &id,
+        input,
+        context,
+    )
+}
+
+/// Persist accepted work before handing it to a worker; no task code runs here.
+pub fn enqueue_graph(
+    graph: &Graph,
+    store: &dyn StateStore,
+    release: &str,
+    id: &str,
+    input: Value,
+    context: Invocation,
+) -> Result<GraphRun> {
+    graph.validate()?;
+    graph.input.validate(&input)?;
+    let scope = format!("execution:{}", context.application);
+    if let Some(saved) = store.load(&scope, id)? {
+        let run: GraphRun =
+            serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
+        if run.workflow != graph.id
+            || run.version != graph.version
+            || run.release != release
+            || run.input != input
+            || run.context.caller != context.caller
+            || run.context.conversation != context.conversation
+        {
+            return Err(Error("incompatible queued workflow".into()));
+        }
+        return Ok(run);
+    }
+    let run = GraphRun {
+        schema_version: 1,
+        id: id.into(),
+        workflow: graph.id.clone(),
+        version: graph.version.clone(),
+        release: release.into(),
+        input,
+        output: None,
+        status: RunStatus::Queued,
+        error: None,
+        steps: BTreeMap::new(),
+        events: vec![GraphEvent {
+            sequence: 1,
+            step: String::new(),
+            status: "queued".into(),
+        }],
+        context,
+        reconciliations: vec![],
+    };
+    store.compare_exchange(
+        &scope,
+        id,
+        None,
+        serde_json::to_value(&run).map_err(|e| Error(e.to_string()))?,
+    )?;
+    Ok(run)
+}

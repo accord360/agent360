@@ -6,8 +6,8 @@ scaffold; the complete platform and Phase 1 journey are not implemented yet.
 
 ## Layout
 
-- `apps/`: CLI executable, server API foundation and Studio view-data foundation.
-- `packages/`: contracts, SDK, harness, runtime, storage and provider libraries.
+- `apps/`: CLI, API server adapters, Studio foundation and [runnable examples](apps/examples/README.md).
+- `packages/`: core, SDK, harness, runtime, storage and provider libraries.
 - `docs/`: [product design](docs/PRODUCT.md), [development guide](docs/DEVELOPMENT.md), and [OpenSpec workflow](docs/OPENSPEC.md).
 
 ## Try it
@@ -16,12 +16,29 @@ With a stable Rust toolchain supporting edition 2024, run from the repository ro
 
 ```sh
 cargo run -p agent360-cli -- demo "Hello, Agent360"
+cargo run -p agent360-sales-agent --bin sales-agent --locked
 ./.githooks/pre-commit
 ```
 
 The demo uses a deterministic provider, typed echo tool and in-memory run storage.
-Real model providers, persistent recovery, HTTP serving and GPUI wiring are deferred.
+Typed graphs, SQLite/PostgreSQL recovery, approvals and local API/CLI startup are
+implemented as an initial foundation. Real model providers, model-token streaming
+and GPUI wiring remain deferred.
+Register named default agents and custom executors in the SDK
+[application root](docs/APPLICATION.md), or build independently against
+[core and runtime](docs/CORE.md).
 No credentials, Agent360 account, Rig or LangChain dependencies are required.
+
+For the current Rust API and its persistent local PostgreSQL database:
+
+```sh
+test -f .env || cp .env.example .env
+docker compose up --build -d --wait
+```
+
+The API binds to loopback on port 3600 by default. Configure another port if an
+earlier stack is using it. See the [Compose setup](apps/examples/sales-agent/README.md#compose)
+for the one-shot demo, manifest preview and optional signed Slack tunnel.
 
 ## Activate commit checks
 

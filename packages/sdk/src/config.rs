@@ -1,0 +1,605 @@
+use crate::{Agent, Agent360Harness, ComponentKind};
+use agent360_core::{
+    ComponentCall, Error, Executor, Invocation, McpServer, Message, ModelProvider, ModelRequest,
+    Result, Role, RunStore, StepHost, Tool, telemetry,
+};
+use agent360_runtime::graph::{Graph, GraphRun, run_graph};
+use serde_json::Value;
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct RuntimeSettings {
+    pub application: String,
+    pub release: String,
+    pub operators: std::collections::BTreeSet<String>,
+}
+impl Default for RuntimeSettings {
+    fn default() -> Self {
+        Self {
+            application: "local".into(),
+            release: "development".into(),
+            operators: std::collections::BTreeSet::new(),
+        }
+    }
+}
+pub enum AgentRegistration<'a> {
+    Borrowed {
+        key: String,
+        agent: Agent,
+        provider: &'a dyn ModelProvider,
+        tools: Vec<&'a dyn Tool>,
+    },
+    Owned {
+        key: String,
+        agent: Agent,
+        provider: Arc<dyn ModelProvider>,
+        tools: Vec<Arc<dyn Tool>>,
+    },
+}
+pub struct HarnessConfig<'a, S> {
+    pub store: S,
+    pub runtime: RuntimeSettings,
+    pub agents: Vec<AgentRegistration<'a>>,
+    pub workflows: Vec<(String, Graph)>,
+    pub tools: Vec<(String, Arc<dyn Tool>)>,
+    pub providers: Vec<(String, Arc<dyn ModelProvider>)>,
+    pub mcp_servers: Vec<(String, Arc<dyn McpServer>)>,
+    pub executors: Vec<(String, Box<dyn Executor + 'a>)>,
+    pub surfaces: Vec<(String, crate::ChatSurface)>,
+    pub triggers: Vec<(String, crate::Trigger)>,
+    pub bindings: Vec<crate::Binding>,
+    pub policies: Vec<(String, crate::AgentPolicy)>,
+    pub conversation_store: Option<Arc<dyn agent360_core::StateStore>>,
+    pub memory_store: Option<Arc<dyn agent360_core::StateStore>>,
+}
+impl<'a, S> HarnessConfig<'a, S> {
+    pub fn new(store: S) -> Self {
+        Self {
+            store,
+            runtime: RuntimeSettings::default(),
+            agents: vec![],
+            workflows: vec![],
+            tools: vec![],
+            providers: vec![],
+            mcp_servers: vec![],
+            executors: vec![],
+            surfaces: vec![],
+            triggers: vec![],
+            bindings: vec![],
+            policies: vec![],
+            conversation_store: None,
+            memory_store: None,
+        }
+    }
+
+    /// Add the conventional user-message binding and policy for an agent.
+    /// A named trigger registered by the host still takes precedence.
+    pub fn bind_agent_messages(
+        &mut self,
+        agent: impl Into<String>,
+        workflow: impl Into<String>,
+        policy: crate::AgentPolicy,
+    ) {
+        let trigger = crate::constants::DEFAULT_USER_MESSAGE_TRIGGER;
+        if !self.triggers.iter().any(|(key, _)| key == trigger) {
+            self.triggers
+                .push((trigger.into(), crate::Trigger::UserMessage));
+        }
+        let agent = agent.into();
+        self.policies.push((agent.clone(), policy));
+        self.bindings.push(crate::Binding {
+            trigger: trigger.into(),
+            target: Some(agent),
+            workflow: workflow.into(),
+            translate: Ok,
+        });
+    }
+}
+struct Boxed<'a>(Box<dyn Executor + 'a>);
+impl Executor for Boxed<'_> {
+    fn execute_with_context(&self, input: &str, context: &Invocation) -> Result<String> {
+        self.0.execute_with_context(input, context)
+    }
+    fn execute_report(&self, input: &str, context: &Invocation) -> agent360_core::ExecutionReport {
+        self.0.execute_report(input, context)
+    }
+    fn execute(&self, input: &str) -> Result<String> {
+        self.0.execute(input)
+    }
+}
+fn insert<T>(map: &mut std::collections::BTreeMap<String, T>, key: String, value: T) -> Result<()> {
+    if key.trim().is_empty() || map.contains_key(&key) {
+        return Err(Error("blank or duplicate registration key".into()));
+    }
+    map.insert(key, value);
+    Ok(())
+}
+impl<'a, S: RunStore> Agent360Harness<'a, S> {
+    pub fn from_config(config: HarnessConfig<'a, S>) -> Result<Self> {
+        let mut app = Self::new(config.store);
+        app.settings = config.runtime;
+        for agent in config.agents {
+            match agent {
+                AgentRegistration::Borrowed {
+                    key,
+                    agent,
+                    provider,
+                    tools,
+                } => app.register_agent(key, agent, provider, tools)?,
+                AgentRegistration::Owned {
+                    key,
+                    agent,
+                    provider,
+                    tools,
+                } => app.register_owned_agent(key, agent, provider, tools)?,
+            }
+        }
+        for (key, value) in config.executors {
+            app.register_executor(key, Boxed(value))?;
+        }
+        for (key, value) in config.tools {
+            app.register_tool(key, value)?;
+        }
+        for (key, value) in config.providers {
+            app.register_provider(key, value)?;
+        }
+        for (key, value) in config.mcp_servers {
+            app.register_mcp_server(key, value)?;
+        }
+        for (key, value) in config.workflows {
+            app.register_workflow(key, value)?;
+        }
+        for (key, surface) in config.surfaces {
+            app.register_surface(key, surface)?;
+        }
+        for (key, trigger) in config.triggers {
+            app.register_trigger(key, trigger)?;
+        }
+        for binding in config.bindings {
+            app.bind(binding)?;
+        }
+        for (key, policy) in config.policies {
+            app.set_agent_policy(&key, policy)?;
+        }
+        app.conversations = config.conversation_store;
+        app.memory = config.memory_store;
+        app.validate()?;
+        Ok(app)
+    }
+    pub fn configure(&mut self, settings: RuntimeSettings) -> Result<()> {
+        if settings.application.trim().is_empty() || settings.release.trim().is_empty() {
+            return Err(Error("application/release must not be blank".into()));
+        }
+        self.settings = settings;
+        Ok(())
+    }
+    pub fn register_tool(&mut self, key: impl Into<String>, tool: Arc<dyn Tool>) -> Result<()> {
+        insert(&mut self.tools, key.into(), tool)
+    }
+    pub fn register_provider(
+        &mut self,
+        key: impl Into<String>,
+        provider: Arc<dyn ModelProvider>,
+    ) -> Result<()> {
+        insert(&mut self.providers, key.into(), provider)
+    }
+    pub fn register_mcp_server(
+        &mut self,
+        key: impl Into<String>,
+        server: Arc<dyn McpServer>,
+    ) -> Result<()> {
+        let definitions = server.tools()?;
+        let mut names = std::collections::BTreeSet::new();
+        if definitions
+            .iter()
+            .any(|d| d.name.trim().is_empty() || !names.insert(&d.name))
+        {
+            return Err(Error("invalid MCP tool inventory".into()));
+        }
+        insert(&mut self.mcp, key.into(), server)
+    }
+    pub fn mcp_servers(&self) -> Vec<&str> {
+        self.mcp.keys().map(String::as_str).collect()
+    }
+    pub fn register_workflow(&mut self, key: impl Into<String>, graph: Graph) -> Result<()> {
+        graph.validate()?;
+        let key = key.into();
+        if graph.id != key {
+            return Err(Error("workflow key must match stable graph ID".into()));
+        }
+        if self.components().iter().any(|c| c.key == key) {
+            return Err(Error("component already registered".into()));
+        }
+        insert(&mut self.workflows, key, Arc::new(graph))
+    }
+    pub fn workflow(&self, key: &str) -> Result<&Graph> {
+        self.workflows
+            .get(key)
+            .map(Arc::as_ref)
+            .ok_or_else(|| Error("workflow not found".into()))
+    }
+    pub fn tool(&self, key: &str) -> Result<&dyn Tool> {
+        self.tools
+            .get(key)
+            .map(Arc::as_ref)
+            .ok_or_else(|| Error("tool not found".into()))
+    }
+    pub fn validate(&self) -> Result<()> {
+        if self.settings.application.trim().is_empty() || self.settings.release.trim().is_empty() {
+            return Err(Error("invalid runtime settings".into()));
+        }
+        for graph in self.workflows.values() {
+            graph.validate()?;
+            for node in graph.nodes.values() {
+                for call in node.task.references() {
+                    self.validate_call(&call)?;
+                }
+            }
+        }
+        self.validate_dispatch()?;
+        Ok(())
+    }
+    fn validate_call(&self, call: &ComponentCall) -> Result<()> {
+        let valid = match call {
+            ComponentCall::Agent { key } => self
+                .components()
+                .iter()
+                .any(|c| c.key == key && c.kind == ComponentKind::Agent),
+            ComponentCall::Tool { key } => self.tools.contains_key(key),
+            ComponentCall::Workflow { key } => self.workflows.contains_key(key),
+            ComponentCall::Model { provider, .. } => self.providers.contains_key(provider),
+            ComponentCall::Delegate { parent, target } => {
+                self.get(parent).is_ok()
+                    && self.get(target).is_ok()
+                    && self
+                        .policies
+                        .get(parent)
+                        .is_some_and(|p| p.allowed_subagents.contains(target))
+            }
+            ComponentCall::Remember { agent } => {
+                self.memory.is_some()
+                    && self
+                        .policies
+                        .get(agent)
+                        .is_some_and(|p| p.long_term.is_some())
+            }
+            ComponentCall::Mcp { server, tool } => self
+                .mcp
+                .get(server)
+                .is_some_and(|s| s.tools().is_ok_and(|ts| ts.iter().any(|t| &t.name == tool))),
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(Error("unresolved graph component reference".into()))
+        }
+    }
+    pub fn run_workflow(
+        &self,
+        key: &str,
+        id: &str,
+        input: Value,
+        mut context: Invocation,
+    ) -> Result<GraphRun> {
+        self.validate()?;
+        if context.workflow_stack.contains(&key.to_owned())
+            || context.workflow_stack.len() >= crate::constants::MAX_DELEGATION_DEPTH
+        {
+            return Err(Error("nested workflow cycle/depth limit".into()));
+        }
+        context.workflow_stack.push(key.into());
+        context.durable = true;
+        context.application = self.settings.application.clone();
+        context.run_id = id.into();
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("store does not support workflow checkpoints".into()))?;
+        run_graph(
+            self.workflow(key)?,
+            store,
+            self,
+            &self.settings.release,
+            id,
+            input,
+            context,
+        )
+    }
+    pub fn execute_workflow(
+        &self,
+        key: &str,
+        input: Value,
+        mut context: Invocation,
+    ) -> Result<GraphRun> {
+        self.validate()?;
+        if context.workflow_stack.contains(&key.to_owned())
+            || context.workflow_stack.len() >= crate::constants::MAX_DELEGATION_DEPTH
+        {
+            return Err(Error("nested workflow cycle/depth limit".into()));
+        }
+        context.workflow_stack.push(key.into());
+        context.application = self.settings.application.clone();
+        context.durable = false;
+        agent360_runtime::graph::execute_graph(self.workflow(key)?, self, input, context)
+    }
+    pub fn enqueue_workflow(
+        &self,
+        key: &str,
+        id: &str,
+        input: Value,
+        mut context: Invocation,
+    ) -> Result<GraphRun> {
+        self.validate()?;
+        if context.workflow_stack.contains(&key.to_owned())
+            || context.workflow_stack.len() >= crate::constants::MAX_DELEGATION_DEPTH
+        {
+            return Err(Error("nested workflow cycle/depth limit".into()));
+        }
+        context.workflow_stack.push(key.into());
+        context.application = self.settings.application.clone();
+        context.run_id = id.into();
+        context.durable = true;
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("checkpoint capability unavailable".into()))?;
+        agent360_runtime::graph::enqueue_graph(
+            self.workflow(key)?,
+            store,
+            &self.settings.release,
+            id,
+            input,
+            context,
+        )
+    }
+    /// Resume accepted trusted work and then any waiting parent graph using stored context.
+    pub fn resume_workflow(&self, id: &str) -> Result<GraphRun> {
+        let mut current = id.to_owned();
+        for _ in 0..crate::constants::MAX_DELEGATION_DEPTH {
+            let run = self.graph_run(&current)?;
+            let parent = run.context.parent_run.clone();
+            let mut context = run.context;
+            if context.workflow_stack.last() == Some(&run.workflow) {
+                context.workflow_stack.pop();
+            }
+            let resumed = self.run_workflow(&run.workflow, &run.id, run.input, context)?;
+            if resumed.status == agent360_core::RunStatus::Succeeded
+                && let Some(parent) = parent
+            {
+                current = parent;
+                continue;
+            }
+            return Ok(resumed);
+        }
+        Err(Error("parent workflow recovery depth exceeded".into()))
+    }
+    pub fn resume_pending(&self) -> Result<Vec<GraphRun>> {
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("checkpoint capability unavailable".into()))?;
+        let mut results = vec![];
+        for (id, state) in store.list(&format!("execution:{}", self.settings.application))? {
+            let run: GraphRun =
+                serde_json::from_value(state.value).map_err(|e| Error(e.to_string()))?;
+            if matches!(
+                run.status,
+                agent360_core::RunStatus::Queued | agent360_core::RunStatus::Running
+            ) || (run.status == agent360_core::RunStatus::WaitingForApproval
+                && run.steps.values().any(|step| {
+                    step.output.is_none()
+                        && step.pending_child.is_none()
+                        && step
+                            .approval
+                            .as_ref()
+                            .is_some_and(|approval| approval.decision.is_some())
+                }))
+            {
+                results.push(self.resume_workflow(&id)?);
+            }
+            if results.len() >= crate::constants::MAX_RECOVERY_BATCH {
+                break;
+            }
+        }
+        Ok(results)
+    }
+    pub fn graph_run(&self, id: &str) -> Result<GraphRun> {
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("state capability unavailable".into()))?;
+        let saved = store
+            .load(&format!("execution:{}", self.settings.application), id)?
+            .ok_or_else(|| Error("workflow run not found".into()))?;
+        serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))
+    }
+    pub fn reconcile_effect(
+        &self,
+        id: &str,
+        step: &str,
+        expected_action: Value,
+        output: Value,
+        operator: &crate::VerifiedCaller,
+    ) -> Result<()> {
+        if !self.settings.operators.contains(operator.id()) {
+            return Err(Error(
+                "operator is not authorized to reconcile effects".into(),
+            ));
+        }
+        let user = self.ensure_user(operator)?;
+        let run = self.graph_run(id)?;
+        if run.release != self.settings.release {
+            return Err(Error("reconciliation release mismatch".into()));
+        }
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("state capability unavailable".into()))?;
+        agent360_runtime::graph::reconcile(
+            self.workflow(&run.workflow)?,
+            store,
+            agent360_runtime::graph::ReconcileAction {
+                application: &self.settings.application,
+                run_id: id,
+                step,
+                operator: &user.id,
+                expected_action,
+                output,
+            },
+        )
+    }
+    pub fn decide(
+        &self,
+        id: &str,
+        step: &str,
+        verified_reviewer: &crate::VerifiedCaller,
+        allow: bool,
+    ) -> Result<()> {
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("state capability unavailable".into()))?;
+        let user = self.ensure_user(verified_reviewer)?;
+        agent360_runtime::graph::decide_as(
+            store,
+            &self.settings.application,
+            id,
+            step,
+            verified_reviewer.id(),
+            Some(&user.id),
+            allow,
+        )
+    }
+}
+impl<S: RunStore> StepHost for Agent360Harness<'_, S> {
+    fn call(
+        &self,
+        target: &ComponentCall,
+        input: Value,
+        context: &Invocation,
+    ) -> Result<agent360_core::TaskOutcome> {
+        self.validate_call(target)?;
+        let operation = match target {
+            ComponentCall::Agent { .. } => telemetry::AGENT,
+            ComponentCall::Tool { .. } | ComponentCall::Mcp { .. } => telemetry::TOOL,
+            ComponentCall::Workflow { .. } => telemetry::SUBWORKFLOW,
+            ComponentCall::Model { .. } => telemetry::MODEL,
+            ComponentCall::Delegate { .. } => telemetry::DELEGATION,
+            ComponentCall::Remember { .. } => telemetry::MEMORY,
+        };
+        let mut signal = context
+            .trace
+            .as_ref()
+            .map(|c| telemetry::Operation::continue_from(operation, c))
+            .unwrap_or_else(|| telemetry::Operation::start(operation));
+        let mut execution_context = context.clone();
+        execution_context.trace = Some(signal.context());
+        let context = &execution_context;
+        let result = match target {
+            ComponentCall::Remember { agent } => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Fact {
+                    id: String,
+                    content: String,
+                }
+                let fact: Fact = serde_json::from_value(input).map_err(|e| Error(e.to_string()))?;
+                let caller = crate::VerifiedCaller::new(context.caller.clone())?;
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                self.remember(&caller, agent, &fact.id, &fact.content, at)?;
+                serde_json::json!({"persisted":fact.id})
+            }
+            ComponentCall::Agent { key } => {
+                let text = input
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| input.to_string());
+                if let Some(crate::AgentPolicy {
+                    strategy: crate::AgentStrategy::Workflow { key: workflow },
+                    ..
+                }) = self.policies.get(key)
+                {
+                    let selected = self.selected_context(key, &text, context)?;
+                    let run = self.run_agent_graph(key, workflow, selected, context)?;
+                    if run.status == agent360_core::RunStatus::WaitingForApproval {
+                        signal.outcome(telemetry::PAUSED);
+                        return Ok(agent360_core::TaskOutcome::Awaiting { child_run: run.id });
+                    }
+                    run.output.ok_or_else(|| {
+                        Error(run.error.unwrap_or_else(|| "agent graph failed".into()))
+                    })?
+                } else {
+                    Value::String(self.invoke_with_context(key, &text, context)?)
+                }
+            }
+            ComponentCall::Tool { key } => self.tool(key)?.invoke(input)?,
+            ComponentCall::Model { provider, model } => {
+                let request = ModelRequest {
+                    model: model.clone(),
+                    messages: vec![Message {
+                        role: Role::User,
+                        content: input
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| input.to_string()),
+                        tool_name: None,
+                    }],
+                    tools: vec![],
+                    extensions: Value::Null,
+                };
+                serde_json::to_value(self.providers[provider].complete(&request)?)
+                    .map_err(|e| Error(e.to_string()))?
+            }
+            ComponentCall::Workflow { key } => {
+                let mut child = context.clone();
+                child.parent_step = Some(context.step_id.clone());
+                child.parent_run = Some(context.run_id.clone());
+                child.trace = Some(signal.context());
+                let id = format!("{}/{}", context.run_id, context.step_id);
+                let run = if context.durable {
+                    self.run_workflow(key, &id, input, child)?
+                } else {
+                    self.execute_workflow(key, input, child)?
+                };
+                if run.status == agent360_core::RunStatus::WaitingForApproval {
+                    signal.outcome(telemetry::PAUSED);
+                    return Ok(agent360_core::TaskOutcome::Awaiting { child_run: id });
+                }
+                run.output.ok_or_else(|| {
+                    Error(
+                        run.error
+                            .unwrap_or_else(|| format!("nested workflow did not complete: {id}")),
+                    )
+                })?
+            }
+            ComponentCall::Mcp { server, tool } => self.mcp[server].invoke(
+                tool,
+                input,
+                &format!("{}/{}", context.run_id, context.step_id),
+            )?,
+            ComponentCall::Delegate { parent, target } => Value::String(
+                self.delegate(
+                    parent,
+                    target,
+                    input
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| input.to_string())
+                        .as_str(),
+                    context,
+                )?,
+            ),
+        };
+        signal.success();
+        Ok(agent360_core::TaskOutcome::Completed(result))
+    }
+}

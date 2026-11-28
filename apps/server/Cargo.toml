@@ -8,4 +8,19 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-agent360-contracts.workspace = true
+agent360-core.workspace = true
+agent360-sdk = { version = "0.1.0", path = "../../packages/sdk" }
+axum = "0.8"
+futures-util = "0.3"
+hmac = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
+serde.workspace = true
+serde_json.workspace = true
+serde_urlencoded = "0.7"
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+
+[dev-dependencies]
+agent360-storage = { path = "../../packages/storage" }
+tower = { version = "0.5", features = ["util"] }

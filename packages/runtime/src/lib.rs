@@ -1,8 +1,7 @@
-//! Runtime lifecycle seam. Durable workers, leases and restart recovery are deferred.
-use agent360_contracts::{
-    Error, ModelProvider, Result, RunEvent, RunRecord, RunStatus, RunStore, SCHEMA_VERSION, Tool,
+//! Independent executor lifecycle and checkpointed graph runtime. Distributed leases are deferred.
+use agent360_core::{
+    Error, Executor, Result, RunEvent, RunRecord, RunStatus, RunStore, SCHEMA_VERSION,
 };
-use agent360_sdk::Agent;
 
 pub struct Runtime<S> {
     store: S,
@@ -16,14 +15,8 @@ impl<S: RunStore> Runtime<S> {
     }
     /// Executes a fresh local run synchronously. IDs must be unique in this store.
     /// Only queued -> running -> succeeded/failed is implemented.
-    pub fn run(
-        &self,
-        id: &str,
-        agent: &Agent,
-        provider: &dyn ModelProvider,
-        tools: &[&dyn Tool],
-        input: &str,
-    ) -> Result<RunRecord> {
+    pub fn run(&self, id: &str, executor: &dyn Executor, input: &str) -> Result<RunRecord> {
+        let mut signal = agent360_core::telemetry::Operation::start(agent360_core::telemetry::RUN);
         let mut run = RunRecord {
             schema_version: SCHEMA_VERSION,
             id: id.into(),
@@ -38,7 +31,14 @@ impl<S: RunStore> Runtime<S> {
         };
         self.store.create(run.clone())?;
         self.transition(&mut run, RunStatus::Running)?;
-        match agent360_harness::execute(agent, provider, tools, input) {
+        match executor.execute_with_context(
+            input,
+            &agent360_core::Invocation {
+                trace: Some(signal.context()),
+                run_id: id.into(),
+                ..agent360_core::Invocation::default()
+            },
+        ) {
             Ok(output) => {
                 run.output = Some(output);
                 self.transition(&mut run, RunStatus::Succeeded)?;
@@ -47,6 +47,9 @@ impl<S: RunStore> Runtime<S> {
                 run.error = Some(error.to_string());
                 self.transition(&mut run, RunStatus::Failed)?;
             }
+        }
+        if run.status == RunStatus::Succeeded {
+            signal.success();
         }
         Ok(run)
     }
@@ -71,3 +74,7 @@ impl<S: RunStore> Runtime<S> {
         self.store.save(previous, run.clone())
     }
 }
+
+pub mod graph;
+
+mod constants;

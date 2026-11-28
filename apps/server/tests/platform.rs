@@ -1,0 +1,1446 @@
+use agent360_core::StepHost;
+use agent360_core::{
+    ComponentCall, Contract, Invocation, Message, ModelProvider, ModelRequest, ModelResponse,
+    Result, RunStatus, StateStore, TypedTask, telemetry,
+};
+use agent360_sdk::{
+    Agent, Agent360Harness, AgentPolicy, AgentRegistration, AgentStrategy, Binding, ChatSurface,
+    Effect, Graph, HarnessConfig, IncomingEvent, Input, LongTermMemory, Node, RuntimeSettings,
+    Transition, Trigger, VerifiedCaller, tasks::CallTask,
+};
+use agent360_server::{
+    http,
+    slack::{SlackAdapter, SlackDelivery, SlackMessage},
+};
+use agent360_storage::{MemoryRunStore, SqliteStore};
+use axum::{
+    body::{Body, to_bytes},
+    http::{HeaderMap, Request},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
+use tower::ServiceExt;
+
+#[derive(Default)]
+struct Provider {
+    seen: Mutex<Vec<Vec<Message>>>,
+}
+impl ModelProvider for Provider {
+    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
+        self.seen.lock().unwrap().push(request.messages.clone());
+        Ok(ModelResponse::Text {
+            text: format!("reply:{}", request.messages.last().unwrap().content),
+        })
+    }
+}
+fn flow(id: &str, target: &str) -> Graph {
+    let node = Node {
+        id: "answer".into(),
+        version: "1".into(),
+        task: Arc::new(CallTask(ComponentCall::Agent { key: target.into() })),
+        input: Input::Root,
+        output: Contract::typed::<String>(),
+        next: Transition::End,
+        effect: Effect::Pure,
+        reviewer: None,
+    };
+    Graph {
+        id: id.into(),
+        version: "1".into(),
+        start: "answer".into(),
+        nodes: BTreeMap::from([("answer".into(), node)]),
+        input: Contract::typed::<String>(),
+        output: Contract::typed::<String>(),
+        max_steps: 8,
+    }
+}
+fn config<S: agent360_core::RunStore + 'static>(
+    store: Arc<S>,
+    provider: Arc<Provider>,
+) -> HarnessConfig<'static, Arc<S>> {
+    let mut c = HarnessConfig::new(store.clone());
+    c.runtime = RuntimeSettings {
+        application: "platform-test".into(),
+        release: "release-1".into(),
+        ..RuntimeSettings::default()
+    };
+    c.conversation_store = Some(Arc::new(MemoryRunStore::default()));
+    c.memory_store = Some(Arc::new(MemoryRunStore::default()));
+    for agent in ["sales", "hr"] {
+        c.agents.push(AgentRegistration::Owned {
+            key: agent.into(),
+            agent: Agent::new(agent, "Answer", "fixture"),
+            provider: provider.clone(),
+            tools: vec![],
+        });
+        c.policies.push((
+            agent.into(),
+            AgentPolicy {
+                surfaces: BTreeSet::from(["web".into(), "slack".into()]),
+                short_term_messages: 4,
+                long_term: Some(LongTermMemory {
+                    retention_seconds: 100,
+                    max_entries: 10,
+                    retrieve_limit: 4,
+                    write_after_reply: false,
+                }),
+                ..AgentPolicy::default()
+            },
+        ));
+        c.workflows.push((
+            format!("{agent}-flow"),
+            flow(&format!("{agent}-flow"), agent),
+        ));
+        c.bindings.push(Binding {
+            trigger: "user-message".into(),
+            target: Some(agent.into()),
+            workflow: format!("{agent}-flow"),
+            translate: Ok,
+        });
+    }
+    c.surfaces = vec![
+        ("web".into(), ChatSurface::Web),
+        ("slack".into(), ChatSurface::Slack),
+    ];
+    c.triggers = vec![("user-message".into(), Trigger::UserMessage)];
+    c
+}
+fn event(target: &str, surface: &str, id: &str, thread: &str) -> IncomingEvent {
+    IncomingEvent {
+        trigger: "user-message".into(),
+        event_id: id.into(),
+        target: Some(target.into()),
+        surface: Some(surface.into()),
+        thread: Some(thread.into()),
+        conversation: None,
+        payload: json!("private customer question"),
+    }
+}
+#[derive(Default)]
+struct Signals(Mutex<Vec<telemetry::Signal>>);
+impl telemetry::TelemetrySink for Signals {
+    fn record(&self, signal: telemetry::Signal) {
+        self.0.lock().unwrap().push(signal)
+    }
+}
+fn signals() -> Arc<Signals> {
+    static SIGNALS: std::sync::OnceLock<Arc<Signals>> = std::sync::OnceLock::new();
+    SIGNALS
+        .get_or_init(|| {
+            let signals = Arc::new(Signals::default());
+            assert!(telemetry::install(signals.clone()).is_ok());
+            signals
+        })
+        .clone()
+}
+#[derive(Default)]
+struct Delivery(Mutex<BTreeSet<String>>);
+impl SlackDelivery for Delivery {
+    fn deliver(&self, _: &str, _: &str, _: &Value, key: &str) -> Result<()> {
+        self.0.lock().unwrap().insert(key.into());
+        Ok(())
+    }
+}
+#[test]
+fn shared_trigger_surfaces_dedup_scope_memory_and_trace_are_real_paths() {
+    let signals = signals();
+    let store = Arc::new(MemoryRunStore::default());
+    let provider = Arc::new(Provider::default());
+    let app = Agent360Harness::from_config(config(store.clone(), provider.clone())).unwrap();
+    let caller = VerifiedCaller::new("verified-raw-user-id").unwrap();
+    let trace = telemetry::TraceContext::fresh();
+    let sales = app
+        .dispatch(
+            event("sales", "web", "web-1", "web-thread"),
+            &caller,
+            Some(&trace.header()),
+        )
+        .unwrap();
+    assert_eq!(sales.run.status, RunStatus::Succeeded);
+    assert_eq!(
+        sales
+            .messages
+            .iter()
+            .filter(|m| m.author == "sales")
+            .count(),
+        1
+    );
+    let duplicate = app
+        .dispatch(event("sales", "web", "web-1", "web-thread"), &caller, None)
+        .unwrap();
+    assert_eq!(sales.run.id, duplicate.run.id);
+    assert_eq!(provider.seen.lock().unwrap().len(), 1);
+    let hr = app
+        .dispatch(event("hr", "web", "hr-1", "hr-thread"), &caller, None)
+        .unwrap();
+    assert_eq!(hr.messages.iter().filter(|m| m.author == "hr").count(), 1);
+    app.bind_surface_user(&caller, "slack", "workspace", "U123")
+        .unwrap();
+    let delivery = Delivery::default();
+    let adapter = SlackAdapter {
+        surface: "slack".into(),
+        trigger: "user-message".into(),
+    };
+    let slack_event = || SlackMessage {
+        event_id: "slack-1".into(),
+        team: "workspace".into(),
+        external_user: "U123".into(),
+        channel: "channel".into(),
+        thread: "thread".into(),
+        agent: "sales".into(),
+        content: json!("private customer question"),
+    };
+    let slack = adapter
+        .handle(&app, slack_event(), &caller, None, &delivery)
+        .unwrap();
+    adapter
+        .handle(&app, slack_event(), &caller, None, &delivery)
+        .unwrap();
+    assert_ne!(sales.conversation, slack.conversation);
+    assert_eq!(delivery.0.lock().unwrap().len(), 1);
+    let other = VerifiedCaller::new("other-verified-user").unwrap();
+    assert!(
+        app.conversation(&other, sales.conversation.as_ref().unwrap())
+            .is_err()
+    );
+    app.remember(&caller, "sales", "fact", "sales-only", 10)
+        .unwrap();
+    assert_eq!(app.recall(&caller, "sales", 11).unwrap().len(), 1);
+    assert!(app.recall(&caller, "hr", 11).unwrap().is_empty());
+    assert!(app.recall(&other, "sales", 11).unwrap().is_empty());
+    assert!(app.recall(&caller, "sales", 111).unwrap().is_empty());
+    let saved = store
+        .load(
+            telemetry::TRACE_SCOPE,
+            &telemetry::propagation_key("platform-test", &sales.run.id),
+        )
+        .unwrap()
+        .unwrap();
+    let saved: telemetry::TraceContext = serde_json::from_value(saved.value).unwrap();
+    assert_eq!(saved.trace_id, trace.trace_id);
+    let all = signals.0.lock().unwrap();
+    let flow: Vec<_> = all
+        .iter()
+        .filter(|s| s.context.trace_id == trace.trace_id)
+        .collect();
+    for operation in [
+        telemetry::DISPATCH,
+        telemetry::WORKFLOW,
+        telemetry::STEP,
+        telemetry::AGENT,
+        telemetry::MODEL,
+        telemetry::CHECKPOINT,
+    ] {
+        assert!(
+            flow.iter().any(|s| s.operation == operation),
+            "missing {operation}"
+        );
+    }
+    assert!(flow.iter().any(|s| s.parent_span_id.is_some()));
+    assert!(!format!("{flow:?}").contains("private customer"));
+    assert!(!format!("{flow:?}").contains(caller.id()));
+    let hr_trace = store
+        .load(
+            telemetry::TRACE_SCOPE,
+            &telemetry::propagation_key("platform-test", &hr.run.id),
+        )
+        .unwrap()
+        .unwrap();
+    assert_ne!(hr_trace.value["trace_id"], json!(trace.trace_id));
+}
+struct Identity;
+impl http::IdentityVerifier for Identity {
+    fn verify(&self, headers: &HeaderMap) -> Result<VerifiedCaller> {
+        match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+            Some("Bearer fixture") => VerifiedCaller::new("http-caller"),
+            Some("Bearer other") => VerifiedCaller::new("other"),
+            _ => Err(agent360_core::Error("unauthorized".into())),
+        }
+    }
+    fn trace_context(&self, headers: &HeaderMap) -> Option<telemetry::TraceContext> {
+        headers
+            .get(telemetry::TRACEPARENT)
+            .and_then(|h| h.to_str().ok())
+            .and_then(telemetry::TraceContext::parse)
+    }
+}
+#[tokio::test]
+async fn actual_http_chat_stream_and_scoped_event_replay() {
+    let app = Arc::new(
+        Agent360Harness::from_config(config(
+            Arc::new(MemoryRunStore::default()),
+            Arc::new(Provider::default()),
+        ))
+        .unwrap(),
+    );
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let body = json!({"event_id":"http-1","thread":"session","content":"hello"}).to_string();
+    let request = |route: &str, token: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(route)
+            .header("content-type", "application/json")
+            .header("authorization", token)
+            .body(Body::from(body.clone()))
+            .unwrap()
+    };
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request("/v1/agents/sales/chat", "bad"))
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let response = router
+        .clone()
+        .oneshot(request("/v1/agents/sales/chat", "Bearer fixture"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let result: agent360_sdk::DispatchResult = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(result.run.status, RunStatus::Succeeded);
+    let response = router
+        .clone()
+        .oneshot(request("/v1/agents/sales/chat/stream", "Bearer fixture"))
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let text = String::from_utf8(
+        to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(text.contains("event: execution"));
+    assert!(text.contains("event: result"));
+    let request = Request::builder()
+        .uri(format!("/v1/runs/{}/events", result.run.id))
+        .header("authorization", "Bearer other")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(router.oneshot(request).await.unwrap().status(), 404);
+}
+#[test]
+fn configured_cron_and_webhook_share_dispatch_and_dedup() {
+    let mut c = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    let n = Node {
+        id: "echo".into(),
+        version: "1".into(),
+        task: Arc::new(TypedTask::new(|v: Value| Ok(v))),
+        input: Input::Root,
+        output: Contract::typed::<Value>(),
+        next: Transition::End,
+        effect: Effect::Pure,
+        reviewer: None,
+    };
+    c.workflows.push((
+        "background".into(),
+        Graph {
+            id: "background".into(),
+            version: "1".into(),
+            start: "echo".into(),
+            nodes: BTreeMap::from([("echo".into(), n)]),
+            input: Contract::typed::<Value>(),
+            output: Contract::typed::<Value>(),
+            max_steps: 2,
+        },
+    ));
+    c.triggers.push((
+        "hourly".into(),
+        Trigger::Cron {
+            expression: "0 0 * * * * *".into(),
+        },
+    ));
+    c.triggers.push(("hook".into(), Trigger::Webhook));
+    for key in ["hourly", "hook"] {
+        c.bindings.push(Binding {
+            trigger: key.into(),
+            target: None,
+            workflow: "background".into(),
+            translate: Ok,
+        });
+    }
+    let app = Agent360Harness::from_config(c).unwrap();
+    let first = app.tick(0).unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(app.tick(0).unwrap().is_empty());
+    assert_eq!(app.tick(7200).unwrap().len(), 2);
+    let caller = VerifiedCaller::new("verified-service").unwrap();
+    let result = app
+        .dispatch(
+            IncomingEvent {
+                trigger: "hook".into(),
+                event_id: "delivery".into(),
+                target: None,
+                surface: None,
+                thread: None,
+                conversation: None,
+                payload: json!({"task":1}),
+            },
+            &caller,
+            None,
+        )
+        .unwrap();
+    assert_eq!(result.run.output, Some(json!({"task":1})));
+}
+#[test]
+fn sqlite_optional_capability_reopens_and_rejects_stale_writer() {
+    let path = std::env::temp_dir().join(format!(
+        "agent360-state-{}.sqlite",
+        telemetry::TraceContext::fresh().trace_id
+    ));
+    {
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(
+            store
+                .compare_exchange("memory", "key", None, json!(1))
+                .unwrap(),
+            1
+        );
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(
+        store.load("memory", "key").unwrap().unwrap().value,
+        json!(1)
+    );
+    assert!(
+        store
+            .compare_exchange("memory", "key", None, json!(2))
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .compare_exchange("memory", "key", Some(1), json!(2))
+            .unwrap(),
+        2
+    );
+    drop(store);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn runtime_users_and_verified_surface_links_persist_without_transferring_identity() {
+    let path = std::env::temp_dir().join(format!(
+        "agent360-users-{}.sqlite",
+        telemetry::TraceContext::fresh().trace_id
+    ));
+    let caller = VerifiedCaller::new("stable-app-principal").unwrap();
+    let other = VerifiedCaller::new("another-principal").unwrap();
+    let original = {
+        let store = Arc::new(SqliteStore::open(&path).unwrap());
+        let app =
+            Agent360Harness::from_config(config(store, Arc::new(Provider::default()))).unwrap();
+        let user = app.ensure_user(&caller).unwrap();
+        let link = app
+            .bind_surface_user(&caller, "slack", "workspace-A", "U1")
+            .unwrap();
+        assert_eq!(link.user_id, user.id);
+        assert!(
+            app.bind_surface_user(&other, "slack", "workspace-A", "U1")
+                .is_err()
+        );
+        app.bind_surface_user(&other, "slack", "workspace-B", "U1")
+            .unwrap();
+        app.bind_surface_user(&other, "web", "workspace-A", "U1")
+            .unwrap();
+        user.id
+    };
+    let store = Arc::new(SqliteStore::open(&path).unwrap());
+    let app =
+        Agent360Harness::from_config(config(store.clone(), Arc::new(Provider::default()))).unwrap();
+    assert_eq!(app.ensure_user(&caller).unwrap().id, original);
+    assert_eq!(
+        app.resolve_surface_user("slack", "workspace-A", "U1")
+            .unwrap()
+            .id(),
+        caller.id()
+    );
+    assert_eq!(
+        app.resolve_surface_user("slack", "workspace-B", "U1")
+            .unwrap()
+            .id(),
+        other.id()
+    );
+    let mut different = config(store, Arc::new(Provider::default()));
+    different.runtime.application = "other-app".into();
+    let different = Agent360Harness::from_config(different).unwrap();
+    assert_ne!(different.ensure_user(&caller).unwrap().id, original);
+    assert!(
+        different
+            .resolve_surface_user("slack", "workspace-A", "U1")
+            .is_err()
+    );
+    drop(app);
+    drop(different);
+    let _ = std::fs::remove_file(path);
+}
+#[test]
+fn trigger_to_approval_restart_keeps_trace_and_canonical_users() {
+    let observed = signals();
+    let path = std::env::temp_dir().join(format!(
+        "agent360-trigger-resume-{}.sqlite",
+        telemetry::TraceContext::fresh().trace_id
+    ));
+    let caller = VerifiedCaller::new("requesting-person").unwrap();
+    let reviewer = VerifiedCaller::new("reviewer").unwrap();
+    let incoming = event("sales", "web", "approval-turn", "session");
+    let trace = telemetry::TraceContext::fresh();
+    let build = || {
+        let store = Arc::new(SqliteStore::open(&path).unwrap());
+        let mut c = config(store.clone(), Arc::new(Provider::default()));
+        c.conversation_store = Some(store.clone());
+        c.memory_store = Some(store);
+        c.workflows
+            .iter_mut()
+            .find(|(k, _)| k == "sales-flow")
+            .unwrap()
+            .1
+            .nodes
+            .get_mut("answer")
+            .unwrap()
+            .reviewer = Some("reviewer".into());
+        Agent360Harness::from_config(c).unwrap()
+    };
+    let paused = {
+        let app = build();
+        let result = app
+            .dispatch(incoming.clone(), &caller, Some(&trace.header()))
+            .unwrap();
+        assert_eq!(result.run.status, RunStatus::WaitingForApproval);
+        assert_eq!(
+            result.run.context.user_id,
+            Some(app.ensure_user(&caller).unwrap().id)
+        );
+        result
+    };
+    let app = build();
+    let step = paused.run.steps.keys().next().unwrap();
+    app.decide(&paused.run.id, step, &reviewer, true).unwrap();
+    drop(app);
+    let app = build();
+    let recovered = app.resume_pending().unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].id, paused.run.id);
+    assert_eq!(recovered[0].status, RunStatus::Succeeded);
+    let completed = app.dispatch(incoming, &caller, None).unwrap();
+    assert_eq!(completed.run.status, RunStatus::Succeeded);
+    assert_eq!(
+        completed.run.steps[step]
+            .approval
+            .as_ref()
+            .unwrap()
+            .decided_by,
+        Some(app.ensure_user(&reviewer).unwrap().id)
+    );
+    assert!(app.decide(&paused.run.id, step, &reviewer, true).is_err());
+    let all = observed.0.lock().unwrap();
+    let flow: Vec<_> = all
+        .iter()
+        .filter(|s| s.context.trace_id == trace.trace_id)
+        .collect();
+    assert!(
+        flow.iter()
+            .filter(|s| s.operation == telemetry::DISPATCH)
+            .count()
+            >= 2
+    );
+    assert!(flow.iter().any(|s| s.operation == telemetry::APPROVAL));
+    let ids: BTreeSet<_> = flow.iter().map(|s| &s.context.span_id).collect();
+    assert_eq!(ids.len(), flow.len());
+    assert!(
+        completed
+            .messages
+            .iter()
+            .any(|m| m.author_user == completed.run.context.user_id)
+    );
+    drop(all);
+    drop(app);
+    let _ = std::fs::remove_file(path);
+}
+
+#[derive(Default)]
+struct ToolProvider {
+    seen: Mutex<Vec<Vec<Message>>>,
+}
+impl ModelProvider for ToolProvider {
+    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
+        self.seen.lock().unwrap().push(request.messages.clone());
+        if matches!(
+            request.messages.last().unwrap().role,
+            agent360_core::Role::Tool
+        ) {
+            return Ok(ModelResponse::Text {
+                text: "Qualified Acme".into(),
+            });
+        }
+        Ok(ModelResponse::ToolCall {
+            name: "lookup".into(),
+            arguments: json!({"customer":"Acme","private_token":"do-not-retain"}),
+        })
+    }
+}
+#[test]
+fn later_turn_has_structured_redacted_tool_pairs_and_long_term_writes_are_explicit() {
+    let provider = Arc::new(ToolProvider::default());
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Lookup {
+        customer: String,
+        private_token: String,
+    }
+    let tool = Arc::new(agent360_core::TypedTool::new(
+        agent360_core::ToolDefinition {
+            name: "lookup".into(),
+            description: "fixture lookup".into(),
+            input_schema: json!({}),
+        },
+        |v: Lookup| {
+            assert!(!v.private_token.is_empty());
+            Ok(json!({"customer":v.customer,"tier":"business"}))
+        },
+    ));
+    let store = Arc::new(MemoryRunStore::default());
+    let mut c = config(store.clone(), Arc::new(Provider::default()));
+    c.agents
+        .retain(|entry| !matches!(entry,AgentRegistration::Owned{key,..} if key=="sales"));
+    c.agents.push(AgentRegistration::Owned {
+        key: "sales".into(),
+        agent: Agent::new("sales", "Use lookup", "fixture"),
+        provider: provider.clone(),
+        tools: vec![tool],
+    });
+    let sales_policy = &mut c.policies.iter_mut().find(|(k, _)| k == "sales").unwrap().1;
+    sales_policy.short_term_messages = 8;
+    sales_policy.tool_history.redactor = Some(Arc::new(|exchange| {
+        exchange.arguments["private_token"] = json!("[redacted]");
+    }));
+    let n = Node {
+        id: "persist".into(),
+        version: "1".into(),
+        task: Arc::new(CallTask(ComponentCall::Remember {
+            agent: "sales".into(),
+        })),
+        input: Input::Root,
+        output: Contract::typed::<Value>(),
+        next: Transition::End,
+        effect: Effect::Idempotent,
+        reviewer: Some("reviewer".into()),
+    };
+    c.workflows.push((
+        "persist".into(),
+        Graph {
+            id: "persist".into(),
+            version: "1".into(),
+            start: "persist".into(),
+            nodes: BTreeMap::from([("persist".into(), n)]),
+            input: Contract::typed::<Value>(),
+            output: Contract::typed::<Value>(),
+            max_steps: 2,
+        },
+    ));
+    let app = Agent360Harness::from_config(c).unwrap();
+    let caller = VerifiedCaller::new("customer-owner").unwrap();
+    let first = app
+        .dispatch(event("sales", "web", "first", "same-thread"), &caller, None)
+        .unwrap();
+    app.dispatch(
+        event("sales", "web", "second", "same-thread"),
+        &caller,
+        None,
+    )
+    .unwrap();
+    let seen = provider.seen.lock().unwrap();
+    let later: Value = serde_json::from_str(&seen[2].last().unwrap().content).unwrap();
+    let pair = later["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["kind"] == "tool")
+        .unwrap();
+    assert_eq!(pair["exchange"]["tool"], json!("lookup"));
+    assert_eq!(
+        pair["exchange"]["arguments"]["private_token"],
+        json!("[redacted]")
+    );
+    assert_eq!(pair["exchange"]["result"]["tier"], json!("business"));
+    assert!(!later.to_string().contains("do-not-retain"));
+    drop(seen);
+    let current = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(app.recall(&caller, "sales", current).unwrap().is_empty());
+    assert!(
+        app.conversation(
+            &VerifiedCaller::new("other").unwrap(),
+            first.conversation.as_ref().unwrap()
+        )
+        .is_err()
+    );
+    let input = json!({"id":"selected-fact","content":"Acme requires 30 seats"});
+    let context = Invocation {
+        caller: caller.id().into(),
+        user_id: Some(app.ensure_user(&caller).unwrap().id),
+        ..Invocation::default()
+    };
+    let paused = app
+        .run_workflow("persist", "remember", input.clone(), context.clone())
+        .unwrap();
+    assert_eq!(paused.status, RunStatus::WaitingForApproval);
+    assert!(app.recall(&caller, "sales", current).unwrap().is_empty());
+    app.decide(
+        "remember",
+        paused.steps.keys().next().unwrap(),
+        &VerifiedCaller::new("reviewer").unwrap(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        app.run_workflow("persist", "remember", input, context)
+            .unwrap()
+            .status,
+        RunStatus::Succeeded
+    );
+    let saved = app.recall(&caller, "sales", current).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].content, "Acme requires 30 seats");
+    assert!(app.recall(&caller, "hr", current).unwrap().is_empty());
+}
+
+#[test]
+fn failed_agent_retry_keeps_distinct_tool_exchanges_and_completed_replay_is_idempotent() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    #[derive(serde::Deserialize)]
+    struct Lookup {
+        customer: String,
+        private_token: String,
+    }
+    let tool = Arc::new(agent360_core::TypedTool::new(
+        agent360_core::ToolDefinition {
+            name: "lookup".into(),
+            description: "retry fixture".into(),
+            input_schema: json!({}),
+        },
+        move |input: Lookup| {
+            let _ = &input.private_token;
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(agent360_core::Error("temporary read failure".into()));
+            }
+            Ok(input.customer)
+        },
+    ));
+    let mut c = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    c.agents
+        .retain(|a| !matches!(a,AgentRegistration::Owned{key,..} if key=="sales"));
+    c.agents.push(AgentRegistration::Owned {
+        key: "sales".into(),
+        agent: Agent::new("sales", "Lookup", "fixture"),
+        provider: Arc::new(ToolProvider::default()),
+        tools: vec![tool],
+    });
+    let app = Agent360Harness::from_config(c).unwrap();
+    let caller = VerifiedCaller::new("retry-owner").unwrap();
+    let incoming = event("sales", "web", "retry-event", "retry-thread");
+    let failed = app.dispatch(incoming.clone(), &caller, None).unwrap();
+    assert_eq!(failed.run.status, RunStatus::Failed);
+    let done = app.dispatch(incoming.clone(), &caller, None).unwrap();
+    assert_eq!(done.run.status, RunStatus::Succeeded);
+    let conversation = app
+        .conversation(&caller, done.conversation.as_ref().unwrap())
+        .unwrap();
+    let tools: Vec<_> = conversation
+        .history
+        .iter()
+        .filter_map(|h| match h {
+            agent360_sdk::ConversationHistory::Tool {
+                id,
+                attempt,
+                exchange,
+                ..
+            } => Some((id, attempt, exchange)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools.len(), 2);
+    assert_ne!(tools[0].0, tools[1].0);
+    assert_eq!((*tools[0].1, *tools[1].1), (1, 2));
+    assert_eq!(tools[0].2.error.as_deref(), Some("temporary read failure"));
+    assert!(tools[1].2.result.is_some());
+    app.dispatch(incoming, &caller, None).unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    let replay = app
+        .conversation(&caller, done.conversation.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(replay.history.len(), conversation.history.len());
+}
+
+#[test]
+#[ignore = "requires AGENT360_TEST_POSTGRES pointing to a disposable test database"]
+fn postgres_reopen_users_memory_and_approval_continuation() {
+    use agent360_storage::PostgresStore;
+    let url = std::env::var("AGENT360_TEST_POSTGRES").expect("set AGENT360_TEST_POSTGRES");
+    let application = format!(
+        "postgres-test-{}",
+        telemetry::TraceContext::fresh().trace_id
+    );
+    let caller = VerifiedCaller::new("pg-owner").unwrap();
+    let reviewer = VerifiedCaller::new("reviewer").unwrap();
+    let incoming = event("sales", "web", "pg-event", "pg-thread");
+    let build = || {
+        let store = Arc::new(PostgresStore::connect_local(&url).unwrap());
+        let mut c = config(store.clone(), Arc::new(Provider::default()));
+        c.runtime.application = application.clone();
+        c.conversation_store = Some(store.clone());
+        c.memory_store = Some(store);
+        c.workflows
+            .iter_mut()
+            .find(|(k, _)| k == "sales-flow")
+            .unwrap()
+            .1
+            .nodes
+            .get_mut("answer")
+            .unwrap()
+            .reviewer = Some("reviewer".into());
+        Agent360Harness::from_config(c).unwrap()
+    };
+    let (paused, user_id) = {
+        let app = build();
+        let user = app.ensure_user(&caller).unwrap();
+        app.bind_surface_user(&caller, "slack", "pg-workspace", "U1")
+            .unwrap();
+        app.remember(&caller, "sales", "selected", "Persisted fact", 10)
+            .unwrap();
+        let paused = app.dispatch(incoming.clone(), &caller, None).unwrap();
+        assert_eq!(paused.run.status, RunStatus::WaitingForApproval);
+        (paused, user.id)
+    };
+    let app = build();
+    assert_eq!(app.ensure_user(&caller).unwrap().id, user_id);
+    assert_eq!(
+        app.resolve_surface_user("slack", "pg-workspace", "U1")
+            .unwrap()
+            .id(),
+        caller.id()
+    );
+    assert_eq!(app.recall(&caller, "sales", 11).unwrap().len(), 1);
+    app.decide(
+        &paused.run.id,
+        paused.run.steps.keys().next().unwrap(),
+        &reviewer,
+        true,
+    )
+    .unwrap();
+    let done = app.dispatch(incoming, &caller, None).unwrap();
+    assert_eq!(done.run.status, RunStatus::Succeeded);
+    assert_eq!(done.run.context.user_id, Some(user_id));
+    assert!(
+        done.run
+            .steps
+            .values()
+            .all(|s| !s.attempt_history.is_empty())
+    );
+}
+
+struct RouterModel;
+impl ModelProvider for RouterModel {
+    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
+        assert!(
+            request.messages[0]
+                .content
+                .contains("Supervisor personality")
+        );
+        Ok(ModelResponse::Text {
+            text: json!({"target":"sales","context":"selected sales context"}).to_string(),
+        })
+    }
+}
+#[test]
+fn supervisors_router_graph_policy_and_direct_specialist_turns_keep_authorship() {
+    let mut c = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    c.providers
+        .push(("router-model".into(), Arc::new(RouterModel)));
+    for key in ["supervisor", "graph-supervisor"] {
+        c.agents.push(AgentRegistration::Owned {
+            key: key.into(),
+            agent: Agent::new(key, "Supervisor personality", "fixture"),
+            provider: Arc::new(Provider::default()),
+            tools: vec![],
+        });
+        c.workflows
+            .push((format!("{key}-entry"), flow(&format!("{key}-entry"), key)));
+        c.bindings.push(Binding {
+            trigger: "user-message".into(),
+            target: Some(key.into()),
+            workflow: format!("{key}-entry"),
+            translate: Ok,
+        });
+    }
+    c.policies.push((
+        "supervisor".into(),
+        AgentPolicy {
+            surfaces: BTreeSet::from(["web".into()]),
+            allowed_subagents: BTreeSet::from(["sales".into()]),
+            strategy: AgentStrategy::Router {
+                provider: "router-model".into(),
+                model: "one-call".into(),
+            },
+            ..AgentPolicy::default()
+        },
+    ));
+    let n = Node {
+        id: "delegate".into(),
+        version: "1".into(),
+        task: Arc::new(CallTask(ComponentCall::Delegate {
+            parent: "graph-supervisor".into(),
+            target: "hr".into(),
+        })),
+        input: Input::Root,
+        output: Contract::typed::<String>(),
+        next: Transition::End,
+        effect: Effect::Pure,
+        reviewer: None,
+    };
+    c.workflows.push((
+        "custom-agent-loop".into(),
+        Graph {
+            id: "custom-agent-loop".into(),
+            version: "1".into(),
+            start: "delegate".into(),
+            nodes: BTreeMap::from([("delegate".into(), n)]),
+            input: Contract::typed::<String>(),
+            output: Contract::typed::<String>(),
+            max_steps: 4,
+        },
+    ));
+    c.policies.push((
+        "graph-supervisor".into(),
+        AgentPolicy {
+            surfaces: BTreeSet::from(["web".into()]),
+            allowed_subagents: BTreeSet::from(["hr".into()]),
+            strategy: AgentStrategy::Workflow {
+                key: "custom-agent-loop".into(),
+            },
+            ..AgentPolicy::default()
+        },
+    ));
+    let app = Agent360Harness::from_config(c).unwrap();
+    let caller = VerifiedCaller::new("supervisor-owner").unwrap();
+    let routed = app
+        .dispatch(
+            event("supervisor", "web", "router", "supervisor-thread"),
+            &caller,
+            None,
+        )
+        .unwrap();
+    assert_eq!(routed.run.status, RunStatus::Succeeded);
+    assert!(
+        routed
+            .messages
+            .iter()
+            .any(|m| m.author == "sales" && m.target == "supervisor")
+    );
+    assert!(!routed.messages.iter().any(|m| m.author == "supervisor"));
+    let graph = app
+        .dispatch(
+            event("graph-supervisor", "web", "graph", "graph-thread"),
+            &caller,
+            None,
+        )
+        .unwrap();
+    assert_eq!(graph.run.status, RunStatus::Succeeded);
+    assert!(
+        graph
+            .messages
+            .iter()
+            .any(|m| m.author == "hr" && m.target == "graph-supervisor" && m.parent_step.is_some())
+    );
+    let direct = app
+        .dispatch(
+            event("sales", "web", "direct-specialist", "sales-own-thread"),
+            &caller,
+            None,
+        )
+        .unwrap();
+    assert_eq!(direct.run.status, RunStatus::Succeeded);
+    assert!(
+        direct
+            .messages
+            .iter()
+            .any(|m| m.author == "sales" && m.target == "sales")
+    );
+    assert!(
+        app.call(
+            &ComponentCall::Delegate {
+                parent: "supervisor".into(),
+                target: "hr".into()
+            },
+            json!("not allowed"),
+            &Invocation::default()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn queued_delivery_recovers_after_reopen_without_executing_at_ack_time() {
+    let path = std::env::temp_dir().join(format!(
+        "agent360-queued-{}.sqlite",
+        telemetry::TraceContext::fresh().trace_id
+    ));
+    let provider = Arc::new(Provider::default());
+    let build = || {
+        let store = Arc::new(SqliteStore::open(&path).unwrap());
+        let mut c = config(store.clone(), provider.clone());
+        c.conversation_store = Some(store);
+        Agent360Harness::from_config(c).unwrap()
+    };
+    let caller = VerifiedCaller::new("queue-owner").unwrap();
+    let incoming = event("sales", "web", "queue-event", "queue-thread");
+    let id = {
+        let app = build();
+        let queued = app.enqueue_event(incoming.clone(), &caller, None).unwrap();
+        assert_eq!(queued.run.status, RunStatus::Queued);
+        assert!(provider.seen.lock().unwrap().is_empty());
+        queued.run.id
+    };
+    let app = build();
+    let recovered = app.resume_pending().unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(app.graph_run(&id).unwrap().status, RunStatus::Succeeded);
+    assert_eq!(provider.seen.lock().unwrap().len(), 1);
+    app.dispatch(incoming, &caller, None).unwrap();
+    assert_eq!(provider.seen.lock().unwrap().len(), 1);
+    drop(app);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn signed_slack_http_challenge_ingress_and_transport_selection() {
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha256;
+    let provider = Arc::new(Provider::default());
+    let mut app_config = config(Arc::new(MemoryRunStore::default()), provider.clone());
+    app_config
+        .workflows
+        .iter_mut()
+        .find(|(key, _)| key == "sales-flow")
+        .unwrap()
+        .1
+        .nodes
+        .get_mut("answer")
+        .unwrap()
+        .reviewer = Some("http-caller".into());
+    let app = Arc::new(Agent360Harness::from_config(app_config).unwrap());
+    for (principal, external) in [("http-caller", "user"), ("other-reviewer", "other")] {
+        app.bind_surface_user(
+            &VerifiedCaller::new(principal).unwrap(),
+            "slack",
+            "team",
+            external,
+        )
+        .unwrap();
+    }
+    let settings = http::HttpSettings {
+        slack: Some(
+            http::SlackIngressSettings::http_events(
+                "slack",
+                "sales",
+                "fixture-signing-secret",
+                Arc::new(Delivery::default()),
+            )
+            .unwrap(),
+        ),
+        ..http::HttpSettings::default()
+    };
+    let router = http::router(app.clone(), Arc::new(Identity), settings).unwrap();
+    let signed = |route: &str, body: String, content_type: &str, valid: bool| {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .to_string();
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"fixture-signing-secret").unwrap();
+        mac.update(format!("v0:{timestamp}:").as_bytes());
+        mac.update(body.as_bytes());
+        let hex: String = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Request::builder()
+            .method("POST")
+            .uri(route)
+            .header("content-type", content_type)
+            .header("x-slack-request-timestamp", timestamp)
+            .header("x-slack-signature", format!("v0={hex}"))
+            .body(Body::from(if valid { body } else { "tampered".into() }))
+            .unwrap()
+    };
+    let request = |route: &str, body: &Value, valid| {
+        signed(route, body.to_string(), "application/json", valid)
+    };
+    let challenge = json!({"type":"url_verification","challenge":"verified-fixture"});
+    let route = "/v1/slack/slack/agents/sales/events";
+    let response = router
+        .clone()
+        .oneshot(request(route, &challenge, true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 4096).await.unwrap())
+            .unwrap()["challenge"],
+        "verified-fixture"
+    );
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(route, &challenge, false))
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(
+                "/v1/slack/slack/agents/sales/socket-events",
+                &challenge,
+                true
+            ))
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let message = json!({"type":"event_callback","team_id":"team","event_id":"signed-event","event":{"type":"message","user":"user","channel":"channel","ts":"1.0","text":"signed fixture"}});
+    let response = router
+        .clone()
+        .oneshot(request(route, &message, true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let response: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+    let run_id = response["run_id"].as_str().unwrap();
+    assert_eq!(response["status"], "queued");
+    for _ in 0..100 {
+        if app.graph_run(run_id).unwrap().status == RunStatus::WaitingForApproval {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let paused = app.graph_run(run_id).unwrap();
+    assert_eq!(paused.status, RunStatus::WaitingForApproval);
+    assert!(provider.seen.lock().unwrap().is_empty());
+    let step = paused.steps.keys().next().unwrap();
+    let action = |actor: &str| {
+        let payload = json!({"type":"block_actions","team":{"id":"team"},"user":{"id":actor},
+            "actions":[{"action_id":"agent360.approve","value":json!({"run_id":run_id,"step":step}).to_string()}]});
+        let form = serde_urlencoded::to_string([("payload", payload.to_string())]).unwrap();
+        signed(
+            "/v1/slack/slack/interactivity",
+            form,
+            "application/x-www-form-urlencoded",
+            true,
+        )
+    };
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(action("other"))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(action("user"))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(action("user"))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    for _ in 0..100 {
+        if app.graph_run(run_id).unwrap().status == RunStatus::Succeeded {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(app.graph_run(run_id).unwrap().status, RunStatus::Succeeded);
+    assert_eq!(provider.seen.lock().unwrap().len(), 1);
+    let duplicate = router
+        .oneshot(request(route, &message, true))
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), 200);
+    let duplicate: Value =
+        serde_json::from_slice(&to_bytes(duplicate.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(duplicate["run_id"], run_id);
+}
+
+#[tokio::test]
+async fn slack_manifest_uses_authorized_agent_metadata_and_concrete_transport() {
+    use agent360_server::slack_manifest::SlackManifestConfig;
+    let mut config = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    for agent in &mut config.agents {
+        if let AgentRegistration::Owned { key, agent, .. } = agent
+            && key == "sales"
+        {
+            agent.name = "Sales Guide".into();
+            agent.description = Some("Helps qualify leads.".into());
+            agent.instructions = "Private internal instructions".into();
+        }
+    }
+    config
+        .policies
+        .iter_mut()
+        .find(|(key, _)| key == "hr")
+        .unwrap()
+        .1
+        .surfaces
+        .remove("slack");
+    let app = Arc::new(Agent360Harness::from_config(config).unwrap());
+    let router = |manifest| {
+        http::router(
+            app.clone(),
+            Arc::new(Identity),
+            http::HttpSettings {
+                slack_manifest: manifest,
+                ..http::HttpSettings::default()
+            },
+        )
+        .unwrap()
+    };
+    let request = |agent, token| {
+        Request::builder()
+            .uri(format!("/v1/agents/{agent}/slack/manifest"))
+            .header("host", "different.example.com")
+            .header("authorization", token)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let http = router(Some(
+        SlackManifestConfig::http_events("slack", "sales", "https://callbacks.example.com")
+            .unwrap(),
+    ));
+    for (key, token, status) in [
+        ("sales", "bad", 401),
+        ("unknown", "Bearer fixture", 404),
+        ("hr", "Bearer fixture", 404),
+    ] {
+        assert_eq!(
+            http.clone()
+                .oneshot(request(key, token))
+                .await
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+    assert_eq!(
+        router(None)
+            .oneshot(request("sales", "Bearer fixture"))
+            .await
+            .unwrap()
+            .status(),
+        503
+    );
+    let response = http
+        .oneshot(request("sales", "Bearer fixture"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let body = to_bytes(response.into_body(), 10_000).await.unwrap();
+    let manifest: Value = serde_json::from_slice(&body).unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains("Private internal instructions"));
+    assert_eq!(manifest["display_information"]["name"], "Sales Guide");
+    assert_eq!(
+        manifest["display_information"]["description"],
+        "Helps qualify leads."
+    );
+    assert_eq!(
+        manifest["oauth_config"]["scopes"]["bot"],
+        json!(["im:history", "chat:write"])
+    );
+    assert_eq!(
+        manifest["settings"]["event_subscriptions"]["bot_events"],
+        json!(["message.im"])
+    );
+    assert_eq!(
+        manifest["settings"]["event_subscriptions"]["request_url"],
+        "https://callbacks.example.com/v1/slack/slack/agents/sales/events"
+    );
+    assert_eq!(
+        manifest["settings"]["interactivity"]["request_url"],
+        "https://callbacks.example.com/v1/slack/slack/interactivity"
+    );
+    assert_eq!(manifest["settings"]["socket_mode_enabled"], false);
+
+    let socket = router(Some(SlackManifestConfig::socket_mode("slack", "sales")));
+    let response = socket
+        .oneshot(request("sales", "Bearer fixture"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let manifest: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 10_000).await.unwrap()).unwrap();
+    assert_eq!(manifest["settings"]["socket_mode_enabled"], true);
+    assert_eq!(manifest["settings"]["interactivity"]["is_enabled"], true);
+    assert!(
+        manifest["settings"]["event_subscriptions"]
+            .get("request_url")
+            .is_none()
+    );
+    assert!(
+        manifest["settings"]["interactivity"]
+            .get("request_url")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn agent_connections_generate_distinct_manifests_per_agent_and_application() {
+    use agent360_server::slack_connection::{
+        SlackConnection, SlackConnectionMode, SlackConnections,
+    };
+    async fn run_api(
+        application: &str,
+        origin: &str,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Result<()>>) {
+        let store = Arc::new(MemoryRunStore::default());
+        let provider = Arc::new(Provider::default());
+        let mut app = config(store.clone(), provider.clone());
+        app.runtime.application = application.into();
+        app.surfaces.push(("hr-slack".into(), ChatSurface::Slack));
+        app.policies
+            .iter_mut()
+            .find(|(key, _)| key == "hr")
+            .unwrap()
+            .1
+            .surfaces
+            .insert("hr-slack".into());
+        app.agents.push(AgentRegistration::Owned {
+            key: "support".into(),
+            agent: Agent::new("Support", "Support", "fixture"),
+            provider,
+            tools: vec![],
+        });
+        app.workflows
+            .push(("support-flow".into(), flow("support-flow", "support")));
+        app.bind_agent_messages(
+            "support",
+            "support-flow",
+            AgentPolicy {
+                surfaces: BTreeSet::from(["slack".into()]),
+                ..AgentPolicy::default()
+            },
+        );
+        let app = Agent360Harness::from_config(app).unwrap();
+        let mut sales = SlackConnection::new("slack", SlackConnectionMode::HttpEvents);
+        sales.preview = true;
+        sales.public_base_url = Some(origin.into());
+        let mut hr = SlackConnection::new("hr-slack", SlackConnectionMode::SocketMode);
+        hr.preview = true;
+        let mut connections = SlackConnections::default();
+        connections.add_agent("sales", sales).unwrap();
+        connections.add_agent("hr", hr).unwrap();
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let api = http::ApiConfig::new(addr, Arc::new(Identity))
+            .with_slack_connections(connections, store);
+        (
+            addr,
+            tokio::spawn(async move { agent360_sdk::ApiAdapter::start(api, app).await }),
+        )
+    }
+    async fn fetch_manifest(addr: std::net::SocketAddr, agent: &str) -> Value {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{addr}/v1/agents/{agent}/slack/manifest");
+        for _ in 0..100 {
+            if let Ok(response) = client.get(&url).bearer_auth("fixture").send().await {
+                assert_eq!(response.status(), 200);
+                return response.json().await.unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("preview API did not start");
+    }
+    let (first, task_a) = run_api("first-app", "https://first.example.com").await;
+    let sales = fetch_manifest(first, "sales").await;
+    let support = reqwest::Client::new()
+        .get(format!("http://{first}/v1/agents/support/slack/manifest"))
+        .bearer_auth("fixture")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(support.status(), 404);
+    let hr = fetch_manifest(first, "hr").await;
+    assert_eq!(hr["display_information"]["name"], "hr");
+    assert_eq!(hr["settings"]["socket_mode_enabled"], true);
+    assert!(
+        hr["settings"]["event_subscriptions"]
+            .get("request_url")
+            .is_none()
+    );
+    assert_eq!(
+        sales["settings"]["event_subscriptions"]["request_url"],
+        "https://first.example.com/v1/slack/slack/agents/sales/events"
+    );
+    let (second, task_b) = run_api("second-app", "https://second.example.com").await;
+    let other = fetch_manifest(second, "sales").await;
+    assert_eq!(
+        other["settings"]["event_subscriptions"]["request_url"],
+        "https://second.example.com/v1/slack/slack/agents/sales/events"
+    );
+    let first_prefix = SlackConnection::environment_prefix("first-app", "sales").unwrap();
+    assert_ne!(
+        first_prefix,
+        SlackConnection::environment_prefix("second-app", "sales").unwrap()
+    );
+    task_a.abort();
+    task_b.abort();
+}

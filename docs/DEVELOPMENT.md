@@ -13,6 +13,7 @@ Run commands from the repository root.
 ```sh
 cargo run -p agent360-cli -- --help
 cargo run -p agent360-cli -- demo "Hello, Agent360"
+cargo run -p agent360-sales-agent --bin sales-agent --locked
 cargo fmt --all -- --check
 cargo check --workspace --locked
 cargo test --workspace --locked
@@ -66,57 +67,64 @@ runtime data and build output are ignored.
 ## Workspace boundaries
 
 At the repository root, `apps/` contains CLI, server and Studio application packages. `packages/` contains
-reusable libraries. Only the CLI has an executable today; server and Studio are
-library foundations for their future application entry points.
+reusable libraries. CLI and examples have executables; server and Studio remain
+libraries; the server library now supplies Axum startup and Studio still has no window.
 
 | Crate | Responsibility in this scaffold |
 | --- | --- |
-| `agent360-contracts` | Owned message/model/tool contracts, version constants, run records, storage interface and errors |
-| `agent360-sdk` | Code-first agent configuration and typed tool adapter; public authoring facade |
-| `agent360-harness` | Bounded synchronous model/tool loop, tool lookup and validation before invocation |
-| `agent360-runtime` | Local run lifecycle around the harness; future home for durable coordination |
-| `agent360-storage` | Atomic sequence-checked in-memory run snapshots and lifecycle events |
+| `agent360-core` | Harness-independent message/model/tool contracts, typed tools, Executor, run records, storage interface and errors |
+| `agent360-sdk` | Typed registry, triggers, conversation/memory policy and startup entry points |
+| `agent360-harness` | Owns Agent configuration, bounded model/tool loop and default Executor adapter |
+| `agent360-runtime` | Harness-neutral lifecycle and bounded checkpointed graph execution |
+| `agent360-storage` | Memory, SQLite and PostgreSQL run/state adapters |
 | `agent360-providers` | Deterministic echo fixture implementing the provider boundary |
-| `agent360-server` | Versioned, transport-neutral run-read API facade; library only |
-| `agent360-cli` | `agent360 demo` and help; composition root and end-to-end checks |
+| `agent360-server` | Application facade, Axum API, SSE and selectable Slack adapters; host controls identity |
+| `agent360-cli` | `agent360 demo` and help; application composition and end-to-end checks |
+| `agent360-sales-agent` | Runnable offline `sales-agent` application showing the public root |
 | `agent360-studio` | Connection settings and run summary view data for the future GPUI client; library only |
 
-Contracts sit below the other crates. The SDK depends on contracts; the harness
-uses the SDK and contracts. The runtime wraps the harness and accepts a storage
-implementation through the public trait. Provider and storage adapters are wired
-by the application, rather than selected inside the harness. Server and Studio
-never need to own execution. Studio references the server's API route contract;
-it does not write to storage. Splitting API DTOs into a dedicated client crate can
-wait until there is a real transport.
+Core sits below the other crates. The SDK depends on core, runtime and the default
+harness; the harness depends only on core. Runtime depends only on core for its
+normal build, with provider/storage and serialization dev-dependencies for its
+independent-harness tests. Provider and storage adapters depend on core. The
+application chooses and wires a harness; runtime accepts its `Executor` interface.
+Server borrows the SDK application root and delegates execution to it. Studio
+references the server's API route contract and does not write to storage.
+
+See [CORE.md](CORE.md) for default and custom authoring paths, source migration,
+and tests. [APPLICATION.md](APPLICATION.md) covers named application composition
+and shared adapter state. The [OpenSpec design](../openspec/changes/harness-neutral-core/design.md)
+contains package and run-sequence diagrams.
 
 ## Phase-one scope and next steps
 
-Implemented here: typed tool input deserialization, an owned bounded text-only
-loop, a fixture adapter, local lifecycle snapshots with ordered events, and an
-inspectable CLI example. Tool schemas are supplied by the author; Serde enforces
-types and configured restrictions, not arbitrary JSON Schema constraints.
+Implemented here: independent core/default harness paths, typed application registration,
+bounded Rust/Python/model/agent/tool/nested workflow graphs, explicit routes/parallel
+joins, target-aware trigger dispatch, caller-scoped conversations, tool history,
+explicit long-term writes, runtime users/surface accounts, SQLite/PostgreSQL state,
+approval/restart inspection and caller-installed structured telemetry. See
+[APPLICATION.md](APPLICATION.md) for ownership and exact public API.
 
-Phase 1 still needs a real model provider, async streaming, cancellation,
-conversation persistence, model/tool traffic inspection, project scaffolding,
-development hosting and the GPUI playground. The current interfaces are bootstrap
-contracts and will evolve before compatibility is promised. Tests cover malformed
-tool input, successful execution, failure recording, call limits and stale writes.
+The server library supplies `ApiConfig` to `app.start_api(config).await`; this starts
+Axum and the configured ingress. `app.start_cli(config)` reuses the same application
+for local terminal commands. The [sales app](../apps/examples/sales-agent/README.md)
+shows both modes and Compose; the [workflow lab](../apps/examples/workflow-lab/README.md)
+shows Python, parallel joins, a custom loop and approval across process restarts.
 
-GPUI is the committed desktop direction. No GPUI dependency, feature switch or
-window is wired yet, so the base workspace remains lightweight and builds without
-platform GUI libraries. Next, add a native application entry point and an API
-client; closing Studio must never own or stop server execution. The default Studio
-URL is a planned local endpoint, not a running service.
+The default fixture still needs no credentials. Real model providers, token
+streaming, cancellation, GPUI, distributed leases/workers and the managed control
+plane are not implemented. SSE streams committed execution events. Process tasks
+are trusted code, not a sandbox. External effects require application-enforced
+idempotency or explicit reconciliation. DB adapters do not prove production
+failover or arbitrary exactly-once side effects. Native Slack HTTP Events,
+Socket Mode and the shared Web API reply client have local protocol coverage.
+The offline example remains credential-free. Live Slack verification is pending.
+MCP currently accepts a supplied narrow tool adapter, not a full protocol client.
 
-The server crate does not open an HTTP listener or implement authentication, tenant
-scoping or resumable streams. Waiting/approval/paused/cancelled statuses are public
-vocabulary only; the runtime currently implements queued → running → succeeded or
-failed. There are no workers, leases, retries, approval processing or recovery.
-The in-memory store provides no disk durability or distributed coordination.
-SQLite local storage and PostgreSQL server storage remain future adapters, as do
-real provider integrations, workflows and the managed control plane. Lifecycle
-events do not yet include model/tool transcripts. This scaffold must not host
-untrusted tools or production workloads.
+GPUI remains the desktop direction; Studio has no native window or real API client
+yet and never owns execution storage. Runtime storage contains execution payloads
+and minimal identity links; the host owns authentication/business profiles and
+must configure storage access and retention. Memory writes are off by default.
 
 There are no Rig or LangChain dependencies. No cloud account is required.
 
@@ -124,5 +132,27 @@ There are no Rig or LangChain dependencies. No cloud account is required.
 
 See [OPENSPEC.md](OPENSPEC.md) for OpenSpec tooling, the six shared workflow skills
 used by OpenCode, and artifact validation. Project constraints are configured in
-`openspec/config.yaml` at the repository root. Setup does not create a feature
-proposal or imply that the product roadmap is already specified or implemented.
+`openspec/config.yaml` at the repository root. The implemented changes `harness-neutral-core` and `application-registry` cover
+the synchronous foundation and named application composition, without implying a
+completed product phase.
+
+## Additional verification
+
+```sh
+cargo run -p agent360-sales-agent --bin sales-agent --locked -- start-cli help
+cargo run -p agent360-workflow-lab --locked -- help
+openspec validate --all --strict --json --no-interactive
+```
+
+`apps/server/tests/platform.rs` exercises real local HTTP/SSE, scoped dispatch,
+retry tool history, routing, approval and SQLite reopen. The PostgreSQL test is
+ignored unless explicitly run against a disposable instance:
+
+```sh
+AGENT360_TEST_POSTGRES='host=127.0.0.1 port=5432 user=... password=... dbname=...' \
+  cargo test -p agent360-server --test platform --locked -- --ignored
+```
+
+Local tests exercise native Slack Socket Mode and HTTP fixtures. The sales Compose
+stack starts the current Rust API with private PostgreSQL storage and offers an
+opt-in ngrok profile for signed HTTP callbacks. See the sales README for commands.

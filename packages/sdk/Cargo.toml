@@ -8,6 +8,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-agent360-contracts.workspace = true
-serde_json.workspace = true
+agent360-core.workspace = true
+agent360-harness.workspace = true
+agent360-runtime = { version = "0.1.0", path = "../runtime" }
+chrono = "0.4"
+cron = "0.15"
 serde.workspace = true
+serde_json.workspace = true
+
+[target."cfg(unix)".dependencies]
+nix = { version = "0.31", features = ["signal", "process"] }

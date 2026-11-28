@@ -1,0 +1,103 @@
+# Current Rust stack. Keep the old Agent360 containers and volumes in their own project.
+name: agent360-rust
+
+x-sales-build: &sales-build
+  context: .
+  dockerfile: apps/examples/sales-agent/Dockerfile
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: agent360
+      POSTGRES_USER: agent360
+      POSTGRES_PASSWORD: "${AGENT360_COMPOSE_POSTGRES_PASSWORD:-agent360-local-db-only}"
+    networks: [database]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  example-sales-api:
+    build: *sales-build
+    command: [start-api, "0.0.0.0:3600", --slack-mode, "${AGENT360_SALES_SLACK_MODE:-fixture}"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+        restart: true
+    environment:
+      AGENT360_EXAMPLE_TOKEN: "${AGENT360_EXAMPLE_TOKEN:-agent360-local-demo-only}"
+      AGENT360_EXAMPLE_POSTGRES_HOST: postgres
+      AGENT360_EXAMPLE_POSTGRES_PASSWORD: "${AGENT360_COMPOSE_POSTGRES_PASSWORD:-agent360-local-db-only}"
+      AGENT360_EXAMPLE_SLACK_MANIFEST_MODE: "${AGENT360_EXAMPLE_SLACK_MANIFEST_MODE:-}"
+      AGENT360_EXAMPLE_REQUIRE_SALES_APPROVAL: "${AGENT360_EXAMPLE_REQUIRE_SALES_APPROVAL:-false}"
+      AGENT360_SLACK_SALES_DEMO__SALES_BOT_TOKEN: "${AGENT360_SLACK_SALES_DEMO__SALES_BOT_TOKEN:-}"
+      AGENT360_SLACK_SALES_DEMO__SALES_SIGNING_SECRET: "${AGENT360_SLACK_SALES_DEMO__SALES_SIGNING_SECRET:-}"
+      AGENT360_SLACK_SALES_DEMO__SALES_APP_TOKEN: "${AGENT360_SLACK_SALES_DEMO__SALES_APP_TOKEN:-}"
+      AGENT360_SLACK_SALES_DEMO__SALES_PUBLIC_BASE_URL: "${AGENT360_SLACK_SALES_DEMO__SALES_PUBLIC_BASE_URL:-}"
+    ports:
+      - "127.0.0.1:${AGENT360_SALES_API_PORT:-3600}:3600"
+    networks: [database, edge]
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, http://127.0.0.1:3600/health]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: "no"
+
+  example-sales-agent:
+    profiles: [demo]
+    build: *sales-build
+    network_mode: none
+    restart: "no"
+
+  slack-tunnel-check:
+    profiles: [slack-tunnel]
+    image: postgres:17-bookworm
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        if [ "$$SLACK_MODE" != http ] || [ -z "$$PUBLIC_BASE_URL" ]; then
+          echo 'The Slack tunnel requires HTTP mode and the Sales public HTTPS origin.' >&2
+          exit 1
+        fi
+    environment:
+      SLACK_MODE: "${AGENT360_SALES_SLACK_MODE:-fixture}"
+      PUBLIC_BASE_URL: "${AGENT360_SLACK_SALES_DEMO__SALES_PUBLIC_BASE_URL:-}"
+    network_mode: none
+    restart: "no"
+
+  ngrok:
+    profiles: [slack-tunnel]
+    image: ngrok/ngrok:3
+    command:
+      - http
+      - http://example-sales-api:3600
+      - "--url=${AGENT360_SLACK_SALES_DEMO__SALES_PUBLIC_BASE_URL:-}"
+      - --inspect=false
+      - --traffic-policy-file=/etc/ngrok/slack-policy.yml
+      - --log=stdout
+    environment:
+      NGROK_AUTHTOKEN: "${NGROK_AUTHTOKEN:-}"
+    depends_on:
+      example-sales-api:
+        condition: service_healthy
+        restart: true
+      slack-tunnel-check:
+        condition: service_completed_successfully
+    volumes:
+      - ./apps/examples/sales-agent/ngrok-slack-policy.yml:/etc/ngrok/slack-policy.yml:ro
+    networks: [edge]
+    restart: "no"
+
+networks:
+  database:
+    internal: true
+  edge:
+
+volumes:
+  postgres-data:
