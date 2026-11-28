@@ -35,7 +35,7 @@ Runtime storage SHALL persist a minimal application-scoped user keyed by a stabl
 - **THEN** its canonical runtime user ID is unchanged and another application has a separate user scope
 
 ### Requirement: Explicit verified surface-account links
-Surface identity bindings SHALL be scoped by application, named surface, provider installation/workspace/account ID and external user ID. Only trusted host code that verified both identities SHALL bind them. Conflicting bindings SHALL be rejected without reassignment or merging by email, display name or body assertions. Identity links SHALL remain distinct from conversation-thread mappings and trigger bindings.
+Surface identity bindings SHALL be scoped by application, named surface, provider installation/workspace/account ID and external user ID. Only trusted host code that verified both identities SHALL bind them. Conflicting bindings SHALL be rejected without reassignment or merging by email, display name or body assertions. Identity links SHALL remain distinct from conversation-thread mappings and triggered workflows.
 
 #### Scenario: Conflicting account link
 - **WHEN** a verified caller attempts to bind a surface account already linked to another runtime user

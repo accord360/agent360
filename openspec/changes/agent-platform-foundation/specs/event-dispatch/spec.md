@@ -6,11 +6,11 @@ Define the scoped event dispatch behavior of the agreed Agent360 application arc
 
 ## ADDED Requirements
 
-### Requirement: Target-aware bindings
-The application SHALL support Webhook, Cron and UserMessage registrations, with message bindings keyed by trigger and addressed agent.
+### Requirement: Target-aware triggered workflows
+The application SHALL support Webhook, Cron and UserMessage registrations, with user-message triggered workflows keyed by trigger and addressed agent.
 
 #### Scenario: Shared trigger
-- **WHEN** Sales and HR share a user-message trigger with different bindings
+- **WHEN** Sales and HR share a user-message trigger with different triggered workflows
 - **THEN** each message executes its addressed agent workflow and webhook/cron require no agent target
 
 ### Requirement: Surface dispatch
@@ -69,7 +69,7 @@ Both live ingress modes SHALL send outbound replies through the same Rust Slack 
 
 
 ### Requirement: Application-scoped Slack connections
-The harness API adapter SHALL resolve a distinct Slack connection for each agent
+The agent execution API adapter SHALL resolve a distinct Slack connection for each agent
 that enables Slack. Connections SHALL scope credentials, verified identity,
 dispatch and reply delivery by application and agent. The adapter SHALL derive
 discoverable environment settings from stable application and agent keys, with
@@ -80,7 +80,7 @@ collision detection and explicit prefix overrides.
 - **THEN** startup resolves separate app credentials and dispatches each delivery only through its owning agent's surface and route
 
 ### Requirement: Agent Slack manifest export
-The harness API SHALL expose an authenticated JSON manifest endpoint for a
+The agent execution API SHALL expose an authenticated JSON manifest endpoint for a
 registered agent's own Slack connection. It SHALL use public display
 metadata and only add scopes needed for supported DMs and replies. HTTP callback
 URLs SHALL use a validated configured public HTTPS origin. The manifest SHALL

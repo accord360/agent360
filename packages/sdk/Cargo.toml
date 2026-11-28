@@ -4,17 +4,17 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+agent360-application = { version = "0.1.0", path = "../application" }
+agent360-adapters.workspace = true
+agent360-core = { version = "0.1.0", path = "../core" }
+schemars = "1"
+agent360-macros = { version = "0.1.0", path = "../macros" }
+agent360-storage.workspace = true
+
 [lints]
 workspace = true
 
-[dependencies]
-agent360-core.workspace = true
-agent360-harness.workspace = true
-agent360-runtime = { version = "0.1.0", path = "../runtime" }
-chrono = "0.4"
-cron = "0.15"
-serde.workspace = true
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-
-[target."cfg(unix)".dependencies]
-nix = { version = "0.31", features = ["signal", "process"] }

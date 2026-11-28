@@ -1,13 +1,13 @@
 # Agent360
 
-A Rust-first agent platform with an owned harness, portable runtime direction,
+A Rust-first agent platform with an owned agent execution, portable runtime direction,
 and a native GPUI Studio direction. This repository is the initial compiling
 scaffold; the complete platform and Phase 1 journey are not implemented yet.
 
 ## Layout
 
-- `apps/`: CLI, API server adapters, Studio foundation and [runnable examples](apps/examples/README.md).
-- `packages/`: core, SDK, harness, runtime, storage and provider libraries.
+- `apps/`: Studio foundation and [runnable examples](apps/examples/README.md).
+- `packages/`: core, application, SDK, macros, adapters, runtime, storage and providers.
 - `docs/`: [product design](docs/PRODUCT.md), [development guide](docs/DEVELOPMENT.md), and [OpenSpec workflow](docs/OPENSPEC.md).
 
 ## Try it
@@ -15,8 +15,8 @@ scaffold; the complete platform and Phase 1 journey are not implemented yet.
 With a stable Rust toolchain supporting edition 2024, run from the repository root:
 
 ```sh
-cargo run -p agent360-cli -- demo "Hello, Agent360"
-cargo run -p agent360-sales-agent --bin sales-agent --locked
+cargo run -p agent360-echo-agent --bin agent360 -- demo "Hello, Agent360"
+cargo run -p agent360-gtm-agents --bin gtm-agents --locked
 ./.githooks/pre-commit
 ```
 
@@ -25,7 +25,8 @@ Typed graphs, SQLite/PostgreSQL recovery, approvals and local API/CLI startup ar
 implemented as an initial foundation. Real model providers, model-token streaming
 and GPUI wiring remain deferred.
 Register named default agents and custom executors in the SDK
-[application root](docs/APPLICATION.md), or build independently against
+[application root](docs/APPLICATION.md), author components with
+[function attributes](docs/AUTHORING.md), or build independently against
 [core and runtime](docs/CORE.md).
 No credentials, Agent360 account, Rig or LangChain dependencies are required.
 
@@ -37,7 +38,7 @@ docker compose up --build -d --wait
 ```
 
 The API binds to loopback on port 3600 by default. Configure another port if an
-earlier stack is using it. See the [Compose setup](apps/examples/sales-agent/README.md#compose)
+earlier stack is using it. See the [Compose setup](apps/examples/gtm-agents/README.md#compose)
 for the one-shot demo, manifest preview and optional signed Slack tunnel.
 
 ## Activate commit checks

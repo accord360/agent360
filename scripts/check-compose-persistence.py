@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Verify API+PostgreSQL recreation in an isolated Compose project; retain its volume."""
+import argparse
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image', required=True, help='Locally built GTM agents image')
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    project = f'agent360-acceptance-{int(time.time())}-{os.getpid()}'
+    run_id = f'{project}-persistence'
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith(('AGENT360_', 'NGROK_'))}
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        port = listener.getsockname()[1]
+
+    def command(arguments, timeout=60):
+        result = subprocess.run(arguments, cwd=root, env=environment, capture_output=True,
+                                text=True, timeout=timeout)
+        if result.returncode:
+            raise RuntimeError(f'Acceptance command failed: {arguments[:3]} (details suppressed)')
+        return result.stdout
+
+    with tempfile.TemporaryDirectory(prefix='agent360-compose-acceptance-') as directory:
+        fixture_env = Path(directory) / '.env'
+        fixture_env.write_text('AGENT360_EXAMPLE_TOKEN=acceptance-local-only\n'
+                               'AGENT360_COMPOSE_POSTGRES_PASSWORD=acceptance-local-db-only\n'
+                               'AGENT360_GTM_AGENTS_SLACK_MODE=fixture\n')
+        fixture_env.chmod(0o600)
+        config = json.loads(command(['docker', 'compose', '-f', str(root / 'compose.yaml'),
+                                      '--env-file', str(fixture_env), 'config', '--format', 'json']))
+        config['name'] = project
+        config['services'] = {name: config['services'][name]
+                              for name in ['postgres', 'example-gtm-agents-api']}
+        api = config['services']['example-gtm-agents-api']
+        api.pop('build', None)
+        api['image'] = args.image
+        api['ports'] = [{'target': 3600, 'published': str(port), 'host_ip': '127.0.0.1',
+                         'protocol': 'tcp'}]
+        for specification in config.get('networks', {}).values():
+            specification.pop('name', None)
+        for specification in config.get('volumes', {}).values():
+            specification.pop('name', None)
+        configuration = Path(directory) / 'compose.json'
+        configuration.write_text(json.dumps(config))
+        configuration.chmod(0o600)
+        compose = ['docker', 'compose', '-p', project, '-f', str(configuration)]
+
+        def container_ids():
+            return {service: command(compose + ['ps', '-q', service]).strip()
+                    for service in config['services']}
+
+        def inspect_run():
+            request = urllib.request.Request(f'http://127.0.0.1:{port}/v1/runs/{run_id}',
+                                             headers={'Authorization': 'Bearer acceptance-local-only'})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        started = False
+        try:
+            command(compose + ['config', '--quiet'])
+            command(compose + ['up', '-d', '--wait', '--wait-timeout', '50'])
+            started = True
+            before_ids = container_ids()
+            command(compose + ['exec', '-T', 'example-gtm-agents-api', '/usr/local/bin/gtm-agents',
+                               'start-cli', 'workflow', 'gtm-flow', run_id,
+                               '"Harmless Compose persistence acceptance fixture"'])
+            before = inspect_run()
+            assert before['status'] == 'succeeded'
+            assert before['workflow'] == 'gtm-flow'
+            # Explicitly replace BOTH containers while keeping this project's named volume.
+            command(compose + ['up', '-d', '--force-recreate', '--wait', '--wait-timeout', '50',
+                               'postgres', 'example-gtm-agents-api'])
+            after_ids = container_ids()
+            after = inspect_run()
+            assert before_ids.keys() == after_ids.keys()
+            assert all(before_ids[name] != after_ids[name] for name in before_ids)
+            assert before == after, 'Persisted run/attempt/event content changed after recreation'
+            print(json.dumps({'passed': True, 'project': project, 'run_id': run_id,
+                              'both_containers_recreated': True, 'run_snapshot_unchanged': True,
+                              'live_stack_untouched': True,
+                              'retained_volume': project + '_postgres-data'}), flush=True)
+        finally:
+            # Never remove volumes. Also clean up a partially started isolated stack.
+            if started or command(compose + ['ps', '-a', '-q']).strip():
+                command(compose + ['down'])
+
+
+if __name__ == '__main__':
+    main()

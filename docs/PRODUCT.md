@@ -4,7 +4,7 @@ Version: 0.1 · November 28, 2026 · Status: proposed product baseline
 
 ## 1. Product definition
 
-Agent360 is a Rust-first platform for developers to build, run, inspect and deploy stateful agents and workflows. It combines a code-first SDK, an Agent360-owned harness, durable execution, integrations and a native GPUI developer workbench.
+Agent360 is a Rust-first platform for developers to build, run, inspect and deploy stateful agents and workflows. It combines a code-first SDK, an Agent360-owned agent execution, durable execution, integrations and a native GPUI developer workbench.
 
 The same application must run locally, on customer-operated infrastructure and on Agent360-managed infrastructure. Managed offerings operate the core in production and add organizational operations; they must not require developers to rewrite agents.
 
@@ -12,7 +12,7 @@ Interpretation of the deployment requirement: support self-hosting and an Agent3
 
 ### Confirmed direction
 
-- Rust SDK, harness and runtime, with no dependency on Rig or LangChain/LangGraph.
+- Rust SDK, agent execution and runtime, with no dependency on Rig or LangChain/LangGraph.
 - GPUI for the desktop Studio application.
 - Developers author capabilities in code and keep source in Git.
 - Full coverage of Mastra's capability areas is the product scope baseline, delivered progressively.
@@ -74,9 +74,9 @@ flowchart TD
     M -.-> R
 ```
 
-### Harness, runtime and control plane
+### AgentLoop, runtime and control plane
 
-The harness prepares context, calls a model, validates proposed actions, executes approved tools and determines when to continue or stop. It supports an agent loop within an execution run.
+The agent execution prepares context, calls a model, validates proposed actions, executes approved tools and determines when to continue or stop. It supports an agent loop within an execution run.
 
 The runtime owns durable lifecycle, scheduling, concurrency, storage, recovery and coordination across agent and workflow runs. A lightweight local mode can host the API and worker in one process; production can separate them.
 
@@ -93,7 +93,7 @@ This is the Agent360 capability map. It represents intended scope, not implement
 | Models | Provider adapters, streaming, capability discovery, structured output, embeddings, multimodal content, routing and fallback | Model configuration and raw request inspection |
 | Agents | Instructions, tools, context policy, model configuration and output contracts | Chat and configuration inspection |
 | Tools | Typed schemas, validated invocation, permissions, cancellation and execution metadata | Tool explorer and invocation inspector |
-| Harness | Iteration, stopping rules, budgets, middleware/processors and guardrails | Step timeline and termination reason |
+| AgentLoop | Iteration, stopping rules, budgets, middleware/processors and guardrails | Step timeline and termination reason |
 | Multi-agent | Delegation, routing, handoffs, isolated context and child runs | Parent/child execution tree |
 | Workflows | Typed steps, branching, parallelism, loops, state, dynamic work, snapshots and resume | Workflow graph and step details |
 | Background work | Durable agents, tasks, goals, schedules and trigger history | Task and schedule views |
@@ -229,7 +229,7 @@ Code stays authoritative. Editable prompts or operational settings must have exp
 
 ## 11. Identity, isolation and data
 
-Separate operator authentication, end-user identity and external-provider authorization. Auth360 can be an identity/delegation integration, but the harness must accept other identity providers through documented contracts.
+Separate operator authentication, end-user identity and external-provider authorization. Auth360 can be an identity/delegation integration, but the agent execution must accept other identity providers through documented contracts.
 
 Every API and background job carries environment and tenant scope. Authorization applies to run access, artifacts, connections, knowledge retrieval and approvals. Permissions propagate to child runs and are checked again when effects execute.
 
@@ -251,7 +251,7 @@ All capability areas remain in scope. Each phase delivers complete user journeys
 
 | Phase | Deliverable | Acceptance evidence |
 |---|---|---|
-| 1 — Local harness | Rust SDK, provider, typed tools, streaming, conversation storage, CLI and GPUI playground | Scaffold and run an agent; inspect model/tool traffic; cancel execution; validate malformed tool input |
+| 1 — Local agent execution | Rust SDK, provider, typed tools, streaming, conversation storage, CLI and GPUI playground | Scaffold and run an agent; inspect model/tool traffic; cancel execution; validate malformed tool input |
 | 2 — Durable core | Run/step state, workflows, approvals, recovery, worker coordination and second provider | Restart during approval; resume once; reclaim abandoned work safely; handle ambiguous tool effects |
 | 3 — Portable server | Self-host packaging, auth, scoped connections, channels, schedules, signals and subagents | Run the same project locally and remotely; reply to a scheduled message with context; verify tenant isolation |
 | 4 — Managed cloud | Build/release control plane, environments, isolated workers, quotas, usage and backup operations | Deploy/promote/rollback; preserve in-flight release association; restore data; reconcile usage |
@@ -283,7 +283,7 @@ Targets require baseline measurements before numerical commitments.
 7. Managed customer-cloud ownership and disconnected-operation contract.
 8. Version compatibility, checkpoint migration and adapter conformance policy.
 
-These decisions do not change the agreed product direction: an independent Rust harness with one portable application model, native GPUI tooling and self-hosted plus managed delivery.
+These decisions do not change the agreed product direction: an independent Rust agent execution with one portable application model, native GPUI tooling and self-hosted plus managed delivery.
 
 ## Reference baseline
 

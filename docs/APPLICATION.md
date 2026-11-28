@@ -1,16 +1,16 @@
 # Application root
 
-`agent360_sdk::Agent360Harness` is the developer-created application registry and
-shared runtime. It differs from the per-agent default `Harness` and the independent
+`agent360_sdk::Application` is the developer-created application registry and
+shared runtime. It differs from the per-agent default `AgentLoop` and the independent
 core `Executor`. Core remains independent of SDK, runtime and transport adapters.
 
 ## Composition
 
-Use `HarnessConfig::new(store)` and `Agent360Harness::from_config(config)`, or
+Use `ApplicationConfig::new(store)` and `Application::from_config(config)`, or
 incremental registration followed by `validate()`. Configuration explicitly lists
 `agents`, `workflows`, `tools`, `providers`, `mcp_servers`, `surfaces`, `triggers`,
-`bindings` and `policies`. `executors` is an optional escape hatch for an independent
-harness. Normal agent/workflow applications need no custom executor.
+`triggered_workflows`. Each agent owns its policy. `executors` is an optional escape hatch for an independent
+executor. Normal agent/workflow applications need no custom executor.
 
 Keys are explicit, nonblank and unique within their registration category;
 agent/custom-executor/workflow executable keys share a namespace. There is no
@@ -19,12 +19,60 @@ implicit discovery. References and graph edges are validated at startup.
 An MCP server currently implements a narrow supplied `McpServer` tool transport;
 Agent360 does not provide a complete MCP protocol client or credential manager.
 
+Each Agent owns policy beside its instructions and model/resources; use
+`Agent::with_policy` or `AgentOptions::policy`. There is no top-level policy list
+or independent runtime policy map. Dispatch reads the registered agent policy,
+and startup validates its surface/subagent/model/workflow references.
+
 The root owns runtime settings (application/release/operator principals), component
 registration and supplied storage capabilities. Agent configuration owns its
 instructions/model/provider/tools and call limits. `AgentPolicy` selects enabled
 surfaces, allowed delegates, memory selection and DefaultLoop, Router or Workflow
 strategy. Owned `Arc` providers/tools can be shared; borrowed registration remains
 available. Workflow code and credentials are not loaded from database records.
+
+The GTM agents example keeps its complete registry and launch configuration in
+`application.rs`. Prompts, models, provider/tool assignments, policies, workflow
+topology, surfaces, triggers/triggered workflows, storage, identity and deployment settings
+are visible there. Executable handlers and model/delivery implementations stay
+modular. See [AUTHORING.md](AUTHORING.md) for function-attached attributes and the
+[GTM agents layout](../apps/examples/gtm-agents/README.md#application-layout).
+
+### Standard startup
+
+The SDK exposes `Application::launch` as the process entry point. The
+adapter bootstrap module resolves configuration, opens storage, creates the process
+runtime and wires the CLI or API adapters. An app supplies category collections,
+deployment intent and trusted identity policy in one `ApplicationDefinition`.
+Custom hosts can inject storage or call the direct API and CLI entry points.
+
+```rust,ignore
+use agent360_sdk::Application;
+
+Application::launch(application::definition()?)
+```
+
+The credential-free [echo example](../apps/examples/echo-agent/README.md) replaces
+the standalone CLI application. Its `agent360 demo [message]` command preserves
+the original JSON run snapshot through an adapter bootstrap demo callback. The SDK also
+exports `RunApi`, `api`, `cli`, `incoming` and `outgoing` for transport inspection and advanced adapter setup;
+imports from the removed `agent360-server` crate should use `agent360_sdk::api`.
+
+A component can pair `settings::EnvField<T>` declarations with a
+`settings::Configured` factory. Add that factory to the application definition
+to combine its declarations with storage, API and per-agent Slack declarations.
+The launcher resolves typed overrides, environment values and safe defaults
+in that order, reports invalid active settings together, and passes the values
+to factories. Use `discover-env` for an explicit mode, and `env-example` to
+render, check, or update the generated settings block. Both commands work
+without opening services or reading live credentials.
+
+`#[agent360_sdk::agent]`, `tool`, `step` and `workflow` annotate executable
+functions and generate same-named `register`/`metadata` companions. Input and
+successful output types supply schemas and contracts without a second output
+declaration. Model resources, policy and graph topology remain explicit.
+All authoring macros are implemented in `packages/macros/`; the SDK reexports
+them. See [AUTHORING.md](AUTHORING.md) for supported signatures and limits.
 
 | Public path | Behavior |
 | --- | --- |
@@ -33,10 +81,19 @@ available. Workflow code and credentials are not loaded from database records.
 | `run`, `get_run` | Original synchronous executor lifecycle snapshots |
 | `run_workflow`, `execute_workflow` | Durable or transient graph execution |
 | `graph_run` | Inspect inputs/outputs, ordered events, actions and every attempt |
-| `dispatch`, `enqueue_event`, `tick` | Common trigger binding, deduplication and caller policy |
+| `dispatch`, `enqueue_event`, `tick` | Common triggered workflow, deduplication and caller policy |
 | `decide`, `resume_workflow`, `resume_pending` | Authorized persisted approval and recovery |
 | `reconcile_effect` | Authorized operator records verified outcome of an ambiguous action |
 | `start_api`, `start_cli` | Start a supplied API adapter or local terminal adapter over this app |
+
+Triggered workflows are explicit `TriggeredWorkflow { trigger, target, workflow,
+translate }` registrations in `ApplicationConfig::triggered_workflows`. Incremental
+hosts use `register_triggered_workflow`; `has_chat_triggered_workflow` checks a
+user-message registration together with its enabled surface and agent policy.
+`register_agent_message_workflow` adds the conventional user-message registration;
+the agent already owns its policy. Webhook/Cron registrations have no agent target; UserMessage
+registrations select a named agent. Payload translation and event deduplication
+retain their existing behavior. Identity links are separate from this registry.
 
 ## Graphs and recovery
 
@@ -73,7 +130,7 @@ The host authenticates callers and passes `VerifiedCaller`; the type is a trust
 boundary, not an authentication implementation. Runtime stores minimal app-scoped
 users and explicit surface-account links. A link is scoped by named surface,
 installation/workspace/account and external user ID. Links cannot transfer or merge
-by email/display name. Conversation thread mappings and trigger bindings are separate.
+by email/display name. Conversation thread mappings and triggered workflows are separate.
 
 Conversations are scoped to application and verified caller, with resolved targets,
 actual authors and delegation links. Short-term selection includes ordered messages
@@ -85,17 +142,31 @@ Long-term memory is off by default. Use `remember` in host code or an explicit
 `write_after_reply` is explicit opt-in. Execution, conversation and long-term memory
 are separate capabilities/namespaces even when using the same database.
 
+Channel enablement belongs to central host configuration, not agent policy.
+The application declares surfaces, bootstrap selects Web/Slack modes and registered
+Slack connections, and adapters wire listeners/connections once. An agent policy
+only permits that agent to use enabled surfaces. Permitting Slack never starts
+Slack, resolves a credential or opens a connection by itself; disabled/fixture
+host modes remain authoritative. Enabled Slack connections validate their agent,
+surface kind, message trigger and per-agent permission before startup.
+
 ## Adapters and startup
 
 ```rust,ignore
 // The executable imports the public SDK and chooses its transport implementation.
-let app = Agent360Harness::from_config(config)?;
-app.start_api(agent360_server::http::ApiConfig::new(listen, identity)).await?;
+let app = Application::from_config(config)?;
+app.start_api(agent360_sdk::api::http::ApiConfig::new(listen, identity)).await?;
 // Alternative executable mode: app.start_cli(CliConfig::new(args, verified_local_caller))?;
 ```
 
-`start_api` accepts the SDK's generic `ApiAdapter`, keeping SDK independent of the
-server crate. `ApiConfig` starts Axum, mounts health/chat/SSE/inspection/webhook and
+`start_api` and `start_cli` delegate through the application layer's generic
+`ApiAdapter` and `CliAdapter` contracts. Concrete `ApiConfig` and `CliConfig`
+live in adapters and are reexported by the SDK. Application composition stays
+transport-independent, and runtime retains lifecycle and workflow execution.
+The adapters package separates `incoming::api` (HTTP, webhooks and Slack ingress)
+from `incoming::cli` (terminal commands). `outgoing::slack_web` owns the Slack
+Web API client and replies. Shared Slack delivery/work contracts live in its
+root `slack` module, and process startup stays at the package root. `ApiConfig` starts Axum, mounts health/chat/SSE/inspection/webhook and
 configured Slack ingress, and recovers pending graph snapshots. API maintenance
 ticks registered Cron schedules every second by default; `ApiConfig::scheduling`
 can disable that loop for an external scheduler. Missed ticks use bounded
@@ -110,7 +181,7 @@ HTTP validates signatures, timestamps and the URL challenge. Socket Mode obtains
 authenticated TLS WebSocket, acknowledges accepted envelopes and reconnects with
 bounded backoff. Both modes share verified workspace/user mapping, dispatch,
 approval authorization and durable acceptance. They acknowledge before workflow
-execution. The sales example uses a credential-free offline sink in fixture mode.
+execution. The GTM agents example uses a credential-free offline sink in fixture mode.
 
 `SlackWebDelivery` provides the shared Rust Web API client and SQLite/PostgreSQL
 compatible reply queue. It can discover the workspace from the authenticated bot token, checks it at startup, posts replies and
@@ -123,8 +194,8 @@ Slack connectivity and outgoing delivery require a dedicated installation check.
 The API adapter accepts named `SlackConnections`. Create a distinct connection
 with `connections.add_agent(agent, SlackConnection::new(surface, mode))`
 and pass the registry and state store to `ApiConfig::with_slack_connections`.
-The harness supplies its application key. For application `sales-demo` and
-agent `sales`, environment settings use `AGENT360_SLACK_SALES_DEMO__SALES_`.
+Adapter bootstrap supplies its application key. For application `gtm-agents-demo` and
+agent `gtm`, environment settings use `AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_`.
 Use lowercase kebab-case keys for implicit names or set an explicit prefix.
 The adapter resolves namespaces, validates credentials and discovers the
 workspace for each bot. `required_environment` lists the keys for a connection.
@@ -137,12 +208,12 @@ Other agents need their own connection, even when they use the same workspace.
 The authenticated `GET /v1/agents/{agent}/slack/manifest` endpoint returns the
 requested agent's Slack app manifest. The renderer uses public agent metadata
 and configured callback origins. Preview connections generate a manifest without
-starting a Slack transport. See the sales example for a runnable preview command.
+starting a Slack transport. See the GTM agents example for a runnable preview command.
 
 `start_cli` offers help, named lists, direct agent invocation, tracked workflow
 invocation, common message dispatch, owner-scoped inspection and approval. The
 executable supplies a verified local caller. It is a local adapter, without TUI or
-remote login. See [sales commands](../apps/examples/sales-agent/README.md).
+remote login. See [GTM agents commands](../apps/examples/gtm-agents/README.md).
 
 ## Storage and observability
 
@@ -159,6 +230,54 @@ ingress, dispatch, branches, tasks and outcome. Resume persists only propagation
 metadata separately and starts new child spans with the same trace ID. Metrics use
 operation/outcome labels, without trace IDs, bodies, prompts, args or raw user IDs.
 Telemetry has no mandatory remote backend.
+
+The example executables install a local stderr subscriber through
+`agent360_sdk::observability::init_from_env()`. Set `AGENT360_LOG_FORMAT=text|json`
+(default `text`) and `AGENT360_LOG_LEVEL=off|error|warn|info|debug|trace` (default
+`info`). Compose forwards both settings. Library hosts install their own subscriber
+or explicitly call this helper once; it excludes third-party HTTP/TLS logging even
+at trace level. Dependencies do not install a global subscriber automatically.
+
+Instrumentation covers configuration and storage opening, CLI commands, HTTP
+response headers (including validation/authentication failures), Slack signature and
+installation checks, accepted events/actions, identity creation/linking/resolution,
+SQLite/PostgreSQL and memory-store reads/writes, dispatch and runtime execution,
+approval/reconciliation, scheduled ticks and outgoing Slack delivery. Synchronous
+scopes, async polling and API blocking workers propagate safe context; accepted
+Slack events persist their acceptance trace for later execution. Successful storage,
+identity and scheduler operations log at debug to avoid poll noise; failures log at
+warn. Exceptions, request URLs/queries, message bodies, model prompts, tool arguments,
+headers, database keys and credentials are never attached to these signals. CLI
+command results and API response bodies are application outputs, not telemetry.
+
+`GET /v1/metrics` requires the same configured API identity verifier as inspection
+routes. It returns Prometheus text exposition for process-wide operation/outcome
+counts, duration histograms, in-flight operations, scheduled retries and active
+WebSocket connections. Metrics use a fixed vocabulary; custom operation/outcome
+names aggregate under `other`. No run, user, workspace, request path or trace IDs
+become labels. Metrics reset on process restart and combine all applications using
+that process; hosts with stronger tenant/operator requirements must restrict this
+endpoint with their verifier or a proxy. The ngrok Slack policy does not expose it.
+
+Inspect locally with `docker compose logs -f example-gtm-agents-api`. For metrics,
+use an authenticated HTTP client against `http://127.0.0.1:3600/v1/metrics` with the
+configured bearer token; a Prometheus scraper can use its `authorization` setting.
+The endpoint takes a snapshot before recording that scrape's own HTTP operation.
+HTTP durations end when response headers are ready, including for SSE; they do not
+measure the lifetime of the streamed response. Logs contain correlated trace/span
+IDs and JSON format is suitable for a local collector. The optional `TelemetrySink`
+continues receiving completion signals for caller-owned exporters; no remote
+collector, OTLP backend or paid service is configured by this scaffold.
+
+Socket logs distinguish connection attempts, WebSocket handshake success, Slack
+`hello` readiness, disconnect/close, idle/heartbeat/ack failures and retry backoff.
+Only allowlisted Slack API error/disconnect reasons are logged; raw transport errors
+and signed WebSocket URLs are omitted. The connection gauge means an established
+WebSocket, while a `hello received; connection ready` log confirms Slack readiness.
+Neither proves an event was accepted or a reply delivered. Delivery confirmation,
+rate-limited retry and uncertain-send reconciliation have separate logs/metrics.
+Model usage/cost metrics, cross-process export, GPU/host resources, queue-depth
+gauges and full distributed worker tracing are not implemented.
 
 The fixture model remains deterministic. Live model providers, model-token
 streaming, cancellation, GPUI and managed production execution remain future work.

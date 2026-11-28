@@ -9,4 +9,4 @@ workspace = true
 
 [dependencies]
 agent360-core.workspace = true
-agent360-server.workspace = true
+agent360-sdk.workspace = true

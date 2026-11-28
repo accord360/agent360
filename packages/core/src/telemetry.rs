@@ -19,6 +19,36 @@ pub const SUBWORKFLOW: &str = "agent360.subworkflow";
 pub const DELEGATION: &str = "agent360.delegation";
 pub const PYTHON: &str = "agent360.python";
 pub const MEMORY: &str = "agent360.memory";
+pub const STARTUP: &str = "agent360.startup";
+pub const CONFIGURATION: &str = "agent360.configuration";
+pub const HTTP: &str = "agent360.http";
+pub const CLI: &str = "agent360.cli";
+pub const IDENTITY: &str = "agent360.identity";
+pub const SLACK_ACCEPT: &str = "agent360.slack.accept";
+pub const SLACK_SOCKET: &str = "agent360.slack.socket";
+pub const SLACK_AUTH: &str = "agent360.slack.auth";
+pub const DELIVERY: &str = "agent360.delivery";
+pub const STORAGE_OPEN: &str = "agent360.storage.open";
+pub const STORAGE_READ: &str = "agent360.storage.read";
+pub const STORAGE_WRITE: &str = "agent360.storage.write";
+pub const SCHEDULER: &str = "agent360.scheduler";
+pub const REJECTED: &str = "rejected";
+pub const CANCELLED: &str = "cancelled";
+pub mod metrics;
+thread_local! {
+    static CURRENT_CONTEXT: std::cell::RefCell<Option<TraceContext>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Synchronous context scope. This guard must never cross an await or move to another thread.
+pub struct ContextGuard {
+    previous: Option<TraceContext>,
+    _local: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+impl Drop for ContextGuard {
+    fn drop(&mut self) {
+        CURRENT_CONTEXT.with(|current| *current.borrow_mut() = self.previous.take());
+    }
+}
 pub const SIGNAL: &str = "agent360.signal";
 pub const COUNT: &str = "agent360.operations.total";
 pub const DURATION: &str = "agent360.operation.duration_seconds";
@@ -51,6 +81,13 @@ fn random_hex<const N: usize>() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 impl TraceContext {
+    pub fn enter(&self) -> ContextGuard {
+        let previous = CURRENT_CONTEXT.with(|current| current.replace(Some(self.clone())));
+        ContextGuard {
+            previous,
+            _local: std::marker::PhantomData,
+        }
+    }
     pub fn fresh() -> Self {
         Self {
             trace_id: random_hex::<16>(),
@@ -133,11 +170,14 @@ pub struct Operation {
 }
 impl Operation {
     pub fn start(name: &'static str) -> Self {
-        Self::create(name, TraceContext::fresh(), None, None)
+        match CURRENT_CONTEXT.with(|current| current.borrow().clone()) {
+            Some(parent) => Self::continue_from(name, &parent),
+            None => Self::create(name, TraceContext::fresh(), None, None),
+        }
     }
     pub fn continue_from(name: &'static str, parent: &TraceContext) -> Self {
         if TraceContext::parse(&parent.header()).is_none() {
-            return Self::start(name);
+            return Self::create(name, TraceContext::fresh(), None, None);
         }
         Self::create(name, parent.child(), Some(parent.span_id.clone()), None)
     }
@@ -156,6 +196,7 @@ impl Operation {
         span: Option<&tracing::Span>,
     ) -> Self {
         let trace = tracing::info_span!(parent:span.and_then(tracing::Span::id),SIGNAL,operation=name,trace_id=%context.trace_id,span_id=%context.span_id,parent_span_id=parent.as_deref().unwrap_or(""));
+        metrics::global().started(name);
         Self {
             context,
             parent,
@@ -168,12 +209,34 @@ impl Operation {
     pub fn context(&self) -> TraceContext {
         self.context.clone()
     }
+    /// Attach this operation's context across async task migration without entering a span guard.
+    pub fn span(&self) -> tracing::Span {
+        self.span.clone()
+    }
+    pub fn enter_context(&self) -> ContextGuard {
+        self.context.enter()
+    }
+    /// Restore correlation on each poll; no thread-local guard is held across an await.
+    pub async fn in_context<F: std::future::Future>(&self, work: F) -> F::Output {
+        use tracing::Instrument;
+        let mut work = std::pin::pin!(work);
+        std::future::poll_fn(|cx| {
+            let _context = self.enter_context();
+            work.as_mut().poll(cx)
+        })
+        .instrument(self.span())
+        .await
+    }
     pub fn outcome(&mut self, outcome: &'static str) {
         self.outcome = outcome;
     }
     pub fn success(&mut self) {
         self.outcome = SUCCESS;
     }
+}
+
+pub fn current_context() -> Option<TraceContext> {
+    CURRENT_CONTEXT.with(|current| current.borrow().clone())
 }
 impl Drop for Operation {
     fn drop(&mut self) {
@@ -187,10 +250,67 @@ impl Drop for Operation {
             duration_metric: DURATION,
             count: 1,
         };
-        self.span.in_scope(||tracing::info!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,duration_seconds=signal.duration_seconds,count=signal.count,"operation completed"));
+        self.span.in_scope(|| {
+            if signal.outcome == FAILURE || signal.outcome == REJECTED {
+                tracing::warn!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
+            } else if matches!(signal.operation, STORAGE_READ | STORAGE_WRITE | IDENTITY | SCHEDULER) {
+                tracing::debug!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
+            } else {
+                tracing::info!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
+            }
+        });
+        metrics::global().completed(&signal);
         if let Some(sink) = SINK.get() {
             sink.record(signal);
         }
+    }
+}
+
+/// Measure a synchronous boundary without capturing arguments, result bodies or error text.
+pub fn observe<T>(name: &'static str, work: impl FnOnce() -> crate::Result<T>) -> crate::Result<T> {
+    let mut operation = Operation::start(name);
+    let _context = operation.enter_context();
+    let result = operation.span.in_scope(work);
+    if result.is_ok() {
+        operation.success();
+    } else if let Err(error) = &result {
+        operation
+            .span
+            .in_scope(|| tracing::warn!(reason = failure_reason(error), "operation failed"));
+    }
+    result
+}
+
+pub async fn observe_async<T>(
+    name: &'static str,
+    work: impl std::future::Future<Output = crate::Result<T>>,
+) -> crate::Result<T> {
+    let mut operation = Operation::start(name);
+    let result = operation.in_context(work).await;
+    if result.is_ok() {
+        operation.success();
+    } else if let Err(error) = &result {
+        operation
+            .span
+            .in_scope(|| tracing::warn!(reason = failure_reason(error), "operation failed"));
+    }
+    result
+}
+
+/// Static classifications only: application, driver and provider error strings may contain data.
+pub fn failure_reason(error: &crate::Error) -> &'static str {
+    match error.0.as_str() {
+        "surface identity is not bound" => "identity_not_linked",
+        "surface identity is already bound to another user" => "identity_conflict",
+        "surface identity canonical user mismatch" => "identity_mismatch",
+        "invalid local bearer token" => "unauthorized",
+        "stale state revision" => "state_conflict",
+        "revision overflow" => "revision_overflow",
+        "Slack installation is not configured" => "installation_mismatch",
+        "Slack reply is waiting for its retry window" => "retry_pending",
+        "Slack reply requires operator reconciliation" => "reconciliation_required",
+        _ if error.0.starts_with("invalid startup settings\n") => "invalid_startup_settings",
+        _ => "operation_failed",
     }
 }
 
@@ -201,6 +321,30 @@ pub fn propagation_key(application: &str, run: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn error_classification_never_echoes_arbitrary_error_text() {
+        for text in [
+            "xapp-secret",
+            "postgres://user:secret@host/db",
+            "private prompt",
+            "wss://socket.slack.com/?ticket=secret",
+        ] {
+            assert_eq!(
+                failure_reason(&crate::Error(text.into())),
+                "operation_failed"
+            );
+        }
+        assert_eq!(
+            failure_reason(&crate::Error("surface identity is not bound".into())),
+            "identity_not_linked"
+        );
+        assert_eq!(
+            failure_reason(&crate::Error(
+                "invalid startup settings\nprivate override".into()
+            )),
+            "invalid_startup_settings"
+        );
+    }
     #[test]
     fn w3c_validation_and_child_context_do_not_accept_malformed_identity() {
         let root = TraceContext::fresh();
@@ -222,5 +366,8 @@ mod tests {
         let generated = Operation::continue_from(DISPATCH, &malformed).context();
         assert!(TraceContext::parse(&generated.header()).is_some());
         assert_ne!(generated.trace_id, malformed.trace_id);
+        let _context = malformed.enter();
+        let generated = Operation::start(HTTP).context();
+        assert!(TraceContext::parse(&generated.header()).is_some());
     }
 }

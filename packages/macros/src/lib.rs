@@ -1,0 +1,383 @@
+//! The single implementation home for Agent360 authoring macros.
+use proc_macro::TokenStream;
+use proc_macro2::TokenStream as Tokens;
+use quote::quote;
+use syn::{
+    Expr, FnArg, GenericArgument, ItemFn, PathArguments, ReturnType, Token, Type,
+    parse::{Parse, ParseStream},
+    parse_macro_input,
+    punctuated::Punctuated,
+    spanned::Spanned,
+};
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Tool,
+    Step,
+    Agent,
+    Workflow,
+}
+
+#[proc_macro_attribute]
+pub fn tool(args: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(Kind::Tool, args, item)
+}
+#[proc_macro_attribute]
+pub fn step(args: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(Kind::Step, args, item)
+}
+#[proc_macro_attribute]
+pub fn agent(args: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(Kind::Agent, args, item)
+}
+#[proc_macro_attribute]
+pub fn workflow(args: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(Kind::Workflow, args, item)
+}
+
+fn attribute(kind: Kind, args: TokenStream, item: TokenStream) -> TokenStream {
+    let args =
+        parse_macro_input!(args with Punctuated::<syn::MetaNameValue, Token![,]>::parse_terminated);
+    let function = parse_macro_input!(item as ItemFn);
+    expand(kind, args, function)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+fn expand(
+    kind: Kind,
+    args: Punctuated<syn::MetaNameValue, Token![,]>,
+    function: ItemFn,
+) -> syn::Result<Tokens> {
+    let signature = &function.sig;
+    if signature.asyncness.is_some()
+        || signature.unsafety.is_some()
+        || signature.constness.is_some()
+        || signature.abi.is_some()
+        || signature.variadic.is_some()
+        || !signature.generics.params.is_empty()
+        || signature.generics.where_clause.is_some()
+    {
+        return Err(syn::Error::new(
+            signature.span(),
+            "Agent360 handlers must be synchronous, safe, nongeneric Rust functions",
+        ));
+    }
+    let count = signature.inputs.len();
+    let valid = match kind {
+        Kind::Tool => count == 1,
+        Kind::Agent => count == 2,
+        _ => (1..=2).contains(&count),
+    };
+    if !valid {
+        return Err(syn::Error::new(
+            signature.inputs.span(),
+            "expected one owned input parameter, plus a context parameter for agents (optional for steps/workflows)",
+        ));
+    }
+    let input = match &signature.inputs[0] {
+        FnArg::Typed(argument) if !matches!(*argument.ty, Type::Reference(_)) => &argument.ty,
+        argument => {
+            return Err(syn::Error::new(
+                argument.span(),
+                "component input must be an owned typed parameter, not self or a reference",
+            ));
+        }
+    };
+    if count == 2
+        && !matches!(&signature.inputs[1], FnArg::Typed(argument) if matches!(*argument.ty, Type::Reference(_)))
+    {
+        return Err(syn::Error::new(
+            signature.inputs[1].span(),
+            "second parameter must borrow the component context",
+        ));
+    }
+    let output = result_type(&signature.output)?;
+    let name = &signature.ident;
+    let visibility = &function.vis;
+    let default_name = name.to_string().trim_start_matches("r#").to_owned();
+    let description = function
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("doc"))
+        .filter_map(|a| {
+            if let syn::Meta::NameValue(value) = &a.meta
+                && let Expr::Lit(lit) = &value.value
+                && let syn::Lit::Str(text) = &lit.lit
+            {
+                Some(text.value().trim().to_owned())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut key = quote!(#default_name);
+    let mut description = quote!(#description);
+    let mut sdk = quote!(::agent360_sdk);
+    let mut seen = std::collections::BTreeSet::new();
+    for option in args {
+        let Some(option_name) = option.path.get_ident() else {
+            return Err(syn::Error::new(
+                option.span(),
+                "expected name, description or sdk",
+            ));
+        };
+        if !seen.insert(option_name.to_string()) {
+            return Err(syn::Error::new(option.span(), "duplicate authoring option"));
+        }
+        let value = &option.value;
+        match option_name.to_string().as_str() {
+            "name" | "description" => {
+                if option_name == "name" {
+                    if let Expr::Lit(lit) = value
+                        && let syn::Lit::Str(text) = &lit.lit
+                        && text.value().trim().is_empty()
+                    {
+                        return Err(syn::Error::new(
+                            text.span(),
+                            "component name must not be blank",
+                        ));
+                    }
+                    key = quote!(#value);
+                } else {
+                    description = quote!(#value);
+                }
+            }
+            "sdk" => {
+                let Expr::Path(path) = value else {
+                    return Err(syn::Error::new(
+                        value.span(),
+                        "sdk must be a path to the Agent360 SDK",
+                    ));
+                };
+                sdk = quote!(#path);
+            }
+            _ => {
+                return Err(syn::Error::new(
+                    option.span(),
+                    "unknown authoring option; use name, description or sdk",
+                ));
+            }
+        }
+    }
+    let handler = if count == 2 {
+        quote!(super::#name)
+    } else {
+        quote!(|input, _context| super::#name(input))
+    };
+    let registration = match kind {
+        Kind::Tool => quote! {
+            pub fn register() -> (::std::string::String, ::std::sync::Arc<dyn #sdk::Tool>) {
+                let metadata = metadata();
+                #sdk::inferred_tool(metadata.name, metadata.description, super::#name)
+            }
+        },
+        Kind::Step => quote! {
+            pub fn register(options: #sdk::StepOptions) -> #sdk::Node {
+                #sdk::function_authoring::function_step::<#input, #output>(metadata(), #handler, options)
+            }
+        },
+        Kind::Workflow => quote! {
+            pub fn register(options: #sdk::WorkflowOptions) -> #sdk::Result<(::std::string::String, #sdk::Graph)> {
+                #sdk::function_authoring::function_workflow::<#input, #output>(metadata(), #handler, options)
+            }
+        },
+        Kind::Agent => quote! {
+            pub fn register(options: #sdk::AgentOptions) -> #sdk::AgentRegistration<'static> {
+                #sdk::function_authoring::function_agent::<#input, #output>(metadata(), options, #handler)
+            }
+        },
+    };
+    Ok(quote! {
+        #function
+        #visibility mod #name {
+            #[allow(unused_imports)]
+            use super::*;
+            pub fn metadata() -> #sdk::ComponentMetadata {
+                #sdk::function_authoring::component_metadata::<#input, #output>(#key, #description)
+            }
+            #registration
+        }
+    })
+}
+
+fn result_type(output: &ReturnType) -> syn::Result<&Type> {
+    if let ReturnType::Type(_, ty) = output
+        && let Type::Path(path) = ty.as_ref()
+        && let Some(segment) = path.path.segments.last()
+        && segment.ident == "Result"
+        && let PathArguments::AngleBracketed(arguments) = &segment.arguments
+        && let Some(GenericArgument::Type(success)) = arguments.args.first()
+    {
+        if matches!(success, Type::Reference(_)) {
+            return Err(syn::Error::new(
+                success.span(),
+                "successful output must be owned",
+            ));
+        }
+        return Ok(success);
+    }
+    Err(syn::Error::new(
+        output.span(),
+        "component handler must return Result<Output>; schemas use its successful output type",
+    ))
+}
+
+/// Compatibility spelling; implementation lives alongside the attribute macros.
+#[proc_macro]
+pub fn typed_tool(input: TokenStream) -> TokenStream {
+    let args = parse_macro_input!(input with Punctuated::<Expr, Token![,]>::parse_terminated);
+    if args.len() != 3 {
+        return syn::Error::new_spanned(args, "typed_tool! expects name, description and handler")
+            .into_compile_error()
+            .into();
+    }
+    let key = &args[0];
+    let description = &args[1];
+    let handler = &args[2];
+    quote!(::agent360_sdk::inferred_tool(#key, #description, #handler)).into()
+}
+struct LegacyAgent {
+    key: Expr,
+    instructions: Expr,
+    model: Expr,
+    provider: Expr,
+    tools: Expr,
+    description: Option<Expr>,
+    policy: Option<Expr>,
+}
+impl Parse for LegacyAgent {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let key = input.parse()?;
+        input.parse::<Token![,]>()?;
+        let instructions = input.parse()?;
+        input.parse::<Token![,]>()?;
+        let model = input.parse()?;
+        input.parse::<Token![,]>()?;
+        let provider = input.parse()?;
+        input.parse::<Token![,]>()?;
+        let tools = input.parse()?;
+        let mut description = None;
+        let mut policy = None;
+        while !input.is_empty() {
+            input.parse::<Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            let option: syn::Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            let target = match option.to_string().as_str() {
+                "description" => &mut description,
+                "policy" => &mut policy,
+                _ => {
+                    return Err(syn::Error::new(
+                        option.span(),
+                        "expected description or policy",
+                    ));
+                }
+            };
+            if target.is_some() {
+                return Err(syn::Error::new(option.span(), "duplicate agent option"));
+            }
+            *target = Some(input.parse()?);
+        }
+        Ok(Self {
+            key,
+            instructions,
+            model,
+            provider,
+            tools,
+            description,
+            policy,
+        })
+    }
+}
+#[proc_macro]
+pub fn agent_registration(input: TokenStream) -> TokenStream {
+    let LegacyAgent {
+        key,
+        instructions,
+        model,
+        provider,
+        tools,
+        description,
+        policy,
+    } = parse_macro_input!(input as LegacyAgent);
+    let Expr::Array(array) = tools else {
+        return syn::Error::new_spanned(
+            tools,
+            "agent_registration! tools must be an explicit array",
+        )
+        .into_compile_error()
+        .into();
+    };
+    let tools = array.elems;
+    let description = description.map(|d| quote!(let agent = agent.with_description(#d);));
+    let policy = policy.map(|p| quote!(let agent = agent.with_policy(#p);));
+    quote!({
+        let key: ::std::string::String = (#key).into();
+        let agent = ::agent360_sdk::Agent::new(key.clone(), #instructions, #model);
+        #description
+        #policy
+        ::agent360_sdk::AgentRegistration::owned(key, agent, #provider, ::std::vec![#tools])
+    })
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn expansion(kind: Kind, source: &str, options: &str) -> syn::Result<Tokens> {
+        expand(
+            kind,
+            Punctuated::parse_terminated.parse_str(options)?,
+            syn::parse_str(source)?,
+        )
+    }
+    use syn::parse::Parser;
+    #[test]
+    fn errors_explain_unsupported_signatures_and_options() {
+        for (source, expected) in [
+            (
+                "async fn bad(x: u32) -> Result<u32> { Ok(x) }",
+                "synchronous",
+            ),
+            ("fn bad<T>(x: T) -> Result<T> { Ok(x) }", "nongeneric"),
+            (
+                "fn bad(x: &str) -> Result<String> { Ok(x.into()) }",
+                "owned typed",
+            ),
+            ("fn bad(x: u32) -> u32 { x }", "Result<Output>"),
+            (
+                "fn bad(x: u32) -> Result<&str> { todo!() }",
+                "output must be owned",
+            ),
+        ] {
+            assert!(
+                expansion(Kind::Tool, source, "")
+                    .unwrap_err()
+                    .to_string()
+                    .contains(expected)
+            );
+        }
+        for (options, expected) in [
+            ("unknown = true", "unknown authoring"),
+            ("name = \"x\", name = \"y\"", "duplicate"),
+            ("name = \" \"", "blank"),
+            ("sdk = 1", "sdk must be a path"),
+        ] {
+            assert!(
+                expansion(
+                    Kind::Step,
+                    "fn good(x: u32) -> Result<u32> { Ok(x) }",
+                    options
+                )
+                .unwrap_err()
+                .to_string()
+                .contains(expected)
+            );
+        }
+        assert!(expansion(Kind::Agent, "fn bad(x: u32) -> Result<u32> { Ok(x) }", "").is_err());
+    }
+}

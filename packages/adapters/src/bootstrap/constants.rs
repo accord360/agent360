@@ -1,0 +1,10 @@
+pub(crate) const API: &str = "api";
+pub(crate) const SQLITE: &str = "sqlite";
+pub(crate) const POSTGRES: &str = "postgres";
+pub(crate) const STORAGE: &str = "Launcher storage";
+pub(crate) const HTTP: &str = "Launcher API";
+pub(crate) const SLACK: &str = "Launcher Slack";
+pub(crate) const USER_MESSAGE: &str = "user-message";
+pub(crate) const SELECT_STORAGE: &str = "storage:select";
+pub(crate) const API_DEMO_BEARER: &str = "api:demo-bearer";
+pub(crate) const API_EXTERNAL: &str = "api:external";

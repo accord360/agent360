@@ -5,7 +5,7 @@ context: |
   Read docs/PRODUCT.md for the Agent360 product baseline and unresolved decisions,
   and docs/DEVELOPMENT.md for the current scaffold and verification commands.
   Keep general documentation in docs/; OpenSpec specs and changes live here.
-  Agent360 owns its Rust SDK, public contracts, harness and runtime. Do not add
+  Agent360 owns its Rust SDK, public contracts, agent execution and runtime. Do not add
   Rig or LangChain dependencies. GPUI is the committed native Studio direction.
   Preserve one portable application model across local, self-hosted and managed
   deployments; managed offerings must not require rewritten agents.

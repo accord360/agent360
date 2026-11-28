@@ -1,4 +1,4 @@
-//! Harness-independent public Agent360 foundation. No provider credentials belong in messages.
+//! AgentLoop-independent public Agent360 foundation. No provider credentials belong in messages.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
@@ -62,6 +62,10 @@ pub trait ModelProvider: Send + Sync {
 
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
+    /// Optional output schema for authoring and tooling metadata.
+    fn output_schema(&self) -> Option<Value> {
+        None
+    }
     fn invoke(&self, arguments: Value) -> Result<Value>;
 }
 
@@ -110,7 +114,7 @@ pub trait RunStore: Send + Sync {
 mod tools;
 pub use tools::TypedTool;
 
-/// Minimal synchronous text execution seam for any harness.
+/// Minimal synchronous text execution seam for any executor.
 ///
 /// The executor binds its own configuration, providers and tools. Calling this
 /// directly does not record a run or provide durability. Errors are execution

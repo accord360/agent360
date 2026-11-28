@@ -3,7 +3,7 @@
 ## Purpose and scope
 
 Agent360 is a Rust-first platform for authoring, running and inspecting stateful
-agents and workflows. The confirmed direction is an Agent360-owned SDK, harness
+agents and workflows. The confirmed direction is an Agent360-owned SDK, agent execution
 and runtime, with native GPUI Studio and portable local/self-hosted/managed
 execution. Do not introduce Rig or LangChain dependencies.
 
@@ -13,19 +13,21 @@ This repository is an initial scaffold, not the complete Phase 1 implementation.
 
 ## Layout and boundaries
 
-- `apps/cli/`: runnable CLI and local integration tests.
-- `apps/examples/`: category directory; sales-agent/ is a runnable application crate.
-- `apps/server/`: application API library with Axum startup and optional Slack transports.
+- `apps/examples/echo-agent/`: credential-free echo demo and local integration tests.
+- `apps/examples/`: category directory; gtm-agents/ is a runnable application crate.
+- `packages/adapters/`: incoming API/CLI, outgoing service clients/delivery, shared transport contracts and process startup.
 - `apps/studio/`: connection and view-data library; no GPUI window yet.
-- `packages/`: reusable core, SDK, harness, runtime, storage and provider libraries.
+- `packages/`: reusable core, application, adapters, macros, SDK, runtime, storage and provider libraries. Packages must not depend on crates in `apps/`.
 - `docs/`: product and development documentation; keep the root README concise.
 - `.githooks/pre-commit`: repository-local formatting, lint and test checks.
 
-Keep public contracts in agent360-core provider-independent. The default harness
-owns Agent configuration and the model/tool loop. Runtime uses core Executor and
-RunStore traits and must not depend on the SDK or default harness. The SDK
-Agent360Harness owns named registrations and a shared runtime/store; CLI and
-server adapters use that root. Keep transport settings with adapters. Studio is
+Keep public contracts in agent360-core provider-independent. The application
+layer composes named agents, workflows and policy through core contracts. The
+Adapters own shared bootstrap (settings, storage, identity and launch) alongside
+incoming API/CLI and outgoing transport startup. SDK exposes these APIs. Runtime uses core
+Executor and RunStore traits without a dependency on SDK or adapters. The
+SDK exposes the Application application API and authoring helpers. Keep
+transport settings with adapters. Studio is
 an independent API client, not a database writer or owner of server execution.
 
 ## Development checks
@@ -39,7 +41,7 @@ cargo fmt --all -- --check
 cargo check --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run -p agent360-cli -- demo "Hello, Agent360"
+cargo run -p agent360-echo-agent --bin agent360 -- demo "Hello, Agent360"
 ```
 
 After Rust changes, format, lint and run relevant tests. The hook runs formatting
@@ -75,9 +77,14 @@ Read [docs/OPENSPEC.md](docs/OPENSPEC.md) for setup and workflow usage. Keep the
 product baseline in docs/PRODUCT.md and general documentation in docs/; use
 openspec/specs/ for accepted capability specifications and openspec/changes/ for
 change artifacts. The `harness-neutral-core`, `application-registry` and `agent-platform-foundation`
-changes cover core/application composition and the implemented platform foundation. Accepted main specs remain empty
-until changes are reviewed and synced or archived. Read docs/APPLICATION.md for
+changes cover core/application composition and the implemented platform foundation. Eleven completed capabilities are synced to main specs; the platform foundation
+remains open for unproved live Slack acceptance. Read docs/APPLICATION.md for
 the implemented root API and its deferred capabilities.
 Use `openspec status --all --json` to inspect work and
 `openspec validate --all --strict --json --no-interactive` to check artifacts.
 These checks supplement, rather than replace, Rust verification.
+
+Authoring macro implementations belong only in `packages/macros/`; reexport them
+through SDK. Runtime support helpers stay in application/core/runtime as appropriate.
+The GTM agents `application.rs` owns explicit registry and launch configuration; handlers
+remain modular and directly testable. See docs/AUTHORING.md for supported signatures.

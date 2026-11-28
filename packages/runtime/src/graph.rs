@@ -245,6 +245,7 @@ pub fn run_graph(
         parent
     };
     let mut trace = telemetry::Operation::continue_from(telemetry::WORKFLOW, &parent);
+    let _context = trace.enter_context();
     graph.validate()?;
     graph.input.validate(&input)?;
     let scope = format!("execution:{}", context.application);

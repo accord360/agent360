@@ -2,7 +2,7 @@
 //! This crate contains only view data; no GPUI dependency or desktop window yet.
 use agent360_core::{RunRecord, RunStatus};
 
-pub const RUNS_ROUTE: &str = agent360_server::RUNS_ROUTE;
+pub const RUNS_ROUTE: &str = agent360_sdk::RUNS_ROUTE;
 
 #[derive(Debug, Clone)]
 pub struct StudioConnection {

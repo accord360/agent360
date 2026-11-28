@@ -4,12 +4,12 @@
 
 - [x] 1.1 Add concurrent typed graph contracts, explicit routes, parallel named joins and bounded loops; test malformed data, ordering and stop rules.
 - [x] 1.2 Add versioned state capability and resumable graph checkpoints with saved outputs/decisions; test replay avoidance and release mismatch.
-- [x] 1.3 Add typed HarnessConfig, workflow/tool/MCP registration and component task resolution through shared validation; test startup references and custom executor compatibility.
+- [x] 1.3 Add typed ApplicationConfig, workflow/tool/MCP registration and component task resolution through shared validation; test startup references and custom executor compatibility.
 - [x] 1.4 Add packaged Python/model/agent/tool/nested-workflow tasks with validated JSON and Python timeout; run offline replacement examples.
 
 ## 2. Trigger and conversation dispatch
 
-- [x] 2.1 Add named surfaces/triggers and target-aware bindings, translation and event deduplication; test Sales Web/Slack and separate HR bindings.
+- [x] 2.1 Add named surfaces/triggers and target-aware triggered workflows, translation and event deduplication; test Sales Web/Slack and separate HR triggered workflows.
 - [x] 2.2 Add verified caller-scoped conversations, target/author/delegation metadata and explicit surface-thread mapping; test isolation and selected-context delegation.
 - [x] 2.3 Add shared HTTP chat/SSE/webhook, scheduling and mock Slack adapter paths; run local ingress and stream tests.
 - [x] 2.4 Add agent policy for surfaces, allowed subagents, router/default/graph strategies and conversation memory selection; test disallowed routing and independent specialist turns.
@@ -48,4 +48,37 @@
 - [ ] 5.5 Verify live ingress, interactive approval and actual Web API replies in both modes against a dedicated Slack test installation. Exercise Socket Mode reconnect and redelivery. Track this separately from fixture acceptance.
 - [x] 5.6 Export agent Slack manifests and resolve per-agent Slack connections and application-and-agent environment namespaces. Verify authenticated previews, distinct manifests and connection isolation locally.
 - [x] 5.7 Consolidate the current Rust API, private persistent PostgreSQL, one-shot demo and restricted optional Slack tunnel in root Compose. Verify the image build and profile configuration.
-- [ ] 5.8 Verify a recorded run survives recreating the Compose API and database containers. The smoke run was canceled after the image build and database startup at the user's request to stop all containers.
+- [x] 5.8 Verify a recorded run survives recreating both Compose API and database containers on the same persistent volume. The earlier smoke was canceled; the final isolated acceptance now proves identical stored run/attempt/event data after replacing both containers, without touching the live stack or deleting volumes.
+
+## 6. Reconciled architecture and final acceptance
+
+- [x] 6.1 Verify agent-owned policy and bootstrap extraction with all dispatch/memory/delegation/strategy tests and acyclic package dependencies.
+- [x] 6.2 Record isolated Compose API-and-database recreation with the same persistent volume and a harmless identifiable run; do not touch the live HTTP stack or delete volumes.
+
+### Current live evidence and outstanding scope
+
+On 2026-11-29 the current HTTP application accepted three real user Slack events
+after the user's confirmed member ID was linked through the supported command.
+Each matching GTM workflow succeeded and its GTM-authored reply was marked sent
+by the Slack Web API client. Signed public URL verification and token/scope checks
+also passed. No synthetic Slack message or reply was sent by the assistant.
+This establishes normal current HTTP ingress/replies only. It does not prove
+live interactive approval, Socket ingress/replies or live Socket reconnect/redelivery.
+Task 5.5 remains unchecked until that credentialed acceptance is actually performed.
+That acceptance retained HTTP Events and the existing tunnel. Subsequently, the
+user explicitly selected Socket Mode while retaining ngrok. New lifecycle logs
+and authenticated metrics now confirm a connected WebSocket, Slack hello readiness
+and one active connection. The saved member link and PostgreSQL/ngrok containers
+were verified unchanged after replacing only the API. No Slack test message was
+sent; event/reply/approval/reconnect/redelivery acceptance remains unproved, so
+task 5.5 remains unchecked. See docs/ACCEPTANCE.md for current observability evidence.
+
+Isolated Compose acceptance on 2026-11-29 passed using the finalized application
+image and scripts/check-compose-persistence.py. Both container IDs changed, the
+full run snapshot was identical, and the isolated named volume was retained after
+removing its containers. This establishes container recreation, not production
+failover or live-run migration. The working HTTP stack was not recreated.
+
+The current opt-in PostgreSQL users/memory/approval continuation test also passed
+against the isolated acceptance volume after recreation. Its temporary database
+container was stopped; no live data or volume was altered.

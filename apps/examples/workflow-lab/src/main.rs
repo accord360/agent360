@@ -1,6 +1,6 @@
 //! Separate processes demonstrate saved parallel outputs and approval continuation.
 use agent360_sdk::{
-    Agent360Harness, Contract, Effect, Error, Graph, GraphTask, HarnessConfig, Input, Invocation,
+    Application, ApplicationConfig, Contract, Effect, Error, Graph, GraphTask, Input, Invocation,
     Node, Result, Transition, TypedTask, VerifiedCaller, tasks::PythonFunction,
 };
 use agent360_storage::SqliteStore;
@@ -20,6 +20,7 @@ fn node(id: &str, task: impl GraphTask + 'static, next: Transition) -> Node {
     }
 }
 fn main() -> Result<()> {
+    agent360_sdk::observability::init_from_env()?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str).unwrap_or("help");
     if matches!(mode, "help" | "--help") {
@@ -33,7 +34,7 @@ fn main() -> Result<()> {
             .map(String::as_str)
             .unwrap_or(constants::DATABASE),
     )?;
-    let mut config = HarnessConfig::new(store);
+    let mut config = ApplicationConfig::new(store);
     config.runtime.application = "workflow-lab".into();
     config.runtime.release = "offline-v1".into();
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("python");
@@ -124,7 +125,7 @@ fn main() -> Result<()> {
             max_steps: 4,
         },
     ));
-    let app = Agent360Harness::from_config(config)?;
+    let app = Application::from_config(config)?;
     let caller = VerifiedCaller::new("local-reviewer")?;
     let context = Invocation {
         caller: caller.id().into(),

@@ -76,8 +76,9 @@ openspec validate --all --strict --json --no-interactive
 The changes `harness-neutral-core`, `application-registry` and
 `agent-platform-foundation` cover the core paths, application composition and
 implemented graph/dispatch/recovery/startup foundation. The umbrella tasks record
-verified checks and explicit unverified live integrations. Main `openspec/specs/` remain empty until a
-reviewed change is synced or archived. Validation checks the scoped artifacts, not
+verified checks and explicit unverified live integrations. Main `openspec/specs/` contains eleven synced completed capabilities. Four
+reconciled changes are archived; platform foundation retains its live Slack
+acceptance task until dedicated interactive/Socket evidence exists. Validation checks the scoped artifacts, not
 conformance of the entire platform to its product design. Use
 `openspec status --change <change-name>` and `openspec validate <change-name> --strict`
 to inspect it. OpenSpec validation checks artifacts; the Rust formatting, Clippy

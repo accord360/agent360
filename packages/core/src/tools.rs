@@ -1,4 +1,4 @@
-//! Typed tool adapter shared by all harnesses.
+//! Typed tool adapter shared by all executors.
 use crate::{Error, Result, Tool, ToolDefinition};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;

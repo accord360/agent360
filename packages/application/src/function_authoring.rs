@@ -1,0 +1,273 @@
+//! Runtime support for function-attached authoring attributes.
+use crate::{Agent, AgentRegistration, Effect, Graph, Input, Node, Transition};
+use agent360_core::{
+    ComponentCall, Contract, Error, ExecutionReport, Executor, GraphTask, Invocation,
+    ModelProvider, Result, StepHost, TaskOutcome, Tool, ToolExchange,
+};
+use schemars::JsonSchema;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData, sync::Arc};
+
+#[derive(Debug, Clone)]
+pub struct ComponentMetadata {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub output_schema: Value,
+}
+
+pub fn component_metadata<I: JsonSchema, O: JsonSchema>(
+    name: impl Into<String>,
+    description: impl Into<String>,
+) -> ComponentMetadata {
+    ComponentMetadata {
+        name: name.into(),
+        description: description.into(),
+        input_schema: schemars::schema_for!(I).to_value(),
+        output_schema: schemars::generate::SchemaSettings::default()
+            .with(|settings| settings.contract = schemars::generate::Contract::Serialize)
+            .into_generator()
+            .into_root_schema_for::<O>()
+            .to_value(),
+    }
+}
+
+/// Execution choices are supplied at registration, never inferred from a handler.
+pub struct StepOptions {
+    pub version: String,
+    pub input: Input,
+    pub next: Transition,
+    pub effect: Effect,
+    pub reviewer: Option<String>,
+    pub references: Vec<ComponentCall>,
+}
+
+/// The verified invocation and explicitly declared component calls of a step.
+pub struct StepContext<'a> {
+    pub invocation: &'a Invocation,
+    host: &'a dyn StepHost,
+    references: &'a [ComponentCall],
+}
+impl<'a> StepContext<'a> {
+    pub fn new(
+        host: &'a dyn StepHost,
+        invocation: &'a Invocation,
+        references: &'a [ComponentCall],
+    ) -> Self {
+        Self {
+            invocation,
+            host,
+            references,
+        }
+    }
+    /// Invoke one declared synchronous component. Use CallTask for pausable children.
+    pub fn call<I: Serialize, O: DeserializeOwned>(&self, index: usize, input: I) -> Result<O> {
+        let target = self
+            .references
+            .get(index)
+            .ok_or_else(|| Error("undeclared step component reference".into()))?;
+        let input = serde_json::to_value(input).map_err(|e| Error(e.to_string()))?;
+        match self.host.call(target, input, self.invocation)? {
+            TaskOutcome::Completed(value) => serde_json::from_value(value).map_err(|e| Error(format!("step call output: {e}"))),
+            TaskOutcome::Awaiting { .. } => Err(Error("typed synchronous step cannot await a child; use CallTask for pausable workflow calls".into())),
+        }
+    }
+}
+
+type StepHandler<I, O> = fn(I, &StepContext<'_>) -> Result<O>;
+struct FunctionTask<I, O> {
+    handler: StepHandler<I, O>,
+    references: Vec<ComponentCall>,
+}
+impl<I: DeserializeOwned, O: Serialize> GraphTask for FunctionTask<I, O> {
+    fn references(&self) -> Vec<ComponentCall> {
+        self.references.clone()
+    }
+    fn execute(
+        &self,
+        input: Value,
+        host: &dyn StepHost,
+        invocation: &Invocation,
+    ) -> Result<TaskOutcome> {
+        let input =
+            serde_json::from_value(input).map_err(|e| Error(format!("invalid step input: {e}")))?;
+        let context = StepContext::new(host, invocation, &self.references);
+        let output = (self.handler)(input, &context)?;
+        serde_json::to_value(output)
+            .map(TaskOutcome::Completed)
+            .map_err(|e| Error(format!("invalid step output: {e}")))
+    }
+}
+
+pub fn function_step<I, O>(
+    metadata: ComponentMetadata,
+    handler: StepHandler<I, O>,
+    options: StepOptions,
+) -> Node
+where
+    I: DeserializeOwned + 'static,
+    O: DeserializeOwned + Serialize + 'static,
+{
+    Node {
+        id: metadata.name,
+        version: options.version,
+        task: Arc::new(FunctionTask {
+            handler,
+            references: options.references,
+        }),
+        input: options.input,
+        output: Contract::typed::<O>(),
+        next: options.next,
+        effect: options.effect,
+        reviewer: options.reviewer,
+    }
+}
+
+/// The annotated workflow function is the graph's executable entry handler.
+/// Its successful output type is also the required final graph output contract.
+pub struct WorkflowOptions {
+    pub version: String,
+    pub entry: StepOptions,
+    pub nodes: Vec<Node>,
+    pub max_steps: usize,
+}
+pub fn function_workflow<I, O>(
+    metadata: ComponentMetadata,
+    handler: StepHandler<I, O>,
+    options: WorkflowOptions,
+) -> Result<(String, Graph)>
+where
+    I: DeserializeOwned + 'static,
+    O: DeserializeOwned + Serialize + 'static,
+{
+    if !matches!(options.entry.input, Input::Root) {
+        return Err(Error("workflow entry input must be Input::Root".into()));
+    }
+    let key = metadata.name.clone();
+    let entry = function_step(metadata, handler, options.entry);
+    let mut nodes = BTreeMap::from([(entry.id.clone(), entry)]);
+    for node in options.nodes {
+        if nodes.contains_key(&node.id) {
+            return Err(Error(format!("duplicate workflow node: {}", node.id)));
+        }
+        nodes.insert(node.id.clone(), node);
+    }
+    let graph = Graph {
+        id: key.clone(),
+        version: options.version,
+        start: key.clone(),
+        nodes,
+        input: Contract::typed::<I>(),
+        output: Contract::typed::<O>(),
+        max_steps: options.max_steps,
+    };
+    graph.validate()?;
+    Ok((key, graph))
+}
+
+pub struct AgentOptions {
+    pub instructions: String,
+    pub model: String,
+    pub provider: Arc<dyn ModelProvider>,
+    pub tools: Vec<Arc<dyn Tool>>,
+    pub max_model_calls: usize,
+    pub policy: crate::AgentPolicy,
+}
+
+/// A handler can prepare input and validate output around the owned model/tool loop.
+/// Every loop call retains its tool exchanges and the invocation's trace context.
+pub struct AgentContext<'a> {
+    pub invocation: &'a Invocation,
+    agent: &'a Agent,
+    options: &'a AgentOptions,
+    tools: RefCell<Vec<ToolExchange>>,
+}
+impl AgentContext<'_> {
+    pub fn new<'a>(
+        agent: &'a Agent,
+        options: &'a AgentOptions,
+        invocation: &'a Invocation,
+    ) -> AgentContext<'a> {
+        AgentContext {
+            agent,
+            options,
+            invocation,
+            tools: RefCell::new(vec![]),
+        }
+    }
+
+    pub fn complete(&self, input: &str) -> Result<String> {
+        let tools: Vec<&dyn Tool> = self.options.tools.iter().map(AsRef::as_ref).collect();
+        let report = crate::execute_report(
+            self.agent,
+            self.options.provider.as_ref(),
+            &tools,
+            input,
+            self.invocation.trace.as_ref(),
+        );
+        self.tools.borrow_mut().extend(report.tools);
+        report.result
+    }
+}
+struct FunctionAgent<I, O> {
+    agent: Agent,
+    options: AgentOptions,
+    handler: fn(I, &AgentContext<'_>) -> Result<O>,
+    marker: PhantomData<fn(I) -> O>,
+}
+impl<I: DeserializeOwned, O: Serialize> Executor for FunctionAgent<I, O> {
+    fn execute(&self, input: &str) -> Result<String> {
+        self.execute_report(input, &Invocation::default()).result
+    }
+    fn execute_with_context(&self, input: &str, invocation: &Invocation) -> Result<String> {
+        self.execute_report(input, invocation).result
+    }
+    fn execute_report(&self, input: &str, invocation: &Invocation) -> ExecutionReport {
+        let context = AgentContext {
+            invocation,
+            agent: &self.agent,
+            options: &self.options,
+            tools: RefCell::new(vec![]),
+        };
+        let result = (|| {
+            let input = serde_json::from_value(Value::String(input.into()))
+                .or_else(|_| serde_json::from_str(input))
+                .map_err(|e| Error(format!("invalid agent input: {e}")))?;
+            let output = serde_json::to_value((self.handler)(input, &context)?)
+                .map_err(|e| Error(format!("invalid agent output: {e}")))?;
+            Ok(match output {
+                Value::String(text) => text,
+                other => other.to_string(),
+            })
+        })();
+        ExecutionReport {
+            result,
+            tools: context.tools.into_inner(),
+        }
+    }
+}
+pub fn function_agent<I, O>(
+    metadata: ComponentMetadata,
+    options: AgentOptions,
+    handler: fn(I, &AgentContext<'_>) -> Result<O>,
+) -> AgentRegistration<'static>
+where
+    I: DeserializeOwned + 'static,
+    O: Serialize + 'static,
+{
+    let mut agent = Agent::new(&metadata.name, &options.instructions, &options.model)
+        .with_description(metadata.description);
+    agent.max_model_calls = options.max_model_calls;
+    agent.policy = options.policy.clone();
+    AgentRegistration::Handler {
+        key: metadata.name,
+        agent: agent.clone(),
+        executor: Box::new(FunctionAgent {
+            agent,
+            options,
+            handler,
+            marker: PhantomData,
+        }),
+    }
+}

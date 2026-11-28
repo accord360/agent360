@@ -1,0 +1,166 @@
+# Function-based authoring
+
+Applications import authoring attributes from `agent360_sdk`. All authoring macro
+implementations, including compatibility function-like macros, live in
+`packages/macros/`. The SDK reexports them; application-layer helpers implement
+registration, schemas and execution. The macros package depends on Rust parsing
+libraries, never on SDK, adapters or runtime. There is no global inventory.
+
+## A tool is an ordinary function
+
+```rust
+use agent360_sdk::{JsonSchema, Result, tool};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "agent360_sdk::schema")]
+struct Request { seats: u32 }
+
+#[derive(Serialize, JsonSchema)]
+#[schemars(crate = "agent360_sdk::schema")]
+struct Quote { monthly_usd: u64 }
+
+/// Estimate monthly seat pricing.
+#[tool]
+fn quote(request: Request) -> Result<Quote> {
+    Ok(Quote { monthly_usd: u64::from(request.seats) * 25 })
+}
+
+// In application configuration:
+let (key, tool) = quote::register();
+let metadata = quote::metadata();
+// Tests can also call quote(Request { seats: 30 }) directly.
+```
+
+The original function and a same-named companion module coexist in Rust's value
+and type namespaces. `register` explicitly creates the adapter; `metadata`
+returns name, description, input schema and successful output schema. Function
+names supply default keys and doc comments supply descriptions. Override them
+with `#[tool(name = "seat-quote", description = "Estimate a quote")]`.
+All four attributes support these options, including constant expressions. If
+the SDK dependency is renamed, supply `sdk = your_sdk_alias` on the attribute.
+
+Errors remain execution failures; the schema describes the `Ok` type, never the
+whole `Result`. Input schemas use deserialization semantics, output schemas use
+serialization semantics. Tool schema constraints describe the handler; Serde and
+handler validation enforce input at execution, rather than a general JSON Schema
+validator. Schema derives must be supplied on user-defined types.
+
+## Steps and explicit workflows
+
+`#[step]` accepts `fn(Input) -> Result<Output>` or
+`fn(Input, &StepContext<'_>) -> Result<Output>`. Register it using `StepOptions`:
+
+```rust,ignore
+#[agent360_sdk::step]
+fn answer(input: String, context: &agent360_sdk::StepContext<'_>)
+    -> agent360_sdk::Result<String>
+{
+    context.call(0, input)
+}
+
+let node = answer::register(agent360_sdk::StepOptions {
+    version: "1".into(),
+    input: agent360_sdk::Input::Previous,
+    next: agent360_sdk::Transition::End,
+    effect: agent360_sdk::Effect::Pure,
+    reviewer: None,
+    references: vec![agent360_sdk::ComponentCall::Agent { key: "gtm".into() }],
+});
+```
+
+`StepContext` carries the current invocation and permits indexed calls to declared
+component references. Application startup validates these references. Its typed
+`call` handles synchronous results. Keep `tasks::CallTask` for nested workflows
+or agents that can pause for approval; it preserves the runtime's `Awaiting`
+continuation. Complex tasks can still implement `GraphTask` directly.
+
+`#[workflow]` annotates the workflow's **executable entry handler**, not a graph
+factory. Its signature follows the step rules. It can validate or transform the
+root input. `register(WorkflowOptions)` supplies the explicit graph version, entry
+step options, remaining nodes and execution bound, returning `Result<(String,
+Graph)>`. The entry always consumes `Input::Root` and uses the workflow key as
+its node ID. Duplicate node IDs and invalid edges are rejected.
+
+The entry's input type supplies the graph input contract. Its successful return
+type supplies both the entry output contract and required final graph output
+contract. Intermediate nodes may have other types, but the final result must
+satisfy that output contract. This is a graph-entry authoring model; arbitrary
+Rust function bodies are not translated into durable graph topology.
+
+Edges, routing, parallel joins, effects, versions, approval reviewers and maximum
+steps remain explicit. Retries continue to use the existing explicit runtime
+resume/reconciliation API; attributes add no automatic retry policy. Runtime
+checkpointing records the entry handler just like any other step and does not
+repeat a completed entry during approval continuation. Step/workflow output types
+need `DeserializeOwned` as well as `Serialize` to validate checkpoint contracts.
+
+See `apps/examples/gtm-agents/src/application.rs` for complete registration of
+annotated entry handlers and shared answer steps. The example graphs use version
+2 because their new validation entry precedes `answer`; existing version-1
+checkpoints are not migrated automatically.
+
+## Agents retain explicit model configuration
+
+```rust,ignore
+/// Qualify an incoming lead.
+#[agent360_sdk::agent]
+fn gtm(input: String, context: &agent360_sdk::AgentContext<'_>)
+    -> agent360_sdk::Result<String>
+{
+    context.complete(&input)
+}
+
+config.agents.push(gtm::register(agent360_sdk::AgentOptions {
+    instructions: "Use qualify_lead and report the next step.".into(),
+    model: "fixture/gtm".into(),
+    provider: provider.clone(),
+    tools: vec![qualification_tool.clone()],
+    max_model_calls: 8,
+    policy: agent360_sdk::AgentPolicy::default(),
+}));
+// The agent owns its policy; trigger routing remains in config.triggered_workflows.
+```
+
+`AgentContext::complete` runs the configured bounded model/tool loop and retains
+its tool exchanges and trace context even if the handler subsequently fails.
+The handler can prepare input or validate results. Registration preserves the
+agent kind, public metadata and model settings in the application registry.
+`AgentContext::new` supports direct handler tests with supplied resources.
+
+The executor boundary remains text based: `String` inputs receive raw text;
+other owned types deserialize from JSON. String outputs remain text and other
+outputs serialize to JSON text. Graph component calls to agents still use the
+existing string response contract. These attributes do not add structured model
+output, async execution, token streaming, cancellation or new providers.
+
+## Central application configuration
+
+The GTM agents example's `application.rs` is the configuration index: tools,
+providers, annotated agents, policies, workflow topology and approvals,
+surfaces, triggers, triggered workflows, storage capabilities, runtime releases, identity,
+Slack connections, settings and launch defaults appear there. Component handlers
+and provider/delivery implementations remain in their modules. Stable shared
+identifiers are grouped in `constants.rs`.
+
+`Application::launch(application::definition()?)` uses adapter-owned bootstrap exposed by SDK.
+`packages/adapters/src/bootstrap` resolves settings, storage and trusted identity,
+assembles the application and selects its CLI/API mode. There is no separate
+bootstrap package or SDK-owned bootstrap implementation. Transport lifecycle stays in `agent360-adapters`:
+`incoming::api`, `incoming::cli` and `outgoing::slack_web`, with neutral Slack
+contracts at the adapters root. `Application` is the registry/dispatch facade;
+`ApplicationConfig` its configuration; `AgentLoop` the model/tool executor.
+
+Agent policies are configured beside instructions/model/provider/tools through
+`AgentOptions::policy` or `Agent::with_policy`. They control surfaces, delegation,
+history, memory and strategy. The application validates and enforces the policy
+on the registered agent; it has no second top-level policy list or policy map.
+
+Supported handlers are synchronous, safe, nongeneric free functions with one
+owned input and an explicit `Result<Output>` return type. Agents also require a
+borrowed `AgentContext`; steps/workflows may borrow `StepContext`. Methods,
+borrowed I/O, async functions and custom result aliases not spelled `Result`
+are unsupported and receive compile errors. Tool errors use Agent360's `Error`.
+The compatibility `typed_tool!` and `agent_registration!` forms remain available
+through the SDK, implemented only in the macros package. Low-level helpers and
+manual registration remain available for advanced cases.
