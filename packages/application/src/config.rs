@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSettings {
+    /// Root workflow wall-clock budget. None explicitly disables the default deadline.
+    pub run_timeout_ms: Option<u64>,
     pub application: String,
     pub release: String,
     pub operators: std::collections::BTreeSet<String>,
@@ -16,6 +18,7 @@ pub struct RuntimeSettings {
 impl Default for RuntimeSettings {
     fn default() -> Self {
         Self {
+            run_timeout_ms: Some(120_000),
             application: "local".into(),
             release: "development".into(),
             operators: std::collections::BTreeSet::new(),
@@ -305,6 +308,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         mut context: Invocation,
     ) -> Result<GraphRun> {
         self.validate()?;
+        self.prepare_control(id, &mut context)?;
         if context.workflow_stack.contains(&key.to_owned())
             || context.workflow_stack.len() >= crate::constants::MAX_DELEGATION_DEPTH
         {
@@ -319,15 +323,39 @@ impl<'a, S: RunStore> Application<'a, S> {
             .store()
             .state_store()
             .ok_or_else(|| Error("store does not support workflow checkpoints".into()))?;
-        run_graph(
-            self.workflow(key)?,
+        let root = context.control_root.clone().unwrap_or_else(|| id.into());
+        let workflow = self.workflow(key)?;
+        {
+            let mut controls = self
+                .controls
+                .lock()
+                .map_err(|_| Error("run control lock poisoned".into()))?;
+            let entry = controls
+                .entry(root.clone())
+                .or_insert_with(|| (context.control.clone().unwrap_or_default(), 0));
+            entry.1 += 1;
+            context.control = Some(entry.0.clone());
+        }
+        let result = run_graph(
+            workflow,
             store,
             self,
             &self.settings.release,
             id,
             input,
             context,
-        )
+        );
+        let mut controls = self
+            .controls
+            .lock()
+            .map_err(|_| Error("run control lock poisoned".into()))?;
+        if let Some(entry) = controls.get_mut(&root) {
+            entry.1 -= 1;
+            if entry.1 == 0 {
+                controls.remove(&root);
+            }
+        }
+        result
     }
     pub fn execute_workflow(
         &self,
@@ -336,6 +364,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         mut context: Invocation,
     ) -> Result<GraphRun> {
         self.validate()?;
+        self.prepare_control("", &mut context)?;
         if context.workflow_stack.contains(&key.to_owned())
             || context.workflow_stack.len() >= crate::constants::MAX_DELEGATION_DEPTH
         {
@@ -354,6 +383,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         mut context: Invocation,
     ) -> Result<GraphRun> {
         self.validate()?;
+        self.prepare_control(id, &mut context)?;
         if context.workflow_stack.contains(&key.to_owned())
             || context.workflow_stack.len() >= crate::constants::MAX_DELEGATION_DEPTH
         {
@@ -388,8 +418,10 @@ impl<'a, S: RunStore> Application<'a, S> {
                 context.workflow_stack.pop();
             }
             let resumed = self.run_workflow(&run.workflow, &run.id, run.input, context)?;
-            if resumed.status == agent360_core::RunStatus::Succeeded
-                && let Some(parent) = parent
+            if matches!(
+                resumed.status,
+                agent360_core::RunStatus::Succeeded | agent360_core::RunStatus::Cancelled
+            ) && let Some(parent) = parent
             {
                 current = parent;
                 continue;
@@ -412,14 +444,28 @@ impl<'a, S: RunStore> Application<'a, S> {
                 run.status,
                 agent360_core::RunStatus::Queued | agent360_core::RunStatus::Running
             ) || (run.status == agent360_core::RunStatus::WaitingForApproval
-                && run.steps.values().any(|step| {
-                    step.output.is_none()
-                        && step.pending_child.is_none()
-                        && step
-                            .approval
-                            .as_ref()
-                            .is_some_and(|approval| approval.decision.is_some())
-                }))
+                && self.stop_pending(&run)?)
+                || (run.status == agent360_core::RunStatus::WaitingForApproval
+                    && run.steps.values().any(|step| {
+                        step.pending_child.as_ref().is_some_and(|id| {
+                            self.graph_run(id).is_ok_and(|child| {
+                                matches!(
+                                    child.status,
+                                    agent360_core::RunStatus::Succeeded
+                                        | agent360_core::RunStatus::Cancelled
+                                )
+                            })
+                        })
+                    }))
+                || (run.status == agent360_core::RunStatus::WaitingForApproval
+                    && run.steps.values().any(|step| {
+                        step.output.is_none()
+                            && step.pending_child.is_none()
+                            && step
+                                .approval
+                                .as_ref()
+                                .is_some_and(|approval| approval.decision.is_some())
+                    }))
             {
                 results.push(self.resume_workflow(&id)?);
             }
@@ -507,6 +553,7 @@ impl<S: RunStore> StepHost for Application<'_, S> {
         input: Value,
         context: &Invocation,
     ) -> Result<agent360_core::TaskOutcome> {
+        context.check_control()?;
         self.validate_call(target)?;
         let operation = match target {
             ComponentCall::Agent { .. } => telemetry::AGENT,
@@ -565,9 +612,10 @@ impl<S: RunStore> StepHost for Application<'_, S> {
                     Value::String(self.invoke_with_context(key, &text, context)?)
                 }
             }
-            ComponentCall::Tool { key } => self.tool(key)?.invoke(input)?,
+            ComponentCall::Tool { key } => self.tool(key)?.invoke_with_context(input, context)?,
             ComponentCall::Model { provider, model } => {
                 let request = ModelRequest {
+                    control: context.control.clone(),
                     model: model.clone(),
                     messages: vec![Message::text(
                         Role::User,

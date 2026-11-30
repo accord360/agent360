@@ -13,6 +13,8 @@ pub enum AgentPhase {
     PreparingResponse,
     Completed,
     Failed,
+    Cancelled,
+    DeadlineExceeded,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentProgress {
@@ -39,6 +41,8 @@ impl AgentProgress {
                 "Preparing your response…".into()
             }
             AgentPhase::Failed => "The request failed. Please try again.".into(),
+            AgentPhase::Cancelled => "Stopping the run…".into(),
+            AgentPhase::DeadlineExceeded => "The run reached its time limit.".into(),
         }
     }
 }

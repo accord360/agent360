@@ -115,7 +115,7 @@ impl SlackManifestConfig {
             "oauth_config": {"scopes": {"bot": [constants::SLACK_DM_HISTORY_SCOPE, constants::SLACK_WRITE_SCOPE, "assistant:write"]}},
             "settings": {
                 "socket_mode_enabled": self.is_socket(),
-                "event_subscriptions": {"bot_events": [constants::SLACK_DM_EVENT]},
+                "event_subscriptions": {"bot_events": [constants::SLACK_DM_EVENT, "agent_session_stopped"]},
                 "interactivity": {"is_enabled": true}
             }
         });

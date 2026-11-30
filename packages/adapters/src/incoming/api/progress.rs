@@ -44,7 +44,10 @@ impl LiveProgress {
         while let Ok((sequence, progress)) = self.receiver.try_recv() {
             let active = !matches!(
                 progress.phase,
-                agent360_core::AgentPhase::Completed | agent360_core::AgentPhase::Failed
+                agent360_core::AgentPhase::Completed
+                    | agent360_core::AgentPhase::Failed
+                    | agent360_core::AgentPhase::Cancelled
+                    | agent360_core::AgentPhase::DeadlineExceeded
             );
             queue.push_back(Event::default().event("agent_status").data(serde_json::json!({"sequence":sequence,"status":progress,"message":progress.message(),"active":active}).to_string()));
         }

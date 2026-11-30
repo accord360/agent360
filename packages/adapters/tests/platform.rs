@@ -188,6 +188,7 @@ fn shared_trigger_surfaces_dedup_scope_memory_and_trace_are_real_paths() {
         trigger: "user-message".into(),
     };
     let slack_event = || SlackMessage {
+        message_ts: None,
         event_id: "slack-1".into(),
         team: "workspace".into(),
         external_user: "U123".into(),
@@ -1346,7 +1347,7 @@ async fn slack_manifest_uses_authorized_agent_metadata_and_concrete_transport() 
     assert!(manifest["features"].get("assistant_view").is_none());
     assert_eq!(
         manifest["settings"]["event_subscriptions"]["bot_events"],
-        json!(["message.im"])
+        json!(["message.im", "agent_session_stopped"])
     );
     assert_eq!(
         manifest["settings"]["event_subscriptions"]["request_url"],
@@ -1574,7 +1575,7 @@ async fn live_chat_status_arrives_before_model_completion_and_precedes_final_res
     let mut body = response.into_body().into_data_stream();
     let mut text = String::new();
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        while !text.contains("event: agent_status") {
+        while !text.contains("event: agent_status") || !text.contains("event: run") {
             text.push_str(std::str::from_utf8(&body.next().await.unwrap().unwrap()).unwrap());
         }
     })
@@ -1592,6 +1593,8 @@ async fn live_chat_status_arrives_before_model_completion_and_precedes_final_res
     }
     assert!(text.find("\"phase\":\"completed\"").unwrap() < text.find("event: result").unwrap());
     assert!(text.contains("Final answer"));
+    assert!(text.contains("event: run"));
+    assert!(text.contains("\"run_id\""));
     // Status frames themselves contain neither the prompt nor the final answer.
     for frame in text
         .split("\n\n")
@@ -1685,4 +1688,402 @@ async fn disconnecting_status_stream_does_not_cancel_execution() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn cancellation_endpoint_checks_owner_and_keeps_cancelled_runs_terminal() {
+    let store = Arc::new(MemoryRunStore::default());
+    let provider = Arc::new(Provider::default());
+    let app = Arc::new(Application::from_config(config(store.clone(), provider.clone())).unwrap());
+    app.enqueue_workflow(
+        "sales-flow",
+        "cancel-api",
+        json!("input"),
+        Invocation {
+            caller: "http-caller".into(),
+            ..Invocation::default()
+        },
+    )
+    .unwrap();
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let request = |token: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/v1/runs/cancel-api/cancel")
+            .header("authorization", token)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert!(
+        !router
+            .clone()
+            .oneshot(request("Bearer other"))
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        app.graph_run("cancel-api").unwrap().status,
+        RunStatus::Queued
+    );
+    assert!(
+        store
+            .load("run_cancellation:platform-test", "cancel-api")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        router
+            .clone()
+            .oneshot(request("Bearer fixture"))
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let run = app.graph_run("cancel-api").unwrap();
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(run.stop_reason, Some(agent360_core::StopReason::Cancelled));
+    assert_eq!(
+        app.resume_workflow("cancel-api").unwrap().events.len(),
+        run.events.len()
+    );
+    assert!(provider.seen.lock().unwrap().is_empty());
+    assert!(
+        router
+            .oneshot(request("Bearer fixture"))
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+}
+
+#[tokio::test]
+async fn active_model_observes_same_process_api_cancellation() {
+    struct Waiting(Mutex<Option<std::sync::mpsc::Sender<()>>>);
+    impl ModelProvider for Waiting {
+        fn complete(&self, r: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
+            self.0.lock().unwrap().take().unwrap().send(()).unwrap();
+            let start = std::time::Instant::now();
+            loop {
+                if r.control.as_ref().unwrap().check().is_err() {
+                    return Err(agent360_core::ProviderError::new(
+                        "fixture",
+                        agent360_core::ProviderErrorKind::Cancelled,
+                    ));
+                }
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(3),
+                    "cancellation did not reach model"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    let (started, received) = std::sync::mpsc::channel();
+    let mut c = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    c.workflows[0].1.nodes.get_mut("answer").unwrap().task =
+        Arc::new(CallTask(ComponentCall::Workflow {
+            key: "inner".into(),
+        }));
+    c.workflows.push(("inner".into(), flow("inner", "sales")));
+    let AgentRegistration::Owned { provider, .. } = &mut c.agents[0] else {
+        panic!("owned agent")
+    };
+    *provider = Arc::new(Waiting(Mutex::new(Some(started))));
+    let app = Arc::new(Application::from_config(c).unwrap());
+    let e = event("sales", "web", "live-cancel", "thread");
+    let incoming = e.clone();
+    let executing = app.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        executing.dispatch(incoming, &VerifiedCaller::new("http-caller").unwrap(), None)
+    });
+    tokio::task::spawn_blocking(move || {
+        received
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let run = app
+        .delivery_run(&e, &VerifiedCaller::new("http-caller").unwrap())
+        .unwrap()
+        .unwrap();
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let response = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/runs/{}/cancel", run.id))
+                .header("authorization", "Bearer fixture")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.run.status, RunStatus::Cancelled);
+    assert!(result.messages.iter().all(|m| m.author == "http-caller"));
+}
+
+#[tokio::test]
+async fn signed_slack_stop_targets_only_its_owner_thread_and_original_turns() {
+    use agent360_adapters::slack::SlackWork;
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha256;
+    #[derive(Default)]
+    struct Queue {
+        work: Mutex<Vec<SlackWork>>,
+        targets: Mutex<BTreeMap<String, Vec<SlackWork>>>,
+        cleared: Mutex<Vec<String>>,
+    }
+    impl SlackDelivery for Queue {
+        fn pending_work(&self) -> Result<Vec<SlackWork>> {
+            Ok(self.work.lock().unwrap().clone())
+        }
+        fn stop_targets(&self, id: &str, matching: Vec<SlackWork>) -> Result<Vec<SlackWork>> {
+            Ok(self
+                .targets
+                .lock()
+                .unwrap()
+                .entry(id.into())
+                .or_insert(matching)
+                .clone())
+        }
+        fn clear_progress(&self, m: &SlackMessage) -> Result<()> {
+            self.cleared.lock().unwrap().push(m.event_id.clone());
+            Ok(())
+        }
+        fn deliver(&self, _: &str, _: &str, _: &Value, _: &str) -> Result<()> {
+            panic!("Stop fixture must not send a message")
+        }
+    }
+    let app = Arc::new(
+        Application::from_config(config(
+            Arc::new(MemoryRunStore::default()),
+            Arc::new(Provider::default()),
+        ))
+        .unwrap(),
+    );
+    let caller = VerifiedCaller::new("http-caller").unwrap();
+    app.bind_surface_user(&caller, "slack", "team", "U123")
+        .unwrap();
+    let queue = Arc::new(Queue::default());
+    let add = |id: &str, thread: &str, ts: &str, user: &str| {
+        app.enqueue_workflow(
+            "sales-flow",
+            id,
+            json!("input"),
+            Invocation {
+                caller: "http-caller".into(),
+                ..Invocation::default()
+            },
+        )
+        .unwrap();
+        queue.work.lock().unwrap().push(SlackWork {
+            run_id: id.into(),
+            surface: "slack".into(),
+            trigger: "user-message".into(),
+            message: SlackMessage {
+                message_ts: Some(ts.into()),
+                event_id: id.into(),
+                team: "team".into(),
+                external_user: user.into(),
+                channel: "channel".into(),
+                thread: thread.into(),
+                agent: "sales".into(),
+                content: json!("input"),
+            },
+        });
+    };
+    add("stop-this", "root", "100.000000", "U123");
+    add("other-thread", "elsewhere", "100.000000", "U123");
+    add("new-turn", "root", "300.000000", "U123");
+    add("other-sender", "root", "100.000000", "OTHER");
+    let settings = http::HttpSettings {
+        slack: Some(
+            http::SlackIngressSettings::http_events(
+                "slack",
+                "sales",
+                "fixture-secret",
+                queue.clone(),
+            )
+            .unwrap(),
+        ),
+        ..http::HttpSettings::default()
+    };
+    let router = http::router(app.clone(), Arc::new(Identity), settings).unwrap();
+    let request = |user: &str, at: &str, valid: bool| {
+        let body=json!({"type":"event_callback","team_id":"team","event_id":"stop-event","event":{"type":"agent_session_stopped","channel":"channel","thread_ts":"root","event_ts":at,"user":user}}).to_string();
+        let time = agent360_core::unix_time_ms() / 1000;
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"fixture-secret").unwrap();
+        mac.update(format!("v0:{time}:").as_bytes());
+        mac.update(body.as_bytes());
+        let signature: String = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Request::builder()
+            .method("POST")
+            .uri("/v1/slack/slack/agents/sales/events")
+            .header("content-type", "application/json")
+            .header("x-slack-request-timestamp", time.to_string())
+            .header(
+                "x-slack-signature",
+                format!("v0={}", if valid { signature } else { "0".repeat(64) }),
+            )
+            .body(Body::from(body))
+            .unwrap()
+    };
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request("U123", "200.000000", false))
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert!(
+        !router
+            .clone()
+            .oneshot(request("UNKNOWN", "200.000000", true))
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert!(queue.targets.lock().unwrap().is_empty());
+    assert!(
+        router
+            .clone()
+            .oneshot(request("U123", "200.000000", true))
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        app.graph_run("stop-this").unwrap().status,
+        RunStatus::Cancelled
+    );
+    for id in ["other-thread", "new-turn", "other-sender"] {
+        assert_eq!(app.graph_run(id).unwrap().status, RunStatus::Queued);
+    }
+    add("later-turn", "root", "400.000000", "U123");
+    assert!(
+        router
+            .oneshot(request("U123", "500.000000", true))
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        app.graph_run("later-turn").unwrap().status,
+        RunStatus::Queued
+    );
+    assert_eq!(app.graph_run("new-turn").unwrap().status, RunStatus::Queued);
+    for _ in 0..100 {
+        if !queue.cleared.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(!queue.cleared.lock().unwrap().is_empty());
+    assert!(
+        queue
+            .cleared
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|id| id == "stop-this")
+    );
+}
+
+#[test]
+fn paused_runs_cancel_and_expired_approvals_do_not_resume_after_restart() {
+    let store = Arc::new(MemoryRunStore::default());
+    let provider = Arc::new(Provider::default());
+    let mut c = config(store.clone(), provider.clone());
+    c.workflows[0].1.nodes.get_mut("answer").unwrap().reviewer = Some("owner".into());
+    let workflow = c.workflows[0].0.clone();
+    let app = Application::from_config(c).unwrap();
+    for id in ["paused-cancel", "paused-expired"] {
+        let run = app
+            .run_workflow(
+                &workflow,
+                id,
+                json!("input"),
+                Invocation {
+                    caller: "owner".into(),
+                    ..Invocation::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(run.status, RunStatus::WaitingForApproval);
+    }
+    assert_eq!(
+        app.cancel_run("paused-cancel", &VerifiedCaller::new("owner").unwrap())
+            .unwrap()
+            .status,
+        RunStatus::Cancelled
+    );
+    assert!(
+        app.decide(
+            "paused-cancel",
+            "main/0:answer",
+            &VerifiedCaller::new("owner").unwrap(),
+            true
+        )
+        .is_err()
+    );
+    // Simulate restart after elapsed wall time without making the test sleep.
+    let saved = store
+        .load("execution:platform-test", "paused-expired")
+        .unwrap()
+        .unwrap();
+    let mut value = saved.value;
+    value["context"]["deadline_unix_ms"] = json!(agent360_core::unix_time_ms().saturating_sub(1));
+    store
+        .compare_exchange(
+            "execution:platform-test",
+            "paused-expired",
+            Some(saved.revision),
+            value,
+        )
+        .unwrap();
+    let mut c = config(store, provider.clone());
+    c.workflows[0].1.nodes.get_mut("answer").unwrap().reviewer = Some("owner".into());
+    let restarted = Application::from_config(c).unwrap();
+    restarted.resume_pending().unwrap();
+    let run = restarted.graph_run("paused-expired").unwrap();
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(
+        run.stop_reason,
+        Some(agent360_core::StopReason::DeadlineExceeded)
+    );
+    assert!(provider.seen.lock().unwrap().is_empty());
 }

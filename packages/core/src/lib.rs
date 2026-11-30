@@ -18,6 +18,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 mod progress;
 pub use progress::*;
+mod control;
+pub use control::*;
 mod model;
 pub use model::*;
 
@@ -37,6 +39,11 @@ pub trait Tool: Send + Sync {
         None
     }
     fn invoke(&self, arguments: Value) -> Result<Value>;
+    /// Override to poll shared execution control inside a cooperative custom tool.
+    fn invoke_with_context(&self, arguments: Value, context: &Invocation) -> Result<Value> {
+        context.check_control()?;
+        self.invoke(arguments)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +95,8 @@ pub use tools::TypedTool;
 ///
 /// The executor binds its own configuration, providers and tools. Calling this
 /// directly does not record a run or provide durability. Errors are execution
-/// failures; panics are not caught. Async, streaming and cancellation are deferred.
+/// failures; panics are not caught. Context-aware execution supports cooperative
+/// cancellation and deadlines; async/token-streaming contracts remain deferred.
 pub trait Executor: Send + Sync {
     fn execute_report(&self, input: &str, context: &Invocation) -> ExecutionReport {
         ExecutionReport {

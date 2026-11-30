@@ -283,7 +283,8 @@ rate-limited retry and uncertain-send reconciliation have separate logs/metrics.
 Model usage/cost metrics, cross-process export, GPU/host resources, queue-depth
 gauges and full distributed worker tracing are not implemented.
 
-The fixture model remains deterministic. Live model providers, model-token
-streaming, cancellation, GPUI and managed production execution remain future work.
+The fixture model remains deterministic. Live providers and cooperative run control
+now have initial implementations; see [run control](RUN_CONTROL.md). Model-token
+streaming, forced custom-code interruption, GPUI and managed production execution remain future work.
 See the [active design](../openspec/changes/agent-platform-foundation/design.md)
 and [development checks](DEVELOPMENT.md).

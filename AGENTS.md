@@ -63,7 +63,7 @@ Preserve the requested task scope and update documentation when behavior changes
 The demo currently uses a deterministic fixture provider, typed echo tool and
 in-memory lifecycle storage. OpenAI, Anthropic and Gemini adapters now implement the
 shared model interface with offline coverage; see docs/PROVIDERS.md for limits.
-Model-token streaming, cancellation and GPUI integration remain deferred. Workflow, approval, SQLite/PostgreSQL, scoped memory and API startup
+Model-token streaming, forced interruption of arbitrary custom code and GPUI integration remain deferred. Root-run cancellation, deadlines and Slack Stop have initial implementations; see docs/RUN_CONTROL.md. Workflow, approval, SQLite/PostgreSQL, scoped memory and API startup
 now have initial implementations; see docs/APPLICATION.md for precise limits. Public status
 variants and version constants do not imply implemented workflows or stable
 compatibility guarantees. Document deferred wiring and limitations explicitly;

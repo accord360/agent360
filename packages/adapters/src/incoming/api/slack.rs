@@ -58,7 +58,11 @@ impl SlackAdapter {
                 delivery.deliver_reply(&message, &reply.content, &reply.id)?;
             }
         }
-        if let Err(_error) = delivery.finish_progress(&message, result.run.status) {
+        if let Err(_error) = delivery.finish_progress_with_reason(
+            &message,
+            result.run.status,
+            result.run.stop_reason,
+        ) {
             tracing::warn!("Slack progress cleanup failed");
         }
         Ok(result)

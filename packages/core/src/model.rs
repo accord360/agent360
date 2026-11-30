@@ -148,6 +148,8 @@ pub struct GenerationOptions {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelRequest {
+    #[serde(skip)]
+    pub control: Option<crate::ExecutionControl>,
     pub model: String,
     pub messages: Vec<Message>,
     pub tools: Vec<ToolDefinition>,
@@ -160,6 +162,7 @@ pub struct ModelRequest {
 impl ModelRequest {
     pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
         Self {
+            control: None,
             model: model.into(),
             messages,
             tools: vec![],
@@ -391,6 +394,8 @@ impl Default for ProviderDescriptor {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderErrorKind {
+    Cancelled,
+    DeadlineExceeded,
     InvalidConfiguration,
     InvalidRequest,
     UnsupportedFeature,
@@ -454,12 +459,26 @@ impl fmt::Display for ProviderError {
 impl std::error::Error for ProviderError {}
 impl From<ProviderError> for Error {
     fn from(e: ProviderError) -> Self {
+        match e.kind {
+            ProviderErrorKind::Cancelled => return crate::StopReason::Cancelled.error(),
+            ProviderErrorKind::DeadlineExceeded => {
+                return crate::StopReason::DeadlineExceeded.error();
+            }
+            _ => {}
+        }
         Self(e.to_string())
     }
 }
 impl From<Error> for ProviderError {
-    fn from(_: Error) -> Self {
-        Self::new("custom", ProviderErrorKind::InvalidRequest)
+    fn from(error: Error) -> Self {
+        Self::new(
+            "custom",
+            match crate::StopReason::from_error(&error) {
+                Some(crate::StopReason::Cancelled) => ProviderErrorKind::Cancelled,
+                Some(crate::StopReason::DeadlineExceeded) => ProviderErrorKind::DeadlineExceeded,
+                None => ProviderErrorKind::InvalidRequest,
+            },
+        )
     }
 }
 pub type ModelResult<T> = std::result::Result<T, ProviderError>;

@@ -57,6 +57,13 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
     let selected_mode = mode.clone();
     let selected_model = model.clone();
     let selected_key = key.clone();
+    let timeout = EnvField::new(
+        "AGENT360_EXAMPLE_RUN_TIMEOUT_MS",
+        "Root run time limit in milliseconds; 0 disables the default deadline.",
+        |value| value.parse::<u64>().ok().map(|ms| (ms > 0).then_some(ms)),
+    )
+    .with_default("120000");
+    let selected_timeout = timeout.clone();
     let approval = EnvField::new(
         "AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL",
         "Require demo-owner approval before answering in the GTM workflow.",
@@ -92,7 +99,9 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
             config,
             settings.get(&setting).copied().unwrap_or_default(),
             models,
-        )
+        )?;
+        config.runtime.run_timeout_ms = *settings.require(&selected_timeout)?;
+        Ok(())
     })
     .with_environment_prefix(ENVIRONMENT_PREFIX)
     .with_listen_address(([127, 0, 0, 1], 3600).into())
@@ -113,6 +122,8 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
     });
     app.settings()
         .selector("Model provider", &mode, Requirement::Optional)?;
+    app.settings()
+        .declare("Run control", &timeout, Requirement::Optional)?;
     let when_gemini = || Requirement::When {
         active: vec![GEMINI_PROFILE.into()],
         required: vec![GEMINI_PROFILE.into()],

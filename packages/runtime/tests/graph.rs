@@ -378,3 +378,175 @@ fn retry_and_sqlite_reopen_preserve_every_attempt_input_output_and_error() {
     drop(reopened);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn cancellation_preserves_completed_effects_and_is_terminal_on_replay() {
+    let control = agent360_core::ExecutionControl::default();
+    let cancel = control.clone();
+    let later = Arc::new(AtomicUsize::new(0));
+    let count = later.clone();
+    let g = graph(vec![
+        node(
+            "effect",
+            TypedTask::new(move |_: Value| {
+                cancel.cancel();
+                Ok(json!({"effect":"completed"}))
+            }),
+            Transition::Next("later".into()),
+        ),
+        node(
+            "later",
+            TypedTask::new(move |v: Value| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(v)
+            }),
+            Transition::End,
+        ),
+    ]);
+    let store = MemoryRunStore::default();
+    let mut invocation = context();
+    invocation.control = Some(control);
+    let run = run_graph(
+        &g,
+        &store,
+        &Host,
+        "release",
+        "cancelled",
+        json!(null),
+        invocation.clone(),
+    )
+    .unwrap();
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(run.stop_reason, Some(agent360_core::StopReason::Cancelled));
+    assert_eq!(later.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        run.steps["main/0:effect"].output,
+        Some(json!({"effect":"completed"}))
+    );
+    let replay = run_graph(
+        &g,
+        &store,
+        &Host,
+        "release",
+        "cancelled",
+        json!(null),
+        invocation,
+    )
+    .unwrap();
+    assert_eq!(run.events.len(), replay.events.len());
+    assert_eq!(later.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn queued_deadline_survives_restart_and_prevents_approval_or_work() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let mut n = node(
+        "effect",
+        TypedTask::new(move |v: Value| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(v)
+        }),
+        Transition::End,
+    );
+    n.reviewer = Some("reviewer".into());
+    let g = graph(vec![n]);
+    let store = MemoryRunStore::default();
+    let mut invocation = context();
+    invocation.deadline_unix_ms = Some(agent360_core::unix_time_ms().saturating_sub(1));
+    enqueue_graph(
+        &g,
+        &store,
+        "release",
+        "expired",
+        json!(null),
+        invocation.clone(),
+    )
+    .unwrap();
+    // Mimic a new process with no live handle and an attempted deadline extension.
+    invocation.deadline_unix_ms = Some(agent360_core::unix_time_ms() + 60_000);
+    let run = run_graph(
+        &g,
+        &store,
+        &Host,
+        "release",
+        "expired",
+        json!(null),
+        invocation,
+    )
+    .unwrap();
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(
+        run.stop_reason,
+        Some(agent360_core::StopReason::DeadlineExceeded)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(run.steps.is_empty());
+    assert!(
+        decide(
+            &store,
+            "test-app",
+            "expired",
+            "main/0:effect",
+            "reviewer",
+            true
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn parallel_cancellation_preserves_started_branches_and_skips_join() {
+    let control = agent360_core::ExecutionControl::default();
+    let barrier = Arc::new(Barrier::new(2));
+    let joins = Arc::new(AtomicUsize::new(0));
+    let branch = |name: &'static str| {
+        let barrier = barrier.clone();
+        let control = control.clone();
+        node(
+            name,
+            TypedTask::new(move |_: Value| {
+                barrier.wait();
+                control.cancel();
+                Ok(json!(name))
+            }),
+            Transition::Next("join".into()),
+        )
+    };
+    let called = joins.clone();
+    let g = graph(vec![
+        node(
+            "fork",
+            TypedTask::new(|v: Value| Ok(v)),
+            Transition::Parallel {
+                branches: BTreeMap::from([("a".into(), "a".into()), ("b".into(), "b".into())]),
+                join: "join".into(),
+            },
+        ),
+        branch("a"),
+        branch("b"),
+        node(
+            "join",
+            TypedTask::new(move |v: Value| {
+                called.fetch_add(1, Ordering::SeqCst);
+                Ok(v)
+            }),
+            Transition::End,
+        ),
+    ]);
+    let mut invocation = context();
+    invocation.control = Some(control);
+    let run = run_graph(
+        &g,
+        &MemoryRunStore::default(),
+        &Host,
+        "release",
+        "parallel-stop",
+        json!(null),
+        invocation,
+    )
+    .unwrap();
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(joins.load(Ordering::SeqCst), 0);
+    assert_eq!(run.steps.values().filter(|s| s.output.is_some()).count(), 3);
+}

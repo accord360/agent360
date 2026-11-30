@@ -284,6 +284,17 @@ model request. General model answers remain instruction-guided; this is not a
 general fact-verification or CRM integration. Both fixture and Gemini paths use
 the check. Example qualification pricing remains USD 25/seat/month, not a quote.
 
+## Stop and run deadlines
+
+Runs default to a 120-second wall-clock budget, including queue/approval time.
+Set `AGENT360_EXAMPLE_RUN_TIMEOUT_MS` to another millisecond budget, or `0` to
+explicitly disable the default. Slack's native Stop cancels matching pending
+work and clears thinking. Completed effects remain recorded; synchronous custom
+tools may finish their current call. API and CLI cancellation target the root run.
+See [run control](../../../docs/RUN_CONTROL.md) for API/SSE usage, authorization,
+recovery and precise interruption limits. Update the installed Slack app from
+its generated manifest to subscribe to the Stop event.
+
 ## Status while the agent works
 
 Live Slack requests use the native thinking/loading indicator for model work,

@@ -102,11 +102,12 @@ impl ModelProvider for OpenAiProvider {
         reasoning::apply("openai", r, &mut body)?;
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, self.key.bearer()?);
-        decode(
-            &self
-                .transport
-                .post(&["chat", "completions"], headers, &body)?,
-        )
+        decode(&self.transport.post(
+            &["chat", "completions"],
+            headers,
+            &body,
+            r.control.as_ref(),
+        )?)
     }
 }
 fn decode(v: &Value) -> ModelResult<ModelResponse> {

@@ -156,6 +156,8 @@ pub struct Reconciliation {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphRun {
+    #[serde(default)]
+    pub stop_reason: Option<agent360_core::StopReason>,
     pub schema_version: u32,
     pub id: String,
     pub workflow: String,
@@ -178,6 +180,24 @@ struct Session<'a> {
     trace: telemetry::Operation,
 }
 impl Session<'_> {
+    fn check_control(&self) -> Result<()> {
+        let run = self.snapshot();
+        let root = run.context.control_root.as_deref().unwrap_or(&run.id);
+        if self
+            .store
+            .load(
+                &format!("run_cancellation:{}", run.context.application),
+                root,
+            )?
+            .is_some()
+        {
+            if let Some(control) = &run.context.control {
+                control.cancel();
+            }
+            return Err(agent360_core::StopReason::Cancelled.error());
+        }
+        run.context.check_control()
+    }
     fn update<T>(&self, edit: impl FnOnce(&mut GraphRun) -> Result<T>) -> Result<T> {
         let mut signal = self.trace.child(telemetry::CHECKPOINT);
         let mut guard = self
@@ -250,6 +270,7 @@ pub fn run_graph(
     graph.input.validate(&input)?;
     let scope = format!("execution:{}", context.application);
     let progress = context.progress.clone();
+    let control = context.control.clone();
     let (revision, mut run) = if let Some(saved) = store.load(&scope, id)? {
         let run: GraphRun =
             serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
@@ -279,6 +300,7 @@ pub fn run_graph(
             output: None,
             status: RunStatus::Running,
             error: None,
+            stop_reason: None,
             steps: BTreeMap::new(),
             events: vec![],
             context,
@@ -293,7 +315,18 @@ pub fn run_graph(
         (rev, run)
     };
     run.context.progress = progress;
-    if run.status == RunStatus::Succeeded {
+    run.context.control = control.or_else(|| {
+        Some(agent360_core::ExecutionControl::new(
+            run.context.deadline_unix_ms,
+        ))
+    });
+    if let Some(control) = &mut run.context.control {
+        control.deadline_unix_ms = match (control.deadline_unix_ms, run.context.deadline_unix_ms) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    if matches!(run.status, RunStatus::Succeeded | RunStatus::Cancelled) {
         trace.success();
         return Ok(run);
     }
@@ -309,7 +342,12 @@ pub fn run_graph(
         Ok(())
     })?;
     let result = walk(graph, &session, host, &graph.start, "main", input, None);
+    let result = match session.check_control() {
+        Err(error) => Err(error),
+        Ok(()) => result,
+    };
     let result = result.and_then(|value| {
+        session.check_control()?;
         if let Some(output) = &value {
             graph.output.validate(output)?;
         }
@@ -334,9 +372,22 @@ pub fn run_graph(
         }
         Err(error) => {
             session.update(|r| {
-                r.status = RunStatus::Failed;
+                r.stop_reason = agent360_core::StopReason::from_error(&error);
+                r.status = if r.stop_reason.is_some() {
+                    RunStatus::Cancelled
+                } else {
+                    RunStatus::Failed
+                };
                 r.error = Some(error.to_string());
-                event(r, "", constants::FAILED);
+                event(
+                    r,
+                    "",
+                    if r.stop_reason.is_some() {
+                        "cancelled"
+                    } else {
+                        constants::FAILED
+                    },
+                );
                 Ok(())
             })?;
         }
@@ -361,6 +412,7 @@ fn walk(
     let mut current = start.to_owned();
     let mut index = 0;
     loop {
+        session.check_control()?;
         if stop == Some(current.as_str()) {
             return Ok(Some(previous));
         }
@@ -487,6 +539,7 @@ fn walk(
                     Ok(())
                 })?;
                 let mut context = session.snapshot().context;
+                session.check_control()?;
                 context.run_id = session.snapshot().id;
                 context.step_id = path.clone();
                 context.attempt = session.snapshot().steps[&path].attempts as u32;
@@ -557,6 +610,7 @@ fn walk(
                 })?;
                 (output, decision)
             };
+        session.check_control()?;
         match decision {
             Decision::End => {
                 step_signal.success();
@@ -654,6 +708,19 @@ pub fn decide_as(
         .ok_or_else(|| Error("run not found".into()))?;
     let mut run: GraphRun =
         serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
+    if matches!(run.status, RunStatus::Succeeded | RunStatus::Cancelled)
+        || run.context.check_control().is_err()
+        || store
+            .load(
+                &format!("run_cancellation:{application}"),
+                run.context.control_root.as_deref().unwrap_or(id),
+            )?
+            .is_some()
+    {
+        return Err(Error(
+            "run is terminal or stopped; approval cannot proceed".into(),
+        ));
+    }
     let record = run
         .steps
         .get_mut(step)
@@ -872,6 +939,7 @@ pub fn enqueue_graph(
         output: None,
         status: RunStatus::Queued,
         error: None,
+        stop_reason: None,
         steps: BTreeMap::new(),
         events: vec![GraphEvent {
             sequence: 1,

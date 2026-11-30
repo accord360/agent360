@@ -44,6 +44,7 @@ pub(crate) fn run<S: RunStore>(mut app: Application<'_, S>, caller: &VerifiedCal
     .handle(
         &app,
         SlackMessage {
+            message_ts: None,
             event_id: "slack-demo".into(),
             team: FIXTURE_WORKSPACE.into(),
             external_user: FIXTURE_MEMBER.into(),

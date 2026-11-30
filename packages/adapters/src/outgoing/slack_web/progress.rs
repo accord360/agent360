@@ -23,7 +23,10 @@ impl ProgressSink for SlackProgress {
         if let Err(_error) = self.delivery.set_status(
             &self.message,
             &progress.message(),
-            progress.phase == AgentPhase::Failed,
+            matches!(
+                progress.phase,
+                AgentPhase::Failed | AgentPhase::Cancelled | AgentPhase::DeadlineExceeded
+            ),
         ) {
             // Status is observational. A display failure must never retry a tool or fail the agent.
             tracing::warn!("Slack progress update failed; execution continues");
@@ -31,6 +34,16 @@ impl ProgressSink for SlackProgress {
     }
 }
 impl SlackWebDelivery {
+    pub(super) fn clear_status(&self, message: &SlackMessage) -> Result<()> {
+        if let Some(saved) = self
+            .store
+            .load(&self.status_scope(), &Self::status_key(message))?
+            && !decode::<StatusRecord>(&saved)?.native
+        {
+            return self.set_status(message, "Stop requested…", false);
+        }
+        self.set_status(message, "", true)
+    }
     fn status_scope(&self) -> String {
         format!("{}/progress", self.scope)
     }
@@ -52,6 +65,7 @@ impl SlackWebDelivery {
     ) -> Result<()> {
         let scope = self.status_scope();
         let key = Self::status_key(message);
+        let first = saved.is_none();
         let (revision, mut record) = if let Some(saved) = saved {
             (saved.revision, decode::<StatusRecord>(&saved)?)
         } else {
@@ -74,6 +88,25 @@ impl SlackWebDelivery {
         if record.done {
             return Ok(());
         }
+        // A delayed cleanup from an older turn must not clear a newer turn's indicator.
+        let owner_scope = format!("{}/active-thread", self.scope);
+        let owner_key = json!([message.channel, message.thread]).to_string();
+        let owner = self.store.load(&owner_scope, &owner_key)?;
+        if first || owner.is_none() {
+            self.store.compare_exchange(
+                &owner_scope,
+                &owner_key,
+                owner.map(|s| s.revision),
+                json!(message.event_id),
+            )?;
+        } else if owner.is_some_and(|s| s.value != message.event_id) {
+            if done {
+                record.done = true;
+                self.store
+                    .compare_exchange(&scope, &key, Some(revision), encode(record)?)?;
+            }
+            return Ok(());
+        }
         if record.next_update > now() {
             return if done {
                 Err(Error(
@@ -86,6 +119,28 @@ impl SlackWebDelivery {
         let text = if done { "" } else { text };
         if record.text == text && !done {
             return Ok(());
+        }
+        if done || record.text.is_empty() {
+            let endpoint = format!(
+                "{}/agents.sessions.setStatus",
+                self.endpoint
+                    .rsplit_once('/')
+                    .map_or(self.endpoint.as_str(), |(base, _)| base)
+            );
+            let status = if done { "active" } else { "processing" };
+            match self.post_to(
+                &endpoint,
+                &json!({"channel_id":message.channel,"thread_ts":message.thread,"status":status}),
+            ) {
+                SlackReplyStatus::Sent => {}
+                SlackReplyStatus::RetryAt(at) => {
+                    record.next_update = at;
+                    self.store
+                        .compare_exchange(&scope, &key, Some(revision), encode(record)?)?;
+                    return Err(Error("Slack session status was rate limited".into()));
+                }
+                _ => return Err(Error("Slack session status unavailable".into())),
+            }
         }
         // This supported compatibility API retains truthful free-text tool labels.
         // Unlike posting a message, setting the same status again is idempotent.
@@ -252,6 +307,21 @@ impl SlackWebDelivery {
         }
     }
     pub(super) fn finish_status(&self, message: &SlackMessage, status: RunStatus) -> Result<()> {
+        self.finish_status_reason(message, status, None)
+    }
+    pub(super) fn finish_status_reason(
+        &self,
+        message: &SlackMessage,
+        status: RunStatus,
+        reason: Option<agent360_core::StopReason>,
+    ) -> Result<()> {
+        let terminal_message = if reason == Some(agent360_core::StopReason::DeadlineExceeded) {
+            "Run stopped because its time limit was reached. Completed actions remain recorded."
+        } else if status == RunStatus::Cancelled {
+            "Run stopped. Completed actions remain recorded."
+        } else {
+            "The request failed. Please try again."
+        };
         let saved = self
             .store
             .load(&self.status_scope(), &Self::status_key(message))?;
@@ -265,7 +335,7 @@ impl SlackWebDelivery {
                 self.deliver(
                     &message.channel,
                     &message.thread,
-                    &json!("The request failed. Please try again."),
+                    &json!(terminal_message),
                     &json!(["progress-failure", message.event_id]).to_string(),
                 )?;
             }
@@ -292,12 +362,12 @@ impl SlackWebDelivery {
                     .transpose()?
                     .is_some_and(|r| r.ts.is_some());
                 if visible {
-                    self.set_status(message, "The request failed. Please try again.", true)
+                    self.set_status(message, terminal_message, true)
                 } else {
                     self.deliver(
                         &message.channel,
                         &message.thread,
-                        &json!("The request failed. Please try again."),
+                        &json!(terminal_message),
                         &json!(["progress-failure", message.event_id]).to_string(),
                     )
                 }
@@ -421,6 +491,7 @@ mod tests {
     }
     fn message() -> SlackMessage {
         SlackMessage {
+            message_ts: None,
             event_id: "event".into(),
             team: "team".into(),
             external_user: "user".into(),
@@ -430,6 +501,47 @@ mod tests {
             content: json!("private prompt"),
         }
     }
+    #[test]
+    fn old_stop_cleanup_cannot_clear_a_new_turns_native_indicator() {
+        let (mut delivery, seen, worker) = fixture(vec![200; 4]);
+        delivery.native_progress = true;
+        let old = message();
+        delivery.observer(&old).emit(event(AgentPhase::Started));
+        let mut new = old.clone();
+        new.event_id = "new-turn".into();
+        delivery.observer(&new).emit(event(AgentPhase::Started));
+        delivery.clear_status(&old).unwrap();
+        delivery.observer(&old).emit(event(AgentPhase::ToolStarted));
+        worker.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 4);
+        assert_eq!(
+            seen.lock().unwrap().last().unwrap().1["status"],
+            "Working on your request…"
+        );
+    }
+
+    #[test]
+    fn stop_snapshot_is_durable_and_does_not_expand_on_retry() {
+        let (delivery, _, worker) = fixture(vec![]);
+        let work = crate::slack::SlackWork {
+            run_id: "first".into(),
+            surface: "slack".into(),
+            trigger: "message".into(),
+            message: message(),
+        };
+        let targets = delivery
+            .stop_targets("stop-event", vec![work.clone()])
+            .unwrap();
+        assert_eq!(targets[0].run_id, "first");
+        let mut later = work;
+        later.run_id = "later".into();
+        assert_eq!(
+            delivery.stop_targets("stop-event", vec![later]).unwrap()[0].run_id,
+            "first"
+        );
+        worker.join().unwrap();
+    }
+
     #[test]
     fn markdown_agenda_uses_native_blocks_for_new_and_legacy_replies() {
         let markdown = "### **Internal Demo Agenda: Acme**\n\n**Objective:** Align the team.\n\n1. **Lead Overview (5 mins)**\n   - Company: Acme\n   - Review [pricing](https://example.com/pricing).\n\n```rust\nlet seats = 50;\n```\n\n**Next step:** Prepare the demo.";
@@ -500,7 +612,7 @@ mod tests {
 
     #[test]
     fn native_thinking_is_coalesced_and_cleared_with_a_separate_idempotent_answer() {
-        let (mut delivery, seen, worker) = fixture(vec![200, 200, 200, 200]);
+        let (mut delivery, seen, worker) = fixture(vec![200; 6]);
         delivery.native_progress = true;
         let message = message();
         let sink = delivery.observer(&message);
@@ -521,19 +633,21 @@ mod tests {
             .unwrap();
         worker.join().unwrap();
         let requests = seen.lock().unwrap();
-        assert!(requests[0].0.contains("assistant.threads.setStatus"));
-        assert_eq!(requests[0].1["channel_id"], "channel");
-        assert_eq!(requests[0].1["thread_ts"], "100.0");
-        assert!(!requests[0].1["status"].as_str().unwrap().is_empty());
+        assert!(requests[0].0.contains("agents.sessions.setStatus"));
+        assert_eq!(requests[0].1["status"], "processing");
+        assert!(requests[1].0.contains("assistant.threads.setStatus"));
+        assert_eq!(requests[1].1["channel_id"], "channel");
+        assert_eq!(requests[1].1["thread_ts"], "100.0");
         assert!(
-            requests[1].1["status"]
+            requests[2].1["status"]
                 .as_str()
                 .unwrap()
                 .starts_with("Using ")
         );
-        assert!(requests[2].0.contains("chat.postMessage"));
-        assert_eq!(requests[2].1["text"], "final answer");
-        assert_eq!(requests[3].1["status"], "");
+        assert!(requests[3].0.contains("chat.postMessage"));
+        assert_eq!(requests[3].1["text"], "final answer");
+        assert_eq!(requests[4].1["status"], "active");
+        assert_eq!(requests[5].1["status"], "");
         assert!(
             requests
                 .iter()
@@ -543,7 +657,7 @@ mod tests {
 
     #[test]
     fn native_failure_clears_loading_and_delivers_only_one_generic_error() {
-        let (mut delivery, seen, worker) = fixture(vec![200, 200, 200]);
+        let (mut delivery, seen, worker) = fixture(vec![200; 5]);
         delivery.native_progress = true;
         let message = message();
         let sink = delivery.observer(&message);
@@ -553,17 +667,17 @@ mod tests {
         delivery.finish_status(&message, RunStatus::Failed).unwrap();
         worker.join().unwrap();
         let requests = seen.lock().unwrap();
-        assert_eq!(requests[1].1["status"], "");
-        assert!(requests[2].0.contains("chat.postMessage"));
+        assert_eq!(requests[3].1["status"], "");
+        assert!(requests[4].0.contains("chat.postMessage"));
         assert_eq!(
-            requests[2].1["text"],
+            requests[4].1["text"],
             "The request failed. Please try again."
         );
     }
 
     #[test]
     fn native_approval_cleanup_retains_rate_limit_until_retry() {
-        let (mut delivery, seen, worker) = fixture(vec![200, 429, 200]);
+        let (mut delivery, seen, worker) = fixture(vec![200, 200, 429, 200, 200]);
         delivery.native_progress = true;
         let message = message();
         delivery.observer(&message).emit(event(AgentPhase::Started));
@@ -591,12 +705,12 @@ mod tests {
             .finish_status(&message, RunStatus::WaitingForApproval)
             .unwrap();
         worker.join().unwrap();
-        assert_eq!(seen.lock().unwrap()[2].1["status"], "");
+        assert_eq!(seen.lock().unwrap()[4].1["status"], "");
     }
 
     #[test]
     fn unavailable_native_indicator_does_not_prevent_final_delivery() {
-        let (mut delivery, seen, worker) = fixture(vec![500, 200, 200]);
+        let (mut delivery, seen, worker) = fixture(vec![500, 200, 200, 200]);
         delivery.native_progress = true;
         let message = message();
         delivery.observer(&message).emit(event(AgentPhase::Started));

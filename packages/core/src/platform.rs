@@ -49,6 +49,12 @@ pub trait StateStore: Send + Sync {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Invocation {
+    #[serde(skip)]
+    pub control: Option<crate::ExecutionControl>,
+    #[serde(default)]
+    pub deadline_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub control_root: Option<String>,
     /// Live observer; deliberately excluded from persisted invocation state.
     #[serde(skip)]
     pub progress: Option<std::sync::Arc<dyn crate::ProgressSink>>,
@@ -74,6 +80,20 @@ pub struct Invocation {
     pub parent_step: Option<String>,
     #[serde(default)]
     pub parent_run: Option<String>,
+}
+impl Invocation {
+    pub fn check_control(&self) -> Result<()> {
+        if let Some(control) = &self.control {
+            control.check()?;
+        }
+        if self
+            .deadline_unix_ms
+            .is_some_and(|at| crate::unix_time_ms() >= at)
+        {
+            return Err(crate::StopReason::DeadlineExceeded.error());
+        }
+        Ok(())
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

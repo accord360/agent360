@@ -34,6 +34,7 @@ impl Executor for OneToolExecutor<'_> {
         self.calls.set(self.calls.get() + 1);
         let definition = self.tool.definition();
         let request = ModelRequest {
+            control: None,
             model: "fixture/echo".into(),
             messages: vec![Message::text(Role::User, input)],
             tools: vec![definition.clone()],

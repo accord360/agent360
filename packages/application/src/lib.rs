@@ -22,6 +22,7 @@ pub use dispatch::{
     IncomingEvent, LongTermMemory, MemoryEntry, Trigger, TriggeredWorkflow, VerifiedCaller,
 };
 
+mod control;
 mod identity;
 pub use identity::{RuntimeUser, SurfaceUser};
 

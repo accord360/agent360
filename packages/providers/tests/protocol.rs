@@ -958,3 +958,62 @@ fn tool_failure_emits_generic_terminal_status_without_the_raw_error() {
             .contains("private tool error")
     );
 }
+
+#[test]
+fn cancelled_tool_batch_retains_first_exchange_and_skips_later_calls() {
+    use agent360_core::{ExecutionControl, Invocation, Tool, ToolDefinition};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Batch;
+    impl ModelProvider for Batch {
+        fn complete(&self, _: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
+            let mut r = ModelResponse::tool_call("fixture", "first", "work", json!({}));
+            r.content.push(agent360_core::ContentBlock::ToolCall {
+                id: "second".into(),
+                name: "work".into(),
+                arguments: json!({}),
+            });
+            Ok(r)
+        }
+    }
+    struct Work(ExecutionControl, Arc<AtomicUsize>);
+    impl Tool for Work {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition {
+                name: "work".into(),
+                description: "work".into(),
+                input_schema: json!({"type":"object"}),
+            }
+        }
+        fn validate_input(&self, _: &Value) -> agent360_core::Result<()> {
+            Ok(())
+        }
+        fn invoke(&self, _: Value) -> agent360_core::Result<Value> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.cancel();
+            Ok(json!("effect completed"))
+        }
+    }
+    let control = ExecutionControl::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let tool = Work(control.clone(), calls.clone());
+    let report = agent360_application::execute_report_with_context(
+        &agent360_application::Agent::new("agent", "instructions", "fixture"),
+        &Batch,
+        &[&tool],
+        "input",
+        &Invocation {
+            control: Some(control),
+            ..Invocation::default()
+        },
+    );
+    assert_eq!(
+        agent360_core::StopReason::from_error(&report.result.unwrap_err()),
+        Some(agent360_core::StopReason::Cancelled)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(report.tools.len(), 1);
+    assert_eq!(report.tools[0].result, Some(json!("effect completed")));
+}

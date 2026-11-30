@@ -70,6 +70,13 @@ struct ToolSchema {
 }
 
 impl Tool for ToolSchema {
+    fn invoke_with_context(
+        &self,
+        arguments: serde_json::Value,
+        context: &agent360_core::Invocation,
+    ) -> Result<serde_json::Value> {
+        self.tool.invoke_with_context(arguments, context)
+    }
     fn validate_input(&self, arguments: &serde_json::Value) -> Result<()> {
         self.tool.validate_input(arguments)
     }

@@ -205,3 +205,36 @@ Slack sender mapping preserved. A direct local invocation through that deployed
 configuration with “Qualify Acme” returned only the seats/monthly-USD-budget
 clarification. This path short-circuits upstream inference and did not send a
 Slack message. Fresh live Slack display for this behavior was not exercised.
+
+## Harness cancellation and deadlines — November 30, 2026
+
+Shared execution control now propagates through model/tool loops, nested workflows
+and parallel branches. Durable root cancellation is owner/operator authorized,
+terminal on replay/recovery and distinct from deadline expiry. Absolute deadlines
+survive queue/approval waits and cannot be extended on resume. Completed effects,
+outputs and tool history remain recorded; custom synchronous code stays cooperative.
+Built-in provider HTTP header/body waits interrupt locally without automatic retry.
+
+API/CLI cancellation and early SSE run identifiers are implemented. Signed Slack
+Stop verifies installation, linked sender, agent/channel/thread and timestamp,
+then durably snapshots targets so retries cannot stop later turns. Native lifecycle
+processing/active and compatibility labels are cleaned up on terminal outcomes;
+old cleanup cannot clear a newer turn's indicator. The generated manifest includes
+agent_session_stopped without new OAuth scopes.
+
+Final formatting, locked workspace check, strict all-targets Clippy, workspace
+tests (146 passed; one optional PostgreSQL test ignored), Echo demo and all 15
+strict OpenSpec items passed. Focused SSE timing also proved the run ID arrives
+while a model is blocked. Fixtures cover durable/queued/active/paused/nested/parallel
+control, retained effects, expired approvals, owner isolation, HTTP interruption,
+Stop replay/scope and native cleanup.
+
+Only the Compose API was rebuilt. Health is 200, the effective timeout is 120000 ms,
+Gemini Flash-Lite and credentials are preserved, and Slack Socket Mode connected
+without auth/read failures. The authorized sender mapping remains intact. A
+read-only-target preflight confirmed the deployed cancel route rejects an absent
+run. The endpoint-generated manifest was applied in Slack, which confirmed saved
+message.im and agent_session_stopped subscriptions. No paid inference, live Stop
+click or synthetic Slack message was performed. Cross-process prompt interruption,
+hard custom-code preemption and vendor-side cancellation/billing remain unproved
+or explicitly outside this implementation; see [RUN_CONTROL.md](RUN_CONTROL.md).

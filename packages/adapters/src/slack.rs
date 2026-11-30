@@ -3,6 +3,8 @@ use agent360_core::Result;
 use serde_json::Value;
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SlackMessage {
+    #[serde(default)]
+    pub message_ts: Option<String>,
     pub event_id: String,
     pub team: String,
     pub external_user: String,
@@ -21,6 +23,13 @@ pub struct SlackWork {
 }
 
 pub trait SlackDelivery: Send + Sync {
+    fn clear_progress(&self, _message: &SlackMessage) -> Result<()> {
+        Ok(())
+    }
+    /// Atomically snapshot Stop targets so duplicate events never stop a later turn.
+    fn stop_targets(&self, _event: &str, matching: Vec<SlackWork>) -> Result<Vec<SlackWork>> {
+        Ok(matching)
+    }
     /// Optional live progress for a single accepted message. Never contains reasoning/payloads.
     fn progress_sink(
         &self,
@@ -34,6 +43,14 @@ pub trait SlackDelivery: Send + Sync {
         _status: agent360_core::RunStatus,
     ) -> Result<()> {
         Ok(())
+    }
+    fn finish_progress_with_reason(
+        &self,
+        message: &SlackMessage,
+        status: agent360_core::RunStatus,
+        _reason: Option<agent360_core::StopReason>,
+    ) -> Result<()> {
+        self.finish_progress(message, status)
     }
     fn deliver_reply(
         &self,

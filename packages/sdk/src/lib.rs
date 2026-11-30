@@ -1,10 +1,11 @@
 //! Public Agent360 SDK for application definitions, orchestration and startup.
 pub use agent360_application::*;
 pub use agent360_core::{
-    AgentPhase, AgentProgress, ComponentCall, ContentBlock, Continuation, FinishReason,
-    GenerationOptions, Message, ModelRequest, ModelResponse, ModelResult, ProgressSink,
-    ProviderDescriptor, ProviderError, ProviderErrorKind, ReasoningCapabilities, ReasoningEffort,
-    Role, RunStatus, RunStore, StateStore, Thinking, ThinkingLevel, TokenUsage, ToolChoice,
+    AgentPhase, AgentProgress, ComponentCall, ContentBlock, Continuation, ExecutionControl,
+    FinishReason, GenerationOptions, Message, ModelRequest, ModelResponse, ModelResult,
+    ProgressSink, ProviderDescriptor, ProviderError, ProviderErrorKind, ReasoningCapabilities,
+    ReasoningEffort, Role, RunStatus, RunStore, StateStore, StopReason, Thinking, ThinkingLevel,
+    TokenUsage, ToolChoice, unix_time_ms,
 };
 pub use schemars as schema;
 

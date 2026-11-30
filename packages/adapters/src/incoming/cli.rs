@@ -14,7 +14,13 @@ use std::{
 struct TerminalProgress(Mutex<String>);
 impl ProgressSink for TerminalProgress {
     fn emit(&self, progress: AgentProgress) {
-        if matches!(progress.phase, AgentPhase::Completed | AgentPhase::Failed) {
+        if matches!(
+            progress.phase,
+            AgentPhase::Completed
+                | AgentPhase::Failed
+                | AgentPhase::Cancelled
+                | AgentPhase::DeadlineExceeded
+        ) {
             return; // The command's result is authoritative, including post-model errors.
         }
         let text: String = progress
@@ -85,7 +91,7 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
             let command = arguments.first().map(String::as_str).unwrap_or("help");
             match command {
                 "help" | "--help" | "-h" => println!(
-                    "Agent360 application CLI\n  list [agents|workflows|tools|mcp-servers|surfaces|triggers]\n  agent <key> <text>\n  workflow <key> <run-id> <json>\n  message <agent> <event-id> <thread> <text>\n  inspect <run-id>\n  approve <run-id> <step> <allow|deny>"
+                    "Agent360 application CLI\n  list [agents|workflows|tools|mcp-servers|surfaces|triggers]\n  agent <key> <text>\n  workflow <key> <run-id> <json>\n  message <agent> <event-id> <thread> <text>\n  cancel <run-id>\n  inspect <run-id>\n  approve <run-id> <step> <allow|deny>"
                 ),
                 "list" => match arguments.get(1).map(String::as_str) {
                     None => {
@@ -199,6 +205,16 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                             |result| result.run.status
                         )?)
                         .map_err(|e| Error(e.to_string()))?
+                    );
+                }
+                "cancel" => {
+                    if arguments.len() != 2 {
+                        return Err(Error("cancel requires a root run ID".into()));
+                    }
+                    let run = app.cancel_run(&arguments[1], &config.caller)?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&run).map_err(|e| Error(e.to_string()))?
                     );
                 }
                 "inspect" => {

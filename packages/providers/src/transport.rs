@@ -1,11 +1,10 @@
 use agent360_core::{ModelResult, ProviderError, ProviderErrorKind as Kind};
 use reqwest::{
-    Url,
-    blocking::Client,
+    Client, Url,
     header::{HeaderMap, HeaderValue},
 };
 use serde_json::Value;
-use std::{fmt, io::Read, time::Duration};
+use std::{fmt, time::Duration};
 
 #[derive(Clone)]
 pub struct ApiKey(HeaderValue);
@@ -104,7 +103,44 @@ impl Transport {
             provider,
         })
     }
-    pub fn post(&self, segments: &[&str], headers: HeaderMap, body: &Value) -> ModelResult<Value> {
+    pub fn post(
+        &self,
+        segments: &[&str],
+        headers: HeaderMap,
+        body: &Value,
+        control: Option<&agent360_core::ExecutionControl>,
+    ) -> ModelResult<Value> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| self.error(Kind::Transport))?;
+        runtime.block_on(async {
+            let request = self.post_async(segments, headers, body);
+            tokio::pin!(request);
+            loop {
+                if let Some(control) = control
+                    && let Err(error) = control.check()
+                {
+                    return Err(
+                        self.error(match agent360_core::StopReason::from_error(&error) {
+                            Some(agent360_core::StopReason::Cancelled) => Kind::Cancelled,
+                            _ => Kind::DeadlineExceeded,
+                        }),
+                    );
+                }
+                tokio::select! {
+                    result = &mut request => return result,
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+            }
+        })
+    }
+    async fn post_async(
+        &self,
+        segments: &[&str],
+        headers: HeaderMap,
+        body: &Value,
+    ) -> ModelResult<Value> {
         let mut url = self.base.clone();
         {
             let mut path = url
@@ -121,6 +157,7 @@ impl Transport {
             .headers(headers)
             .json(body)
             .send()
+            .await
             .map_err(|e| {
                 self.error(if e.is_timeout() {
                     Kind::Timeout
@@ -148,21 +185,18 @@ impl Transport {
             return Err(e);
         }
         let mut bytes = Vec::new();
-        response
-            .by_ref()
-            .take(self.limit as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| {
-                self.error(
-                    if e.kind() == std::io::ErrorKind::TimedOut
-                        || e.to_string().contains("timed out")
-                    {
-                        Kind::Timeout
-                    } else {
-                        Kind::Transport
-                    },
-                )
-            })?;
+        while let Some(chunk) = response.chunk().await.map_err(|e| {
+            self.error(if e.is_timeout() {
+                Kind::Timeout
+            } else {
+                Kind::Transport
+            })
+        })? {
+            if chunk.len() > self.limit.saturating_sub(bytes.len()) {
+                return Err(self.error(Kind::MalformedResponse));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
         if bytes.len() > self.limit {
             return Err(self.error(Kind::MalformedResponse));
         }
@@ -170,5 +204,128 @@ impl Transport {
     }
     fn error(&self, kind: Kind) -> ProviderError {
         ProviderError::new(self.provider, kind)
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+        time::Instant,
+    };
+    #[test]
+    fn controls_interrupt_headers_and_body_waits_without_retry() {
+        for body_started in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let (seen, received) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                let mut buffer = [0; 1024];
+                while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buffer).unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buffer[..n]);
+                }
+                if body_started {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10000\r\n\r\n{")
+                        .unwrap();
+                }
+                seen.send(()).unwrap();
+                thread::sleep(Duration::from_millis(250));
+            });
+            let mut config = TransportConfig::new(format!("http://{address}/"));
+            config.allow_loopback_http = true;
+            let transport = Transport::new("fixture", config).unwrap();
+            let control = agent360_core::ExecutionControl::default();
+            let stopping = control.clone();
+            let request = thread::spawn(move || {
+                transport.post(
+                    &["model"],
+                    HeaderMap::new(),
+                    &serde_json::json!({}),
+                    Some(&control),
+                )
+            });
+            received.recv_timeout(Duration::from_secs(2)).unwrap();
+            let started = Instant::now();
+            stopping.cancel();
+            assert_eq!(request.join().unwrap().unwrap_err().kind, Kind::Cancelled);
+            assert!(started.elapsed() < Duration::from_secs(1));
+            server.join().unwrap();
+        }
+    }
+    #[test]
+    fn deadline_interrupts_an_in_flight_http_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (seen, received) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let start = Instant::now();
+            let mut stream = loop {
+                if let Ok((stream, _)) = listener.accept() {
+                    break stream;
+                }
+                assert!(start.elapsed() < Duration::from_secs(3));
+                thread::sleep(Duration::from_millis(5));
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut bytes = [0; 1024];
+            assert!(stream.read(&mut bytes).unwrap() > 0);
+            seen.send(()).unwrap();
+            thread::sleep(Duration::from_millis(800));
+        });
+        let mut config = TransportConfig::new(format!("http://{address}/"));
+        config.allow_loopback_http = true;
+        let transport = Transport::new("fixture", config).unwrap();
+        let request = thread::spawn(move || {
+            let control =
+                agent360_core::ExecutionControl::new(Some(agent360_core::unix_time_ms() + 300));
+            transport.post(
+                &["model"],
+                HeaderMap::new(),
+                &serde_json::json!({}),
+                Some(&control),
+            )
+        });
+        received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            request.join().unwrap().unwrap_err().kind,
+            Kind::DeadlineExceeded
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn expired_model_deadline_stops_before_a_network_request() {
+        let transport =
+            Transport::new("fixture", TransportConfig::new("https://unused.example/")).unwrap();
+        let control = agent360_core::ExecutionControl::new(Some(
+            agent360_core::unix_time_ms().saturating_sub(1),
+        ));
+        assert_eq!(
+            transport
+                .post(
+                    &["model"],
+                    HeaderMap::new(),
+                    &serde_json::json!({}),
+                    Some(&control)
+                )
+                .unwrap_err()
+                .kind,
+            Kind::DeadlineExceeded
+        );
     }
 }

@@ -110,3 +110,12 @@ Surface rendering stays in adapters: Slack uses native thinking labels and separ
 final replies, CLI uses stderr activity and stdout results, and live web SSE
 includes explicit activity state. No frontend or private reasoning display is
 implied by the common progress contract.
+
+## Execution control
+
+Invocation carries optional live ExecutionControl plus persisted absolute deadline
+and harness-assigned control root. ModelRequest carries the same live control,
+skipped by serialization. StopReason distinguishes cancellation and deadline
+expiry. Context-aware custom executors/tasks/tools can poll check_control();
+Tool::invoke_with_context preserves the original invoke method for existing tools.
+See [run control](RUN_CONTROL.md) for propagation, durability and preemption limits.

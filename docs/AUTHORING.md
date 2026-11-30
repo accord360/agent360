@@ -135,7 +135,8 @@ The executor boundary remains text based: `String` inputs receive raw text;
 other owned types deserialize from JSON. String outputs remain text and other
 outputs serialize to JSON text. Graph component calls to agents still use the
 existing string response contract. These attributes do not add structured model
-output, async execution, token streaming, cancellation or new providers.
+output, async execution, token streaming or new providers. Run control is supplied
+through Invocation; see [RUN_CONTROL.md](RUN_CONTROL.md).
 
 ## Central application configuration
 

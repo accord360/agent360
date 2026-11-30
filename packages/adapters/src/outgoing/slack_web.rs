@@ -305,6 +305,32 @@ impl SlackWebDelivery {
 }
 
 impl SlackDelivery for SlackWebDelivery {
+    fn clear_progress(&self, message: &SlackMessage) -> Result<()> {
+        self.clear_status(message)
+    }
+    fn stop_targets(
+        &self,
+        event: &str,
+        matching: Vec<crate::slack::SlackWork>,
+    ) -> Result<Vec<crate::slack::SlackWork>> {
+        let scope = format!("{}/stop", self.scope);
+        if self.store.load(&scope, event)?.is_none() {
+            let result = self
+                .store
+                .compare_exchange(&scope, event, None, encode(&matching)?);
+            if let Err(error) = result
+                && self.store.load(&scope, event)?.is_none()
+            {
+                return Err(error);
+            }
+        }
+        decode(
+            &self
+                .store
+                .load(&scope, event)?
+                .ok_or_else(|| Error("Slack Stop state disappeared".into()))?,
+        )
+    }
     fn progress_sink(
         &self,
         message: &SlackMessage,
@@ -317,6 +343,14 @@ impl SlackDelivery for SlackWebDelivery {
         status: agent360_core::RunStatus,
     ) -> Result<()> {
         self.finish_status(message, status)
+    }
+    fn finish_progress_with_reason(
+        &self,
+        message: &SlackMessage,
+        status: agent360_core::RunStatus,
+        reason: Option<agent360_core::StopReason>,
+    ) -> Result<()> {
+        self.finish_status_reason(message, status, reason)
     }
     fn deliver_reply(&self, message: &SlackMessage, content: &Value, id: &str) -> Result<()> {
         self.reply_with_status(message, content, id)
@@ -633,6 +667,7 @@ mod tests {
         }
         let sink = open();
         let mut event = SlackMessage {
+            message_ts: None,
             event_id: "event".into(),
             team: "team".into(),
             external_user: "user".into(),

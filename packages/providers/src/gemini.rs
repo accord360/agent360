@@ -158,6 +158,7 @@ impl ModelProvider for GeminiProvider {
             &["models", &format!("{model}:generateContent")],
             headers,
             &body,
+            r.control.as_ref(),
         )?;
         decode(&v, r)
     }

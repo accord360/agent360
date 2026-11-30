@@ -1,0 +1,95 @@
+//! Durable root-run control; requests do not race graph checkpoint revisions.
+use crate::{Application, VerifiedCaller};
+use agent360_core::{Error, Invocation, Result, RunStatus, RunStore, unix_time_ms};
+use agent360_runtime::graph::GraphRun;
+
+impl<S: RunStore> Application<'_, S> {
+    pub(crate) fn prepare_control(&self, id: &str, context: &mut Invocation) -> Result<()> {
+        if !id.is_empty()
+            && let Some(store) = self.runtime.store().state_store()
+            && let Some(saved) =
+                store.load(&format!("execution:{}", self.settings.application), id)?
+        {
+            let saved: GraphRun =
+                serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
+            context.deadline_unix_ms =
+                earliest(context.deadline_unix_ms, saved.context.deadline_unix_ms);
+            context.control_root = saved.context.control_root;
+        }
+        if context.control_root.is_none() {
+            context.control_root = Some(id.into());
+            context.deadline_unix_ms = earliest(
+                context.deadline_unix_ms,
+                self.settings
+                    .run_timeout_ms
+                    .map(|ms| unix_time_ms().saturating_add(ms)),
+            );
+        }
+        let mut control = context.control.clone().unwrap_or_default();
+        control.deadline_unix_ms = earliest(control.deadline_unix_ms, context.deadline_unix_ms);
+        context.deadline_unix_ms = control.deadline_unix_ms;
+        context.control = Some(control);
+        Ok(())
+    }
+    pub fn cancel_run(&self, id: &str, caller: &VerifiedCaller) -> Result<GraphRun> {
+        let run = self.graph_run(id)?;
+        if run.context.caller != caller.id() && !self.settings.operators.contains(caller.id()) {
+            return Err(Error("run not found in caller scope".into()));
+        }
+        if run.context.parent_run.is_some() {
+            return Err(Error("cancel the root run instead of a child".into()));
+        }
+        if matches!(run.status, RunStatus::Succeeded | RunStatus::Cancelled) {
+            return Ok(run);
+        }
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("run control storage unavailable".into()))?;
+        let scope = format!("run_cancellation:{}", self.settings.application);
+        if store.load(&scope, id)?.is_none() {
+            let result = store.compare_exchange(
+                &scope,
+                id,
+                None,
+                serde_json::json!({"requested_by":caller.id(), "at_unix_ms":unix_time_ms()}),
+            );
+            if let Err(error) = result
+                && store.load(&scope, id)?.is_none()
+            {
+                return Err(error);
+            }
+        }
+        let active = self
+            .controls
+            .lock()
+            .map_err(|_| Error("run control lock poisoned".into()))?;
+        if let Some((control, _)) = active.get(id) {
+            control.cancel();
+            return Ok(run);
+        }
+        drop(active);
+        self.resume_workflow(id)
+    }
+    pub(crate) fn stop_pending(&self, run: &GraphRun) -> Result<bool> {
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("run control storage unavailable".into()))?;
+        Ok(run.context.check_control().is_err()
+            || store
+                .load(
+                    &format!("run_cancellation:{}", self.settings.application),
+                    run.context.control_root.as_deref().unwrap_or(&run.id),
+                )?
+                .is_some())
+    }
+}
+fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        _ => a.or(b),
+    }
+}

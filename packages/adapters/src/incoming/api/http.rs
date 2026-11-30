@@ -208,7 +208,8 @@ fn router_with_connections<S: RunStore + 'static>(
         )
         .route(constants::WEBHOOK_ROUTE, post(webhook::<S>))
         .route(constants::EVENTS_ROUTE, axum::routing::get(events::<S>))
-        .route(constants::RUN_ROUTE, axum::routing::get(inspect::<S>));
+        .route(constants::RUN_ROUTE, axum::routing::get(inspect::<S>))
+        .route("/v1/runs/{run}/cancel", post(cancel::<S>));
     if web.is_some() {
         routes = routes
             .route(constants::CHAT_ROUTE, post(chat::<S>))
@@ -376,6 +377,7 @@ struct LiveStream<S> {
     queue: std::collections::VecDeque<Event>,
     cursor: u64,
     finished: bool,
+    announced_run: bool,
 }
 async fn chat_stream<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
@@ -415,6 +417,7 @@ async fn chat_stream<S: RunStore + 'static>(
             queue: std::collections::VecDeque::new(),
             cursor: after(&headers),
             finished: false,
+            announced_run: false,
         },
         |mut state| async move {
             loop {
@@ -433,6 +436,10 @@ async fn chat_stream<S: RunStore + 'static>(
                         .await;
                 match inspected.unwrap_or_else(|_| Err(Error("inspection worker failed".into()))) {
                     Ok(Some(run)) => {
+                        if !state.announced_run {
+                            state.announced_run = true;
+                            state.queue.push_back(Event::default().event("run").data(json!({"run_id":run.id,"deadline_unix_ms":run.context.deadline_unix_ms}).to_string()));
+                        }
                         for e in run.events.iter().filter(|e| e.sequence > state.cursor) {
                             state.queue.push_back(
                                 Event::default()
@@ -573,6 +580,20 @@ pub async fn serve(listener: tokio::net::TcpListener, router: Router) -> std::io
     axum::serve(listener, router).await
 }
 
+async fn cancel<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> std::result::Result<Json<Value>, ApiError> {
+    let caller = state
+        .identity
+        .verify(&headers)
+        .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
+    let run = crate::observability::spawn_blocking(move || state.app.cancel_run(&id, &caller))
+        .await
+        .map_err(|_| Error("cancellation worker failed".into()))??;
+    Ok(Json(json!({"requested":true,"run":run})))
+}
 async fn inspect<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
     Path(run): Path<String>,
@@ -600,6 +621,16 @@ async fn inspect<S: RunStore + 'static>(
     Ok(Json(run))
 }
 
+fn slack_timestamp(value: &str) -> Option<u128> {
+    let (seconds, fraction) = value.split_once('.')?;
+    if fraction.len() > 6 || fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(
+        seconds.parse::<u128>().ok()?.checked_mul(1_000_000)?
+            + fraction.parse::<u128>().ok()? * 10u128.pow(6 - fraction.len() as u32),
+    )
+}
 #[derive(Deserialize)]
 struct SlackEnvelope {
     team_id: String,
@@ -608,6 +639,7 @@ struct SlackEnvelope {
 }
 #[derive(Deserialize)]
 struct SlackBody {
+    event_ts: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     user: Option<String>,
@@ -721,6 +753,68 @@ async fn accept_slack_event<S: RunStore + 'static>(
             if !delivery.accepts(&surface, &envelope.team_id) {
                 return Err(Error("Slack installation is not configured".into()));
             }
+            if envelope.event.kind == "agent_session_stopped" {
+                return crate::observability::spawn_blocking(move || {
+                    let user = envelope
+                        .event
+                        .user
+                        .ok_or_else(|| Error("Slack Stop user missing".into()))?;
+                    let caller = app.resolve_surface_user(&surface, &envelope.team_id, &user)?;
+                    let channel = envelope
+                        .event
+                        .channel
+                        .ok_or_else(|| Error("Slack Stop channel missing".into()))?;
+                    let thread = envelope
+                        .event
+                        .thread_ts
+                        .ok_or_else(|| Error("Slack Stop thread missing".into()))?;
+                    let at = envelope
+                        .event
+                        .event_ts
+                        .ok_or_else(|| Error("Slack Stop timestamp missing".into()))?;
+                    let cutoff = slack_timestamp(&at)
+                        .ok_or_else(|| Error("invalid Slack Stop timestamp".into()))?;
+                    let matching = delivery
+                        .pending_work()?
+                        .into_iter()
+                        .filter(|work| {
+                            work.surface == surface
+                                && work.message.team == envelope.team_id
+                                && work.message.agent == agent
+                                && work.message.channel == channel
+                                && work.message.thread == thread
+                                && work.message.external_user == user
+                                && work.message.message_ts.as_deref().is_none_or(|ts| {
+                                    slack_timestamp(ts).is_some_and(|ts| ts <= cutoff)
+                                })
+                        })
+                        .collect();
+                    let targets = delivery.stop_targets(&envelope.event_id, matching)?;
+                    for work in targets {
+                        if work.surface != surface
+                            || work.message.team != envelope.team_id
+                            || work.message.external_user != user
+                            || work.message.channel != channel
+                            || work.message.thread != thread
+                            || work.message.agent != agent
+                        {
+                            return Err(Error(
+                                "Slack Stop event changed its authorized route".into(),
+                            ));
+                        }
+                        app.cancel_run(&work.run_id, &caller)?;
+                        let cleanup = delivery.clone();
+                        crate::observability::spawn_blocking(move || {
+                            if cleanup.clear_progress(&work.message).is_err() {
+                                tracing::warn!("Slack Stop cleanup pending");
+                            }
+                        });
+                    }
+                    Ok(json!({"ok":true}))
+                })
+                .await
+                .map_err(|_| Error("Slack Stop worker failed".into()))?;
+            }
             if envelope.event.kind != "message"
                 || envelope.event.bot_id.is_some()
                 || envelope.event.subtype.is_some()
@@ -736,7 +830,7 @@ async fn accept_slack_event<S: RunStore + 'static>(
                 let thread = envelope
                     .event
                     .thread_ts
-                    .or(envelope.event.ts)
+                    .or(envelope.event.ts.clone())
                     .ok_or_else(|| Error("Slack thread missing".into()))?;
                 let channel = envelope
                     .event
@@ -760,6 +854,7 @@ async fn accept_slack_event<S: RunStore + 'static>(
                     ),
                 };
                 let message = crate::slack::SlackMessage {
+                    message_ts: envelope.event.ts.clone(),
                     event_id: envelope.event_id.clone(),
                     team: envelope.team_id,
                     external_user: user,
@@ -812,7 +907,10 @@ fn drain_slack<S: RunStore>(
     for work in delivery.pending_work()? {
         let run = app.graph_run(&work.run_id)?;
         if run.status == agent360_core::RunStatus::WaitingForApproval {
-            if delivery.finish_progress(&work.message, run.status).is_err() {
+            if delivery
+                .finish_progress_with_reason(&work.message, run.status, run.stop_reason)
+                .is_err()
+            {
                 tracing::warn!("Slack progress cleanup failed");
             }
             request_slack_approvals(app, delivery, &work.message, &run, 0)?;
@@ -822,7 +920,10 @@ fn drain_slack<S: RunStore>(
             run.status,
             agent360_core::RunStatus::Failed | agent360_core::RunStatus::Cancelled
         ) {
-            if delivery.finish_progress(&work.message, run.status).is_err() {
+            if delivery
+                .finish_progress_with_reason(&work.message, run.status, run.stop_reason)
+                .is_err()
+            {
                 tracing::warn!("Slack progress cleanup pending");
                 continue;
             }

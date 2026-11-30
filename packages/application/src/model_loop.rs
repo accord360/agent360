@@ -159,9 +159,15 @@ pub fn execute_report_with_context(
             ],
         );
         request.tools = definitions;
+        request.control = invocation.control.clone().or_else(|| {
+            invocation
+                .deadline_unix_ms
+                .map(|deadline| agent360_core::ExecutionControl::new(Some(deadline)))
+        });
         request.options = (*agent.model_options).clone();
         let mut seen_ids = std::collections::BTreeSet::new();
         for turn in 0..agent.max_model_calls {
+            invocation.check_control()?;
             emit(
                 if turn == 0 {
                     AgentPhase::ModelStarted
@@ -173,6 +179,7 @@ pub fn execute_report_with_context(
             let response = {
                 let mut signal = execution.child(telemetry::MODEL);
                 let result = provider.complete(&request)?;
+                invocation.check_control()?;
                 result.validate(provider.descriptor().id)?;
                 signal.success();
                 result
@@ -210,9 +217,10 @@ pub fn execute_report_with_context(
             }
             request.messages.push(response.assistant_message());
             for ((id, name, arguments), index) in calls.into_iter().zip(indices) {
+                invocation.check_control()?;
                 emit(AgentPhase::ToolStarted, Some(&name));
                 let mut signal = execution.child(telemetry::TOOL);
-                let result = tools[index].invoke(arguments.clone());
+                let result = tools[index].invoke_with_context(arguments.clone(), invocation);
                 emit(
                     if result.is_ok() {
                         AgentPhase::ToolSucceeded
@@ -229,6 +237,7 @@ pub fn execute_report_with_context(
                     error: result.as_ref().err().map(ToString::to_string),
                 });
                 let output = result?;
+                invocation.check_control()?;
                 signal.success();
                 request
                     .messages
@@ -237,8 +246,28 @@ pub fn execute_report_with_context(
         }
         Err(Error("model call limit reached".into()))
     })();
+    let result = match invocation.check_control() {
+        Err(error) => Err(error),
+        Ok(()) => result,
+    };
     emit(
-        if result.is_ok() {
+        if matches!(
+            result
+                .as_ref()
+                .err()
+                .and_then(agent360_core::StopReason::from_error),
+            Some(agent360_core::StopReason::Cancelled)
+        ) {
+            AgentPhase::Cancelled
+        } else if matches!(
+            result
+                .as_ref()
+                .err()
+                .and_then(agent360_core::StopReason::from_error),
+            Some(agent360_core::StopReason::DeadlineExceeded)
+        ) {
+            AgentPhase::DeadlineExceeded
+        } else if result.is_ok() {
             AgentPhase::Completed
         } else {
             AgentPhase::Failed

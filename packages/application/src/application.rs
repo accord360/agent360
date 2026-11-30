@@ -81,6 +81,8 @@ pub struct Application<'a, S> {
     pub(crate) triggered_workflows: BTreeMap<(String, Option<String>), crate::TriggeredWorkflow>,
     pub(crate) conversations: Option<std::sync::Arc<dyn agent360_core::StateStore>>,
     pub(crate) memory: Option<std::sync::Arc<dyn agent360_core::StateStore>>,
+    pub(crate) controls:
+        std::sync::Mutex<BTreeMap<String, (agent360_core::ExecutionControl, usize)>>,
 }
 impl<'a, S: RunStore> Application<'a, S> {
     pub fn new(store: S) -> Self {
@@ -97,6 +99,7 @@ impl<'a, S: RunStore> Application<'a, S> {
             triggered_workflows: BTreeMap::new(),
             conversations: None,
             memory: None,
+            controls: Default::default(),
         }
     }
 
@@ -262,7 +265,10 @@ impl<'a, S: RunStore> Application<'a, S> {
     /// Execution failures return a failed RunRecord; lookup/storage failures return Err.
     /// Records retain the current schema and do not yet persist the component key.
     pub fn run(&self, key: &str, run_id: &str, input: &str) -> Result<RunRecord> {
-        self.runtime.run(run_id, &self.get(key)?, input)
+        let mut context = agent360_core::Invocation::default();
+        self.prepare_control("", &mut context)?;
+        self.runtime
+            .run_with_context(run_id, &self.get(key)?, input, context)
     }
 
     pub fn get_run(&self, run_id: &str) -> Result<RunRecord> {

@@ -1009,6 +1009,8 @@ impl<S: RunStore> Application<'_, S> {
             .unwrap_or_else(|| telemetry::Operation::start(telemetry::AGENT));
         let _context = execution.enter_context();
         let mut traced = context.clone();
+        self.prepare_control("", &mut traced)?;
+        traced.check_control()?;
         traced.trace = Some(execution.context());
         let context = &traced;
         let component = self
@@ -1078,7 +1080,7 @@ impl<S: RunStore> Application<'_, S> {
                     serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?
                 } else {
                     let mut model_signal = execution.child(telemetry::MODEL);
-                    let response=self.providers.get(provider).ok_or_else(||Error("router provider missing".into()))?.complete(&ModelRequest{
+                    let response=self.providers.get(provider).ok_or_else(||Error("router provider missing".into()))?.complete(&ModelRequest{control:context.control.clone(),
                         model:model.clone(),messages:vec![Message::text(Role::System,format!("{}\nSelect one allowed agent and selected context as JSON: {:?}", component.agent.as_ref().map(|agent| agent.instructions.as_str()).unwrap_or(""), policy.allowed_subagents)),Message::text(Role::User,selected)],tools:vec![],options: Default::default(), extensions:Value::Null})?;
                     let text = response
                         .final_text()

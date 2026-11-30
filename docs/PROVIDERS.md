@@ -186,7 +186,7 @@ roots receive the configured credentials, so configure only trusted endpoints.
 
 Completion and client construction are blocking: async hosts must run these on
 an appropriate blocking worker outside an async runtime. There is no token
-streaming or cooperative cancellation. Failures use common `ProviderErrorKind`
+streaming. Built-in HTTP waits observe shared cancellation/deadlines; see [run control](RUN_CONTROL.md). Failures use common `ProviderErrorKind`
 values with provider/status metadata and convert to core Error at executor seams.
 
 Provider extensions are namespaced and protected. This release accepts only null
@@ -203,7 +203,7 @@ and credential-free examples. No paid live call or vendor conformance claim is
 part of this implementation.
 
 Deferred: Responses and Interactions APIs, Azure/Vertex/Bedrock, OAuth, streaming,
-async model traits, cancellation, embeddings, multimodal, built-in hosted tools,
+async model traits, guaranteed remote request cancellation, embeddings, multimodal, built-in hosted tools,
 automatic retry/fallback, model catalog discovery, billing and cross-version live
 run migration. The complete Phase 1 experience remains unfinished.
 
@@ -258,8 +258,8 @@ Each surface renders the same activity contract using its own conventions:
 
 The generated Slack manifest enables current `agent_view`, with `assistant:write`
 for that surface and existing `chat:write`/`im:history`. The unimplemented Tasks
-tab is disabled. Only supported `message.im` is subscribed; cancellation remains
-deferred. App configuration changes may require workspace reinstallation to
+tab is disabled. `message.im` and `agent_session_stopped` are subscribed; native Stop
+uses the shared root-run cancellation path. App configuration changes may require workspace reinstallation to
 grant the new scope; never copy credentials into a manifest. See Slack's
 [native status API](https://docs.slack.dev/reference/methods/assistant.threads.setStatus/)
 and [manifest reference](https://docs.slack.dev/reference/app-manifest/).
@@ -289,7 +289,7 @@ only existing durable execution history. A bounded 256-frame queue reports
 `agent_status_gap` with a dropped count if a client falls behind. Disconnect does
 not cancel execution. Clients should clear status on final result/error or show
 disconnection rather than leave a stale working indicator. Model-token streaming
-and cancellable async providers remain deferred.
+and public async model traits remain deferred.
 
 Local fixtures verify native Slack status/clear/final/failure/rate-limit behavior, legacy message-mode compatibility, CLI output separation and early
 SSE status while a model is blocked, ordered safe events, overflow notification,

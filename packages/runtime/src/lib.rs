@@ -16,6 +16,15 @@ impl<S: RunStore> Runtime<S> {
     /// Executes a fresh local run synchronously. IDs must be unique in this store.
     /// Only queued -> running -> succeeded/failed is implemented.
     pub fn run(&self, id: &str, executor: &dyn Executor, input: &str) -> Result<RunRecord> {
+        self.run_with_context(id, executor, input, agent360_core::Invocation::default())
+    }
+    pub fn run_with_context(
+        &self,
+        id: &str,
+        executor: &dyn Executor,
+        input: &str,
+        mut context: agent360_core::Invocation,
+    ) -> Result<RunRecord> {
         let mut signal = agent360_core::telemetry::Operation::start(agent360_core::telemetry::RUN);
         let mut run = RunRecord {
             schema_version: SCHEMA_VERSION,
@@ -31,21 +40,31 @@ impl<S: RunStore> Runtime<S> {
         };
         self.store.create(run.clone())?;
         self.transition(&mut run, RunStatus::Running)?;
-        match executor.execute_with_context(
-            input,
-            &agent360_core::Invocation {
-                trace: Some(signal.context()),
-                run_id: id.into(),
-                ..agent360_core::Invocation::default()
-            },
-        ) {
+        context.trace = Some(signal.context());
+        context.run_id = id.into();
+        match context
+            .check_control()
+            .and_then(|_| executor.execute_with_context(input, &context))
+        {
             Ok(output) => {
                 run.output = Some(output);
-                self.transition(&mut run, RunStatus::Succeeded)?;
+                if let Err(error) = context.check_control() {
+                    run.error = Some(error.to_string());
+                    self.transition(&mut run, RunStatus::Cancelled)?;
+                } else {
+                    self.transition(&mut run, RunStatus::Succeeded)?;
+                }
             }
             Err(error) => {
                 run.error = Some(error.to_string());
-                self.transition(&mut run, RunStatus::Failed)?;
+                self.transition(
+                    &mut run,
+                    if agent360_core::StopReason::from_error(&error).is_some() {
+                        RunStatus::Cancelled
+                    } else {
+                        RunStatus::Failed
+                    },
+                )?;
             }
         }
         if run.status == RunStatus::Succeeded {
@@ -57,7 +76,10 @@ impl<S: RunStore> Runtime<S> {
         if !matches!(
             (run.status, status),
             (RunStatus::Queued, RunStatus::Running)
-                | (RunStatus::Running, RunStatus::Succeeded | RunStatus::Failed)
+                | (
+                    RunStatus::Running,
+                    RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+                )
         ) {
             return Err(Error("unsupported lifecycle transition".into()));
         }
