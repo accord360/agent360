@@ -1,3 +1,3 @@
 #[path = "qualify_lead.rs"]
 mod handlers;
-pub(crate) use handlers::qualify_lead;
+pub(crate) use handlers::{LeadInput, qualify_lead};

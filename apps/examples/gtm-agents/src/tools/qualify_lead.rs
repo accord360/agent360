@@ -3,14 +3,14 @@ use agent360_sdk::JsonSchema;
 use agent360_sdk::{Error, Result};
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[schemars(crate = "agent360_sdk::schema")]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LeadInput {
-    company: String,
+    pub(crate) company: String,
     #[schemars(range(min = 1))]
-    seats: u32,
-    monthly_budget_usd: u32,
+    pub(crate) seats: u32,
+    pub(crate) monthly_budget_usd: u32,
 }
 
 #[derive(Serialize, JsonSchema)]

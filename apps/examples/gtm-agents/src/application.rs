@@ -179,6 +179,7 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
             )
         }
     };
+    let gtm_provider: Arc<dyn ModelProvider> = Arc::new(agents::GroundedGtmProvider(gtm_provider));
     config.tools = vec![qualification.clone()];
     config.providers = vec![
         (GTM_MODEL.into(), gtm_provider.clone()),
@@ -186,7 +187,7 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
     ];
     config.agents = vec![
         agents::gtm::register(AgentOptions {
-            instructions: "Use qualify_lead and report the internal next step.".into(),
+            instructions: agents::GTM_INSTRUCTIONS.into(),
             model: gtm_model,
             provider: gtm_provider,
             policy: message_policy(&[WEB, SLACK]),
@@ -302,7 +303,7 @@ mod tests {
         let gtm = app.run_workflow(
             GTM_FLOW,
             "gtm-review",
-            json!("Qualify Acme"),
+            json!("Qualify Acme: 30 seats and USD 1200 monthly budget."),
             Invocation::default(),
         )?;
         assert_eq!(gtm.status, RunStatus::WaitingForApproval);
@@ -328,6 +329,54 @@ mod tests {
         assert_eq!(hr.steps[step_key].node, ANSWER_STEP);
         assert_eq!(hr.steps[step_key].version, step.version);
         assert!(hr.steps[step_key].approval.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn chat_intake_asks_only_missing_details_and_preserves_scoped_user_facts() -> Result<()> {
+        let store = Arc::new(MemoryRunStore::default());
+        let app = Application::from_config(configuration(store, false)?)?;
+        let caller = VerifiedCaller::new(DEMO_OWNER)?;
+        let send = |id: &str, thread: &str, text: &str| {
+            app.dispatch(
+                agent360_sdk::IncomingEvent {
+                    trigger: USER_MESSAGE.into(),
+                    event_id: id.into(),
+                    target: Some(GTM.into()),
+                    surface: Some(WEB.into()),
+                    thread: Some(thread.into()),
+                    conversation: None,
+                    payload: json!(text),
+                },
+                &caller,
+                None,
+            )
+        };
+        let answer = |result: &agent360_sdk::DispatchResult| {
+            result
+                .messages
+                .iter()
+                .find(|m| m.author == GTM)
+                .unwrap()
+                .content
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let first = send("intake-1", "intake", "Qualify Acme")?;
+        assert!(answer(&first).contains("seat count"));
+        assert!(answer(&first).contains("monthly budget"));
+        let partial = send("intake-2", "intake", "50 seats")?;
+        assert!(!answer(&partial).contains("seat count"));
+        assert!(answer(&partial).contains("monthly budget"));
+        let complete = send("intake-3", "intake", "USD 5,000 monthly budget")?;
+        assert!(answer(&complete).contains("1250"));
+        assert!(answer(&complete).contains("Acme"));
+        let separate = send("intake-4", "another-thread", "Qualify Acme")?;
+        assert!(answer(&separate).contains("seat count"));
+        let new_company = send("intake-5", "intake", "Qualify Beta")?;
+        assert!(answer(&new_company).contains("seat count"));
+        assert!(answer(&new_company).contains("monthly budget"));
         Ok(())
     }
 
@@ -442,7 +491,10 @@ mod progress_tests {
             progress: Some(capture.clone()),
             ..Default::default()
         };
-        let report = app.get(GTM)?.execute_report("Qualify Acme", &context);
+        let report = app.get(GTM)?.execute_report(
+            "Qualify Acme: 30 seats and USD 1200 monthly budget.",
+            &context,
+        );
         assert!(report.result?.contains("750"));
         let phases = capture.0.lock().unwrap();
         assert_eq!(phases.first(), Some(&AgentPhase::Started));

@@ -7,7 +7,7 @@ pub(crate) fn gtm(input: String, context: &AgentContext<'_>) -> Result<String> {
     context.complete(&input)
 }
 
-/// A scripted fixture for this fixed scenario, not a live LLM or a text parser.
+/// Deterministic offline replies using the same explicit lead intake as live mode.
 pub(crate) struct GtmFixture;
 impl ModelProvider for GtmFixture {
     fn complete(&self, request: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
@@ -16,14 +16,18 @@ impl ModelProvider for GtmFixture {
             .last()
             .ok_or_else(|| Error("missing message".into()))?;
         match message.role {
-            Role::User => Ok(ModelResponse::tool_call(
-                "fixture",
-                "call-1",
-                QUALIFY_LEAD,
-                serde_json::json!({
-                    "company": "Acme", "seats": 30, "monthly_budget_usd": 1200
-                }),
-            )),
+            Role::User => {
+                let intake = super::lead_intake::Intake::from_request(request);
+                let Some(lead) = intake.lead() else {
+                    return Ok(ModelResponse::text(&request.model, intake.question()));
+                };
+                Ok(ModelResponse::tool_call(
+                    "fixture",
+                    "call-1",
+                    QUALIFY_LEAD,
+                    serde_json::to_value(lead).map_err(|e| Error(e.to_string()))?,
+                ))
+            }
             Role::Tool => Ok(ModelResponse::text(
                 "fixture",
                 format!("Offline GTM qualification: {}", message.text_content()),

@@ -261,6 +261,29 @@ and payloads belong in authorized storage; default telemetry excludes them.
 
 The GTM agent is displayed as **GTM Bot**. Its registry key and API route remain `gtm`.
 
+## Lead details before qualification
+
+GTM Bot asks for a company, a confirmed positive seat count and a monthly budget
+in USD before it qualifies a lead or estimates example pricing. “Qualify Acme”
+now asks for seats and budget; it no longer implies sample values. Reply with
+explicit details, for example `50 seats` and `USD 5,000 monthly budget`. The same
+thread's user messages can fill missing fields; a different thread or explicitly
+different company cannot borrow the previous lead's quantities.
+
+For a complete request use `Qualify Acme: 30 seats and USD 1200 monthly budget.`
+or a JSON string containing `{"company":"Acme","seats":30,"monthly_budget_usd":1200}`.
+Zero budget is explicit and valid; zero seats, ranges, uncertainty, other currencies,
+annual amounts, per-seat prices as total budgets, shorthand such as `5k`, bare numbers and unsupported phrasing
+trigger clarification. English text extraction is intentionally conservative;
+JSON fields are useful for company names or wording it cannot recognize.
+
+The app checks proposed tool arguments against these user-provided facts before
+tool execution. Previous assistant claims, tool results and recalled memory do
+not count as user confirmation. Missing input is answered locally, without a paid
+model request. General model answers remain instruction-guided; this is not a
+general fact-verification or CRM integration. Both fixture and Gemini paths use
+the check. Example qualification pricing remains USD 25/seat/month, not a quote.
+
 ## Status while the agent works
 
 Live Slack requests use the native thinking/loading indicator for model work,

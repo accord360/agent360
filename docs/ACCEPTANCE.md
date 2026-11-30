@@ -177,3 +177,31 @@ The locked workspace suite passed 127 tests with one opt-in PostgreSQL test
 ignored. Formatting, workspace check, strict all-targets Clippy and all 13 strict
 OpenSpec validations passed. No original Slack message was edited or synthetic
 message sent; real visual confirmation applies to subsequent user-driven replies.
+
+## Grounded GTM lead intake — November 30, 2026
+
+GTM qualification now requires user-supplied company, positive integer seats and
+nonnegative integer monthly USD budget. Company-only requests ask for missing
+quantities locally, before upstream inference. An app-owned provider decorator
+checks every proposed qualification call against conservative user-only intake;
+assistant replies, tool results and memory cannot confirm facts. The offline
+fixture uses explicit supplied values instead of fixed samples. Existing scoped
+user history combines partial answers; explicit company changes reset quantities.
+Unsupported/uncertain wording asks for explicit details; this is not a general
+NLP or CRM truth verifier. Supported forms/limits are in the GTM README.
+
+Offline tests prove no upstream call for missing details, no tool invocation for
+invented arguments, correct partial and zero-budget behavior, uncertainty/range/
+annual-currency rejection, ignored assistant/tool/memory values, same-thread
+follow-ups and isolation from other threads/company changes. Complete-input
+fixture demos remain deterministic. Formatting, locked workspace check, strict
+all-targets Clippy, workspace tests (133 passed; one optional PostgreSQL test
+ignored), Echo demo and all 14 strict OpenSpec validations passed. No paid model
+call or synthetic Slack message was used.
+
+The final Compose API image was rebuilt and verified healthy (HTTP 200), with
+Gemini Flash-Lite configured, Socket Mode ready and the existing authorized
+Slack sender mapping preserved. A direct local invocation through that deployed
+configuration with “Qualify Acme” returned only the seats/monthly-USD-budget
+clarification. This path short-circuits upstream inference and did not send a
+Slack message. Fresh live Slack display for this behavior was not exercised.

@@ -2,7 +2,12 @@ use std::process::Command;
 #[test]
 fn terminal_progress_uses_stderr_and_keeps_the_answer_on_stdout() {
     let result = Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
-        .args(["start-cli", "agent", "gtm", "Qualify Acme"])
+        .args([
+            "start-cli",
+            "agent",
+            "gtm",
+            "Qualify Acme: 30 seats and USD 1200 monthly budget.",
+        ])
         .env("AGENT360_EXAMPLE_MODEL_PROVIDER", "fixture")
         .env_remove("AGENT360_EXAMPLE_POSTGRES_HOST")
         .env_remove("AGENT360_EXAMPLE_DB")
@@ -42,13 +47,21 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
     };
     assert!(invoke(&["start-cli", "help"]).contains("inspect <run-id>"));
     assert_eq!(invoke(&["start-cli", "list", "agents"]), "gtm\nhr\n");
-    assert!(invoke(&["start-cli", "agent", "gtm", "Qualify Acme"]).contains("750"));
+    assert!(
+        invoke(&[
+            "start-cli",
+            "agent",
+            "gtm",
+            "Qualify Acme: 30 seats and USD 1200 monthly budget."
+        ])
+        .contains("750")
+    );
     let run = invoke(&[
         "start-cli",
         "workflow",
         "gtm-flow",
         "terminal-1",
-        "\"Qualify Acme\"",
+        "\"Qualify Acme: 30 seats and USD 1200 monthly budget.\"",
     ]);
     assert!(run.contains("succeeded"));
     let saved = invoke(&["start-cli", "inspect", "terminal-1"]);
@@ -59,7 +72,10 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
     assert_eq!(step["node"], "answer");
     let attempt = &step["attempt_history"][0];
     assert_eq!(attempt["step"], "main/1:answer");
-    assert_eq!(attempt["input"], "Qualify Acme");
+    assert_eq!(
+        attempt["input"],
+        "Qualify Acme: 30 seats and USD 1200 monthly budget."
+    );
     assert!(attempt["output"].as_str().unwrap().contains("750"));
     assert!(
         invoke(&[
@@ -68,7 +84,7 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
             "gtm",
             "terminal-event",
             "terminal-thread",
-            "Qualify Acme"
+            "Qualify Acme: 30 seats and USD 1200 monthly budget."
         ])
         .contains("gtm-flow")
     );
