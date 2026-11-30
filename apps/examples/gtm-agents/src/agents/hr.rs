@@ -8,16 +8,17 @@ pub(crate) fn hr(input: String, context: &AgentContext<'_>) -> Result<String> {
 
 pub(crate) struct HrFixture;
 impl ModelProvider for HrFixture {
-    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
-        Ok(ModelResponse::Text {
-            text: format!(
+    fn complete(&self, request: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
+        Ok(ModelResponse::text(
+            "fixture",
+            format!(
                 "Offline HR: {}",
                 request
                     .messages
                     .last()
-                    .map(|m| m.content.as_str())
-                    .unwrap_or("")
+                    .map(|m| m.text_content())
+                    .unwrap_or_default()
             ),
-        })
+        ))
     }
 }

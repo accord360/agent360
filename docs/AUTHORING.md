@@ -117,6 +117,7 @@ config.agents.push(gtm::register(agent360_sdk::AgentOptions {
     provider: provider.clone(),
     tools: vec![qualification_tool.clone()],
     max_model_calls: 8,
+    model_options: agent360_sdk::GenerationOptions::default(),
     policy: agent360_sdk::AgentPolicy::default(),
 }));
 // The agent owns its policy; trigger routing remains in config.triggered_workflows.
@@ -127,6 +128,8 @@ its tool exchanges and trace context even if the handler subsequently fails.
 The handler can prepare input or validate results. Registration preserves the
 agent kind, public metadata and model settings in the application registry.
 `AgentContext::new` supports direct handler tests with supplied resources.
+`model_options` carries shared generation, thinking and reasoning controls; see
+[provider configuration](PROVIDERS.md) for model-specific support and limits.
 
 The executor boundary remains text based: `String` inputs receive raw text;
 other owned types deserialize from JSON. String outputs remain text and other

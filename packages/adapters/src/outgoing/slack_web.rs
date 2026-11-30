@@ -11,6 +11,26 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+mod progress;
+
+/// Slack's legacy `mrkdwn` is not standard Markdown. Let Slack translate LLM
+/// Markdown into native rich-text blocks; keep the complete text as an accessible
+/// notification fallback. Oversized replies retain the existing plain-text path.
+fn formatted_reply(content: &Value) -> Value {
+    let text = content
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| content.to_string());
+    let blocks = if !text.is_empty() && text.chars().count() <= 12_000 {
+        json!([{"type":"markdown", "text":text}])
+    } else {
+        json!([])
+    };
+    json!({"text":text, "blocks":blocks, "mrkdwn":false, "parse":"none", "link_names":false,
+        "unfurl_links":false, "unfurl_media":false})
+}
+
+#[derive(Clone)]
 pub struct SlackWebDelivery {
     store: Arc<dyn StateStore>,
     scope: String,
@@ -20,6 +40,7 @@ pub struct SlackWebDelivery {
     bot_user: Option<String>,
     client: reqwest::blocking::Client,
     endpoint: String,
+    native_progress: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -115,10 +136,18 @@ impl SlackWebDelivery {
             bot_user: None,
             client,
             endpoint: constants::SLACK_POST_MESSAGE.into(),
+            native_progress: true,
         })
     }
     pub fn workspace(&self) -> &str {
         &self.team
+    }
+
+    /// Compatibility presentation for installations without Slack's Agent experience.
+    /// The default uses Slack's native thinking indicator and separate final replies.
+    pub fn with_message_progress(mut self) -> Self {
+        self.native_progress = false;
+        self
     }
 
     pub(crate) fn bot_user(&self) -> Option<&str> {
@@ -215,10 +244,18 @@ impl SlackWebDelivery {
         })
     }
 
-    fn post(&self, payload: &Value) -> SlackReplyStatus {
+    fn update_endpoint(&self) -> String {
+        format!(
+            "{}/chat.update",
+            self.endpoint
+                .rsplit_once('/')
+                .map_or("https://slack.com/api", |p| p.0)
+        )
+    }
+    fn post_to(&self, endpoint: &str, payload: &Value) -> SlackReplyStatus {
         let response = self
             .client
-            .post(&self.endpoint)
+            .post(endpoint)
             .bearer_auth(&self.bot_token)
             .json(payload)
             .send();
@@ -268,6 +305,23 @@ impl SlackWebDelivery {
 }
 
 impl SlackDelivery for SlackWebDelivery {
+    fn progress_sink(
+        &self,
+        message: &SlackMessage,
+    ) -> Option<Arc<dyn agent360_core::ProgressSink>> {
+        Some(self.observer(message))
+    }
+    fn finish_progress(
+        &self,
+        message: &SlackMessage,
+        status: agent360_core::RunStatus,
+    ) -> Result<()> {
+        self.finish_status(message, status)
+    }
+    fn deliver_reply(&self, message: &SlackMessage, content: &Value, id: &str) -> Result<()> {
+        self.reply_with_status(message, content, id)
+    }
+
     fn validate_connection(&self) -> Result<()> {
         let installation = Self::verified_installation(&self.client, &self.bot_token)?;
         if Self::workspace_from_auth(&installation)? != self.team
@@ -367,17 +421,17 @@ impl SlackDelivery for SlackWebDelivery {
         self.deliver_payload(&json!(["approval", run_id, step]).to_string(), &body)
     }
     fn deliver(&self, channel: &str, thread: &str, content: &Value, id: &str) -> Result<()> {
-        let text = content
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| content.to_string());
-        self.deliver_payload(id, &json!({
-            "channel":channel, "thread_ts":thread, "text":text, "unfurl_links":false, "unfurl_media":false
-        }))
+        let mut payload = formatted_reply(content);
+        payload["channel"] = json!(channel);
+        payload["thread_ts"] = json!(thread);
+        self.deliver_payload(id, &payload)
     }
 }
 impl SlackWebDelivery {
     fn deliver_payload(&self, id: &str, payload: &Value) -> Result<()> {
+        self.deliver_payload_to(id, payload, false)
+    }
+    fn deliver_payload_to(&self, id: &str, payload: &Value, update: bool) -> Result<()> {
         agent360_core::telemetry::observe(agent360_core::telemetry::DELIVERY, || {
             let scope = self.reply_scope();
             let saved = self.store.load(&scope, id)?;
@@ -400,7 +454,12 @@ impl SlackWebDelivery {
                 saved.map(|s| s.revision),
                 encode(SlackReplyStatus::Sending(now()))?,
             )?;
-            let result = self.post(payload);
+            let endpoint = if update {
+                self.update_endpoint()
+            } else {
+                self.endpoint.clone()
+            };
+            let result = self.post_to(&endpoint, payload);
             match &result {
                 SlackReplyStatus::Sent => tracing::info!("Slack reply delivery confirmed"),
                 SlackReplyStatus::RetryAt(_) => {

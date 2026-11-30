@@ -1,7 +1,64 @@
 //! Local terminal hosting and commands for an application.
 use agent360_application::{Application, CliAdapter, ComponentKind, IncomingEvent, VerifiedCaller};
-use agent360_core::{Error, Invocation, Result, RunStore};
+use agent360_core::{
+    AgentPhase, AgentProgress, Error, Executor, Invocation, ProgressSink, Result, RunStatus,
+    RunStore,
+};
 use serde_json::json;
+use std::{
+    io::{IsTerminal, Write},
+    sync::{Arc, Mutex},
+};
+
+#[derive(Default)]
+struct TerminalProgress(Mutex<String>);
+impl ProgressSink for TerminalProgress {
+    fn emit(&self, progress: AgentProgress) {
+        if matches!(progress.phase, AgentPhase::Completed | AgentPhase::Failed) {
+            return; // The command's result is authoritative, including post-model errors.
+        }
+        let text: String = progress
+            .message()
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        if let Ok(mut previous) = self.0.lock() {
+            if *previous == text {
+                return;
+            }
+            let mut stderr = std::io::stderr().lock();
+            if stderr.is_terminal() {
+                let _ = write!(stderr, "\r\x1b[2K{text}");
+                let _ = stderr.flush();
+            } else {
+                let _ = writeln!(stderr, "{text}");
+            }
+            *previous = text;
+        }
+    }
+}
+fn with_progress<T>(
+    execute: impl FnOnce(Arc<dyn ProgressSink>) -> Result<T>,
+    status: impl FnOnce(&T) -> RunStatus,
+) -> Result<T> {
+    let result = execute(Arc::new(TerminalProgress::default()));
+    let status = result.as_ref().map_or(RunStatus::Failed, status);
+    let mut stderr = std::io::stderr().lock();
+    if stderr.is_terminal() {
+        let _ = write!(stderr, "\r\x1b[2K");
+    }
+    let _ = writeln!(
+        stderr,
+        "{}",
+        match status {
+            RunStatus::Succeeded => "Completed.",
+            RunStatus::WaitingForApproval => "Waiting for approval.",
+            RunStatus::Failed | RunStatus::Cancelled => "Request failed.",
+            _ => "Execution paused.",
+        }
+    );
+    result
+}
 
 pub struct CliConfig {
     pub arguments: Vec<String>,
@@ -72,7 +129,19 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                     if arguments.len() < 3 {
                         return Err(Error("agent requires key and input".into()));
                     }
-                    println!("{}", app.invoke(&arguments[1], &arguments[2..].join(" "))?);
+                    let output = with_progress(
+                        |progress| {
+                            app.get(&arguments[1])?.execute_with_context(
+                                &arguments[2..].join(" "),
+                                &Invocation {
+                                    progress: Some(progress),
+                                    ..Invocation::default()
+                                },
+                            )
+                        },
+                        |_| RunStatus::Succeeded,
+                    )?;
+                    println!("{output}");
                 }
                 "workflow" => {
                     if arguments.len() != 4 {
@@ -88,11 +157,17 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                     };
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&app.run_workflow(
-                            &arguments[1],
-                            &arguments[2],
-                            input,
-                            context
+                        serde_json::to_string_pretty(&with_progress(
+                            |progress| app.run_workflow(
+                                &arguments[1],
+                                &arguments[2],
+                                input,
+                                Invocation {
+                                    progress: Some(progress),
+                                    ..context
+                                }
+                            ),
+                            |run| run.status
                         )?)
                         .map_err(|e| Error(e.to_string()))?
                     );
@@ -114,8 +189,16 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                     };
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&app.dispatch(event, &config.caller, None)?)
-                            .map_err(|e| Error(e.to_string()))?
+                        serde_json::to_string_pretty(&with_progress(
+                            |progress| app.dispatch_with_progress(
+                                event,
+                                &config.caller,
+                                None,
+                                progress
+                            ),
+                            |result| result.run.status
+                        )?)
+                        .map_err(|e| Error(e.to_string()))?
                     );
                 }
                 "inspect" => {

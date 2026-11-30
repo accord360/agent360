@@ -22,21 +22,27 @@ cargo run -p agent360-gtm-agents --bin gtm-agents --locked
 
 The demo uses a deterministic provider, typed echo tool and in-memory run storage.
 Typed graphs, SQLite/PostgreSQL recovery, approvals and local API/CLI startup are
-implemented as an initial foundation. Real model providers, model-token streaming
-and GPUI wiring remain deferred.
+implemented as an initial foundation. [OpenAI, Anthropic and Gemini adapters](docs/PROVIDERS.md)
+implement the shared model interface with offline protocol coverage. Model-token
+streaming and GPUI wiring remain deferred.
 Register named default agents and custom executors in the SDK
 [application root](docs/APPLICATION.md), author components with
 [function attributes](docs/AUTHORING.md), or build independently against
 [core and runtime](docs/CORE.md).
-No credentials, Agent360 account, Rig or LangChain dependencies are required.
+The fixture demos need no credentials or Agent360 account. There are no Rig or
+LangChain dependencies.
 
 For the current Rust API and its persistent local PostgreSQL database:
 
 ```sh
 test -f .env || cp .env.example .env
+# Set GEMINI_API_KEY in .env for the default low-cost Gemini API.
 docker compose up --build -d --wait
 ```
 
+The Compose API selects `gemini-3.1-flash-lite` for GTM and HR. Set
+`AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` for a credential-free offline API.
+Direct Cargo demos and Echo remain offline by default.
 The API binds to loopback on port 3600 by default. Configure another port if an
 earlier stack is using it. See the [Compose setup](apps/examples/gtm-agents/README.md#compose)
 for the one-shot demo, manifest preview and optional signed Slack tunnel.

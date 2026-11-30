@@ -1,0 +1,960 @@
+use agent360_core::*;
+use agent360_providers::*;
+use serde_json::{Value, json};
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug)]
+struct Captured {
+    head: String,
+    body: Value,
+}
+struct Server {
+    config: TransportConfig,
+    seen: Arc<Mutex<Vec<Captured>>>,
+    join: Option<thread::JoinHandle<()>>,
+}
+impl Server {
+    fn new(responses: Vec<(u16, Value)>) -> Self {
+        Self::raw(
+            responses
+                .into_iter()
+                .map(|(s, v)| (s, v.to_string(), String::new(), Duration::ZERO))
+                .collect(),
+        )
+    }
+    fn raw(responses: Vec<(u16, String, String, Duration)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut config =
+            TransportConfig::new(format!("http://{}/v1/", listener.local_addr().unwrap()));
+        config.allow_loopback_http = true;
+        let seen = Arc::new(Mutex::new(vec![]));
+        let captured = seen.clone();
+        let join = thread::spawn(move || {
+            for (status, body, extra, delay) in responses {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((s, _)) => break s,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if Instant::now() > deadline {
+                                return;
+                            }
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let (head, body_value) = read_request(&mut stream);
+                captured.lock().unwrap().push(Captured {
+                    head,
+                    body: body_value,
+                });
+                thread::sleep(delay);
+                let response = if extra.contains("Transfer-Encoding") {
+                    format!(
+                        "HTTP/1.1 {status} Test\r\nConnection: close\r\n{extra}\r\n{:X}\r\n{body}\r\n0\r\n\r\n",
+                        body.len()
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        Self {
+            config,
+            seen,
+            join: Some(join),
+        }
+    }
+    fn finish(mut self) -> Vec<Captured> {
+        self.join.take().unwrap().join().unwrap();
+        Arc::try_unwrap(self.seen).unwrap().into_inner().unwrap()
+    }
+}
+fn read_request(stream: &mut TcpStream) -> (String, Value) {
+    let mut bytes = vec![];
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut buf).unwrap();
+        assert!(n > 0);
+        bytes.extend_from_slice(&buf[..n]);
+        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8(bytes[..end].to_vec()).unwrap();
+            let length = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap();
+            if bytes.len() >= end + 4 + length {
+                return (
+                    head,
+                    serde_json::from_slice(&bytes[end + 4..end + 4 + length]).unwrap(),
+                );
+            }
+        }
+    }
+}
+fn provider(kind: &str, config: TransportConfig) -> Box<dyn ModelProvider> {
+    let key = ApiKey::new("offline-secret").unwrap();
+    match kind {
+        "openai" => Box::new(OpenAiProvider::with_config(key, config).unwrap()),
+        "anthropic" => Box::new(AnthropicProvider::with_config(key, config, "2023-06-01").unwrap()),
+        "gemini" => Box::new(GeminiProvider::with_config(key, config).unwrap()),
+        _ => panic!(),
+    }
+}
+fn request() -> ModelRequest {
+    let mut r = ModelRequest::new(
+        "test-model",
+        vec![
+            Message::text(Role::System, "Be useful"),
+            Message::text(Role::User, "hello"),
+        ],
+    );
+    r.tools.push(ToolDefinition{name:"echo".into(),description:"Echo text".into(),input_schema:json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"]})});
+    r
+}
+fn answer(kind: &str) -> Value {
+    match kind {
+        "openai" => {
+            json!({"id":"r1","model":"test-model","choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}})
+        }
+        "anthropic" => {
+            json!({"id":"r1","type":"message","role":"assistant","model":"test-model","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":2}})
+        }
+        "gemini" => {
+            json!({"modelVersion":"test-model","candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6}})
+        }
+        _ => panic!(),
+    }
+}
+fn calls(kind: &str) -> Value {
+    let args = json!({"text":"hello"});
+    match kind {
+        "openai" => {
+            json!({"model":"test-model","choices":[{"message":{"role":"assistant","content":"working","tool_calls":[{"id":"a","type":"function","function":{"name":"echo","arguments":args.to_string()}},{"id":"b","type":"function","function":{"name":"echo","arguments":args.to_string()}}]},"finish_reason":"tool_calls"}]})
+        }
+        "anthropic" => {
+            json!({"type":"message","role":"assistant","model":"test-model","content":[{"type":"thinking","thinking":"","signature":"opaque-signed"},{"type":"text","text":"working"},{"type":"tool_use","id":"a","name":"echo","input":args},{"type":"tool_use","id":"b","name":"echo","input":args}],"stop_reason":"tool_use"})
+        }
+        "gemini" => {
+            json!({"modelVersion":"test-model","candidates":[{"content":{"role":"model","parts":[{"text":"working"},{"functionCall":{"id":"a","name":"echo","args":args},"thoughtSignature":"opaque-signed"},{"functionCall":{"name":"echo","args":args}}]},"finishReason":"STOP"}]})
+        }
+        _ => panic!(),
+    }
+}
+fn count_calls(r: &ModelResponse) -> usize {
+    r.content
+        .iter()
+        .filter(|c| matches!(c, ContentBlock::ToolCall { .. }))
+        .count()
+}
+#[test]
+fn native_text_and_correlated_multi_call_roundtrips_share_one_contract() {
+    for kind in ["openai", "anthropic", "gemini"] {
+        let server = Server::new(vec![(200, calls(kind)), (200, answer(kind))]);
+        let p = provider(kind, server.config.clone());
+        let mut r = request();
+        r.options.max_output_tokens = Some(800);
+        r.options.temperature = Some(0.4);
+        r.options.top_p = if kind == "anthropic" { None } else { Some(0.8) };
+        r.options.stop_sequences = vec!["END".into()];
+        r.options.tool_choice = ToolChoice::Named("echo".into());
+        let response = p.complete(&r).unwrap();
+        assert_eq!(count_calls(&response), 2);
+        assert!(response.final_text().is_err());
+        assert!(response.usage.is_none());
+        r.messages.push(response.assistant_message());
+        for block in &response.content {
+            if let ContentBlock::ToolCall { id, name, .. } = block {
+                r.messages
+                    .push(Message::tool_result(id, name, json!({"ok":true})));
+            }
+        }
+        let final_response = p.complete(&r).unwrap();
+        assert_eq!(final_response.final_text().unwrap(), "done");
+        assert_eq!(final_response.usage.unwrap().input_tokens, Some(4));
+        let seen = server.finish();
+        assert_eq!(seen.len(), 2);
+        assert!(
+            !seen[0]
+                .head
+                .lines()
+                .next()
+                .unwrap()
+                .contains("offline-secret")
+        );
+        let wire = &seen[0].body;
+        match kind {
+            "openai" => {
+                assert!(seen[0].head.starts_with("POST /v1/chat/completions "));
+                assert!(
+                    seen[0]
+                        .head
+                        .to_lowercase()
+                        .contains("authorization: bearer offline-secret")
+                );
+                assert_eq!(wire["messages"][0]["content"], "Be useful");
+                assert_eq!(
+                    wire["tools"][0]["function"]["parameters"],
+                    r.tools[0].input_schema
+                );
+                assert_eq!(wire["max_completion_tokens"], 800);
+                assert_eq!(wire["tool_choice"]["function"]["name"], "echo");
+                assert_eq!(seen[1].body["messages"][3]["tool_call_id"], "a");
+                assert_eq!(seen[1].body["messages"][4]["tool_call_id"], "b");
+            }
+            "anthropic" => {
+                assert!(seen[0].head.starts_with("POST /v1/messages "));
+                assert!(
+                    seen[0]
+                        .head
+                        .to_lowercase()
+                        .contains("x-api-key: offline-secret")
+                );
+                assert!(
+                    seen[0]
+                        .head
+                        .to_lowercase()
+                        .contains("anthropic-version: 2023-06-01")
+                );
+                assert_eq!(wire["system"][0]["text"], "Be useful");
+                assert_eq!(wire["max_tokens"], 800);
+                assert_eq!(
+                    seen[1].body["messages"][1]["content"][0]["signature"],
+                    "opaque-signed"
+                );
+                assert_eq!(
+                    seen[1].body["messages"][2]["content"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    2
+                );
+                assert_eq!(
+                    seen[1].body["messages"][2]["content"][1]["tool_use_id"],
+                    "b"
+                );
+            }
+            "gemini" => {
+                assert!(
+                    seen[0]
+                        .head
+                        .starts_with("POST /v1/models/test-model:generateContent ")
+                );
+                assert!(
+                    seen[0]
+                        .head
+                        .to_lowercase()
+                        .contains("x-goog-api-key: offline-secret")
+                );
+                assert_eq!(wire["systemInstruction"]["parts"][0]["text"], "Be useful");
+                assert_eq!(wire["generationConfig"]["maxOutputTokens"], 800);
+                assert_eq!(
+                    seen[1].body["contents"][1]["parts"][1]["thoughtSignature"],
+                    "opaque-signed"
+                );
+                assert_eq!(
+                    seen[1].body["contents"][2]["parts"][0]["functionResponse"]["id"],
+                    "a"
+                );
+                assert!(
+                    seen[1].body["contents"][2]["parts"][1]["functionResponse"]
+                        .get("id")
+                        .is_none()
+                );
+            }
+            _ => panic!(),
+        }
+    }
+}
+
+#[test]
+fn malformed_unsupported_and_unsuccessful_turns_never_become_calls() {
+    for kind in ["openai", "anthropic", "gemini"] {
+        let mut variants = vec![json!({})];
+        let mut v = calls(kind);
+        match kind {
+            "openai" => v["choices"][0]["message"]["tool_calls"][1]["id"] = json!("a"),
+            "anthropic" => v["content"][3]["id"] = json!("a"),
+            "gemini" => {
+                v["candidates"][0]["content"]["parts"][2]["functionCall"]["id"] = json!("a")
+            }
+            _ => panic!(),
+        };
+        variants.push(v);
+        let mut v = calls(kind);
+        match kind {
+            "openai" => {
+                v["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = json!("[]")
+            }
+            "anthropic" => v["content"][2]["input"] = json!([]),
+            "gemini" => {
+                v["candidates"][0]["content"]["parts"][1]["functionCall"]["args"] = json!([])
+            }
+            _ => panic!(),
+        };
+        variants.push(v);
+        let mut v = calls(kind);
+        match kind {
+            "openai" => {
+                v["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+                    json!("{broken")
+            }
+            "anthropic" => v["content"][0] = json!({"type":"server_tool_use","name":"web_search"}),
+            "gemini" => {
+                v["candidates"][0]["content"]["parts"][0] = json!({"inlineData":{"data":"a"}})
+            }
+            _ => panic!(),
+        };
+        variants.push(v);
+        let mut v = calls(kind);
+        match kind {
+            "openai" => v["choices"][0]["finish_reason"] = json!("length"),
+            "anthropic" => v["stop_reason"] = json!("max_tokens"),
+            "gemini" => v["candidates"][0]["finishReason"] = json!("MAX_TOKENS"),
+            _ => panic!(),
+        };
+        variants.push(v);
+        let mut v = answer(kind);
+        match kind {
+            "openai" => v["choices"][0]["message"]["refusal"] = json!("refused"),
+            "anthropic" => v["stop_reason"] = json!("refusal"),
+            "gemini" => v["promptFeedback"] = json!({"blockReason":"SAFETY"}),
+            _ => panic!(),
+        };
+        variants.push(v);
+        let mut v = answer(kind);
+        match kind {
+            "openai" => v["choices"][0]["message"]["content"] = json!(""),
+            "anthropic" => v["content"] = json!([]),
+            "gemini" => v["candidates"][0]["content"]["parts"] = json!([]),
+            _ => panic!(),
+        };
+        variants.push(v);
+        if kind != "anthropic" {
+            let mut v = answer(kind);
+            let key = if kind == "openai" {
+                "choices"
+            } else {
+                "candidates"
+            };
+            let x = v[key][0].clone();
+            v[key].as_array_mut().unwrap().push(x);
+            variants.push(v);
+        }
+        for v in variants {
+            let server = Server::new(vec![(200, v)]);
+            let p = provider(kind, server.config.clone());
+            assert!(p.complete(&request()).is_err(), "{kind}");
+            assert_eq!(server.finish().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn transport_failures_are_safe_bounded_and_not_retried() {
+    for kind in ["openai", "anthropic", "gemini"] {
+        for (status, expected) in [
+            (400, ProviderErrorKind::InvalidRequest),
+            (401, ProviderErrorKind::Authentication),
+            (403, ProviderErrorKind::Permission),
+            (429, ProviderErrorKind::RateLimit),
+            (503, ProviderErrorKind::Server),
+            (302, ProviderErrorKind::Transport),
+        ] {
+            let server = Server::raw(vec![(
+                status,
+                "offline-secret hello private".into(),
+                "Retry-After: 2\r\nLocation: http://127.0.0.1:1/stolen\r\n".into(),
+                Duration::ZERO,
+            )]);
+            let p = provider(kind, server.config.clone());
+            let e = p.complete(&request()).unwrap_err();
+            assert_eq!(e.kind, expected);
+            assert_eq!(e.status, Some(status));
+            assert_eq!(e.retry_after_seconds, Some(2));
+            let diagnostic = format!("{e:?} {e}");
+            assert!(!diagnostic.contains("offline-secret"));
+            assert!(!diagnostic.contains("hello"));
+            assert!(!diagnostic.contains("http"));
+            assert_eq!(server.finish().len(), 1);
+        }
+        for (body, extra, limit) in [
+            ("invalid json".into(), String::new(), 1024),
+            ("x".repeat(128), String::new(), 64),
+            ("x".repeat(128), "Transfer-Encoding: chunked\r\n".into(), 64),
+        ] {
+            let server = Server::raw(vec![(200, body, extra, Duration::ZERO)]);
+            let mut config = server.config.clone();
+            config.max_response_bytes = limit;
+            let e = provider(kind, config).complete(&request()).unwrap_err();
+            assert_eq!(e.kind, ProviderErrorKind::MalformedResponse);
+            assert_eq!(server.finish().len(), 1);
+        }
+        let server = Server::raw(vec![(
+            200,
+            answer(kind).to_string(),
+            String::new(),
+            Duration::from_millis(150),
+        )]);
+        let mut config = server.config.clone();
+        config.timeout = Duration::from_millis(30);
+        let e = provider(kind, config).complete(&request()).unwrap_err();
+        assert_eq!(e.kind, ProviderErrorKind::Timeout);
+        assert_eq!(server.finish().len(), 1);
+    }
+    assert!(!format!("{:?}", ApiKey::new("offline-secret").unwrap()).contains("offline-secret"));
+    for key in ["", "   ", "bad\nkey"] {
+        assert!(ApiKey::new(key).is_err());
+    }
+    for url in [
+        "http://example.com/",
+        "https://user:secret@example.com/",
+        "https://example.com/?key=secret",
+        "https://example.com/#secret",
+        "not a URL",
+    ] {
+        assert!(
+            OpenAiProvider::with_config(ApiKey::new("k").unwrap(), TransportConfig::new(url))
+                .is_err()
+        );
+    }
+    assert!(
+        OpenAiProvider::with_config(
+            ApiKey::new("k").unwrap(),
+            TransportConfig::new("http://127.0.0.1/")
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn invalid_extensions_history_options_and_foreign_context_fail_before_http() {
+    for kind in ["openai", "anthropic", "gemini"] {
+        let mut config = TransportConfig::new("http://127.0.0.1:1/");
+        config.allow_loopback_http = true;
+        let p = provider(kind, config);
+        let mut variants = vec![];
+        let mut r = request();
+        r.extensions = json!({kind:{"model":"override"}});
+        variants.push(r);
+        let mut r = request();
+        r.options.max_output_tokens = Some(0);
+        variants.push(r);
+        let mut r = request();
+        r.options.top_p = Some(1.5);
+        variants.push(r);
+        let mut r = request();
+        r.options.temperature = Some(f64::NAN);
+        variants.push(r);
+        let mut r = request();
+        r.messages.push(Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::Text { text: "x".into() }],
+            continuation: Some(Continuation {
+                provider: "foreign".into(),
+                data: json!({}),
+            }),
+        });
+        variants.push(r);
+        let mut r = request();
+        r.messages
+            .push(Message::tool_result("missing", "echo", json!({})));
+        variants.push(r);
+        let mut r = request();
+        r.options.reasoning_effort = Some(ReasoningEffort::High);
+        variants.push(r);
+        for r in variants {
+            let e = p.complete(&r).unwrap_err();
+            assert!(
+                matches!(
+                    e.kind,
+                    ProviderErrorKind::InvalidRequest | ProviderErrorKind::UnsupportedFeature
+                ),
+                "{kind}: {e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inference_controls_map_to_native_fields_without_cross_provider_approximations() {
+    for (kind, model, effort, thinking, pointer, expected) in [
+        (
+            "openai",
+            "o3",
+            Some(ReasoningEffort::High),
+            None,
+            "/reasoning_effort",
+            json!("high"),
+        ),
+        (
+            "anthropic",
+            "claude-opus-5-5",
+            Some(ReasoningEffort::Xhigh),
+            Some(Thinking::Adaptive),
+            "/output_config/effort",
+            json!("xhigh"),
+        ),
+        (
+            "anthropic",
+            "claude-sonnet-4-5",
+            None,
+            Some(Thinking::Budget(2048)),
+            "/thinking/budget_tokens",
+            json!(2048),
+        ),
+        (
+            "gemini",
+            "gemini-3-flash-preview",
+            None,
+            Some(Thinking::Level(ThinkingLevel::Minimal)),
+            "/generationConfig/thinkingConfig/thinkingLevel",
+            json!("MINIMAL"),
+        ),
+        (
+            "gemini",
+            "gemini-2.5-pro",
+            None,
+            Some(Thinking::Budget(2048)),
+            "/generationConfig/thinkingConfig/thinkingBudget",
+            json!(2048),
+        ),
+        (
+            "gemini",
+            "gemini-2.5-flash",
+            None,
+            Some(Thinking::Disabled),
+            "/generationConfig/thinkingConfig/thinkingBudget",
+            json!(0),
+        ),
+    ] {
+        let server = Server::new(vec![(200, answer(kind))]);
+        let p = provider(kind, server.config.clone());
+        let mut r = request();
+        r.model = model.into();
+        r.options.reasoning_effort = effort;
+        r.options.thinking = thinking;
+        assert_ne!(
+            p.reasoning_capabilities(model),
+            ReasoningCapabilities::default()
+        );
+        p.complete(&r).unwrap();
+        let seen = server.finish();
+        assert_eq!(seen[0].body.pointer(pointer), Some(&expected));
+        if kind == "anthropic" && thinking == Some(Thinking::Adaptive) {
+            assert_eq!(seen[0].body["thinking"]["type"], "adaptive");
+            assert_eq!(seen[0].body["thinking"]["display"], "omitted");
+        }
+    }
+    for (kind, model, thinking, effort) in [
+        ("openai", "o3", Some(Thinking::Budget(2000)), None),
+        ("openai", "o3", None, Some(ReasoningEffort::Max)),
+        (
+            "anthropic",
+            "claude-opus-5-5",
+            Some(Thinking::Disabled),
+            None,
+        ),
+        (
+            "anthropic",
+            "claude-sonnet-4-5",
+            Some(Thinking::Budget(4096)),
+            None,
+        ),
+        (
+            "anthropic",
+            "claude-opus-4-6",
+            Some(Thinking::Budget(2)),
+            None,
+        ),
+        (
+            "gemini",
+            "gemini-3-pro-preview",
+            Some(Thinking::Level(ThinkingLevel::Medium)),
+            None,
+        ),
+        ("gemini", "gemini-2.5-pro", Some(Thinking::Disabled), None),
+        (
+            "gemini",
+            "gemini-2.5-flash",
+            None,
+            Some(ReasoningEffort::High),
+        ),
+    ] {
+        let mut config = TransportConfig::new("http://127.0.0.1:1/");
+        config.allow_loopback_http = true;
+        let p = provider(kind, config);
+        let mut r = request();
+        r.model = model.into();
+        r.options.thinking = thinking;
+        r.options.reasoning_effort = effort;
+        assert!(matches!(
+            p.complete(&r).unwrap_err().kind,
+            ProviderErrorKind::InvalidRequest | ProviderErrorKind::UnsupportedFeature
+        ));
+    }
+    for (kind, model) in [("openai", "o3"), ("anthropic", "claude-opus-5-5")] {
+        let mut config = TransportConfig::new("http://127.0.0.1:1/");
+        config.allow_loopback_http = true;
+        let p = provider(kind, config);
+        let mut r = request();
+        r.model = model.into();
+        r.options.temperature = Some(0.5);
+        assert_eq!(
+            p.complete(&r).unwrap_err().kind,
+            ProviderErrorKind::UnsupportedFeature
+        );
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EchoInput {
+    text: String,
+}
+#[test]
+fn registered_agents_use_each_native_adapter_without_vendor_branches() {
+    for kind in ["openai", "anthropic", "gemini"] {
+        let server = Server::new(vec![(200, calls(kind)), (200, answer(kind))]);
+        let p = provider(kind, server.config.clone());
+        let invoked = AtomicUsize::new(0);
+        let tool = TypedTool::new(request().tools.remove(0), |input: EchoInput| {
+            invoked.fetch_add(1, Ordering::SeqCst);
+            Ok(input.text)
+        });
+        let mut app =
+            agent360_application::Application::new(agent360_storage::MemoryRunStore::default());
+        app.register_agent(
+            "test",
+            agent360_application::Agent::new("test", "Be useful", "test-model"),
+            p.as_ref(),
+            vec![&tool],
+        )
+        .unwrap();
+        assert_eq!(app.invoke("test", "hello").unwrap(), "done");
+        assert_eq!(invoked.load(Ordering::SeqCst), 2);
+        assert_eq!(server.finish().len(), 2);
+    }
+}
+
+struct Scripted {
+    responses: Mutex<std::collections::VecDeque<ModelResponse>>,
+    seen: Mutex<Vec<ModelRequest>>,
+}
+impl ModelProvider for Scripted {
+    fn complete(&self, r: &ModelRequest) -> ModelResult<ModelResponse> {
+        self.seen.lock().unwrap().push(r.clone());
+        Ok(self.responses.lock().unwrap().pop_front().unwrap())
+    }
+}
+fn batch() -> ModelResponse {
+    let mut response = ModelResponse::tool_call("fixture", "a", "echo", json!({"text":"first"}));
+    response.content.push(ContentBlock::ToolCall {
+        id: "b".into(),
+        name: "echo".into(),
+        arguments: json!({"text":"second"}),
+    });
+    response
+}
+#[test]
+fn batch_validation_precedes_effects_and_runtime_failure_stops_later_calls() {
+    use agent360_application::{Agent, execute_report};
+    for mode in ["malformed", "unknown", "duplicate"] {
+        let mut response = batch();
+        if let ContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+        } = &mut response.content[1]
+        {
+            match mode {
+                "malformed" => *arguments = json!({"text":42}),
+                "unknown" => *name = "missing".into(),
+                "duplicate" => *id = "a".into(),
+                _ => unreachable!(),
+            }
+        }
+        let p = Scripted {
+            responses: Mutex::new([response].into()),
+            seen: Mutex::new(vec![]),
+        };
+        let effects = AtomicUsize::new(0);
+        let tool = TypedTool::new(request().tools.remove(0), |i: EchoInput| {
+            effects.fetch_add(1, Ordering::SeqCst);
+            Ok(i.text)
+        });
+        let report = execute_report(
+            &Agent::new("test", "hi", "fixture"),
+            &p,
+            &[&tool],
+            "hi",
+            None,
+        );
+        assert!(report.result.is_err());
+        assert_eq!(effects.load(Ordering::SeqCst), 0);
+        assert!(report.tools.is_empty());
+    }
+    let mut response = batch();
+    response.content.push(ContentBlock::ToolCall {
+        id: "c".into(),
+        name: "echo".into(),
+        arguments: json!({"text":"third"}),
+    });
+    let p = Scripted {
+        responses: Mutex::new([response].into()),
+        seen: Mutex::new(vec![]),
+    };
+    let effects = AtomicUsize::new(0);
+    let tool = TypedTool::new(request().tools.remove(0), |i: EchoInput| {
+        effects.fetch_add(1, Ordering::SeqCst);
+        if i.text == "second" {
+            Err(Error("failed effect".into()))
+        } else {
+            Ok(i.text)
+        }
+    });
+    let report = execute_report(
+        &Agent::new("test", "hi", "fixture"),
+        &p,
+        &[&tool],
+        "hi",
+        None,
+    );
+    assert!(report.result.is_err());
+    assert_eq!(effects.load(Ordering::SeqCst), 2);
+    assert_eq!(report.tools.len(), 2);
+    assert_eq!(report.tools[0].call_id, "a");
+    assert_eq!(report.tools[1].call_id, "b");
+    assert!(report.tools[0].result.is_some());
+    assert!(report.tools[1].error.is_some());
+}
+
+#[test]
+fn batch_is_one_model_call_and_agent_options_reach_the_shared_request() {
+    use agent360_application::{Agent, execute_report};
+    let p = Scripted {
+        responses: Mutex::new([batch()].into()),
+        seen: Mutex::new(vec![]),
+    };
+    let tool = TypedTool::new(request().tools.remove(0), |i: EchoInput| Ok(i.text));
+    let mut agent = Agent::new("test", "hi", "fixture").with_model_options(GenerationOptions {
+        reasoning_effort: Some(ReasoningEffort::High),
+        ..Default::default()
+    });
+    agent.max_model_calls = 1;
+    let report = execute_report(&agent, &p, &[&tool], "hi", None);
+    assert!(
+        report
+            .result
+            .unwrap_err()
+            .to_string()
+            .contains("model call limit")
+    );
+    assert_eq!(report.tools.len(), 2);
+    let seen = p.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].options.reasoning_effort,
+        Some(ReasoningEffort::High)
+    );
+}
+
+#[test]
+fn echo_fixture_keeps_credentials_optional_and_uses_the_same_trait() {
+    let p: &dyn ModelProvider = &EchoProvider;
+    let mut r = request();
+    r.model = "fixture/echo".into();
+    let response = p.complete(&r).unwrap();
+    r.messages.push(response.assistant_message());
+    r.messages
+        .push(Message::tool_result("call-1", "echo", json!("hello")));
+    assert_eq!(
+        p.complete(&r).unwrap().final_text().unwrap(),
+        "Echo tool returned: \"hello\""
+    );
+    r.options.thinking = Some(Thinking::Adaptive);
+    assert_eq!(
+        p.complete(&r).unwrap_err().kind,
+        ProviderErrorKind::UnsupportedFeature
+    );
+}
+
+#[test]
+fn direct_model_tasks_preserve_the_normalized_envelope_for_all_adapters() {
+    use agent360_core::StepHost;
+    for kind in ["openai", "anthropic", "gemini"] {
+        let server = Server::new(vec![(200, answer(kind))]);
+        let p = provider(kind, server.config.clone());
+        let mut app =
+            agent360_application::Application::new(agent360_storage::MemoryRunStore::default());
+        app.register_provider("model", Arc::from(p)).unwrap();
+        let v = app
+            .call(
+                &ComponentCall::Model {
+                    provider: "model".into(),
+                    model: "test-model".into(),
+                },
+                json!("hello"),
+                &Invocation::default(),
+            )
+            .unwrap();
+        let TaskOutcome::Completed(v) = v else {
+            panic!("model task unexpectedly awaiting")
+        };
+        assert_eq!(v["model"], "test-model");
+        assert_eq!(v["content"][0], json!({"type":"text","text":"done"}));
+        assert_eq!(v["finish_reason"], "stop");
+        assert_eq!(v["usage"]["input_tokens"], 4);
+        assert!(v.get("response_id").is_some());
+        assert_eq!(server.finish().len(), 1);
+    }
+}
+
+#[test]
+fn required_thinking_context_is_opaque_and_excluded_from_final_text() {
+    for kind in ["anthropic", "gemini"] {
+        let mut v = answer(kind);
+        if kind == "anthropic" {
+            v["content"].as_array_mut().unwrap().insert(
+                0,
+                json!({"type":"thinking","thinking":"hidden-fixture","signature":"signed-fixture"}),
+            );
+        } else {
+            v["candidates"][0]["content"]["parts"].as_array_mut().unwrap().insert(0,json!({"text":"hidden-fixture","thought":true,"thoughtSignature":"signed-fixture"}));
+        }
+        let server = Server::new(vec![(200, v)]);
+        let p = provider(kind, server.config.clone());
+        let response = p.complete(&request()).unwrap();
+        assert_eq!(response.final_text().unwrap(), "done");
+        assert!(!format!("{response:?}").contains("hidden-fixture"));
+        assert!(response.continuation.is_some());
+        assert_eq!(server.finish().len(), 1);
+    }
+}
+
+#[derive(Default)]
+struct ProgressCapture(Mutex<Vec<AgentProgress>>);
+impl ProgressSink for ProgressCapture {
+    fn emit(&self, event: AgentProgress) {
+        self.0.lock().unwrap().push(event)
+    }
+}
+#[test]
+fn main_loop_progress_is_ordered_and_excludes_model_and_tool_payloads() {
+    let p = Scripted {
+        responses: Mutex::new(
+            [
+                batch(),
+                ModelResponse::text("fixture", "private final answer"),
+            ]
+            .into(),
+        ),
+        seen: Mutex::new(vec![]),
+    };
+    let tool = TypedTool::new(request().tools.remove(0), |i: EchoInput| Ok(i.text));
+    let sink = Arc::new(ProgressCapture::default());
+    let invocation = Invocation {
+        progress: Some(sink.clone()),
+        ..Default::default()
+    };
+    let report = agent360_application::execute_report_with_context(
+        &agent360_application::Agent::new("main", "secret instructions", "fixture"),
+        &p,
+        &[&tool],
+        "private prompt",
+        &invocation,
+    );
+    assert_eq!(report.result.unwrap(), "private final answer");
+    let events = sink.0.lock().unwrap();
+    assert_eq!(
+        events.iter().map(|e| e.phase).collect::<Vec<_>>(),
+        vec![
+            AgentPhase::Started,
+            AgentPhase::ModelStarted,
+            AgentPhase::ToolStarted,
+            AgentPhase::ToolSucceeded,
+            AgentPhase::ToolStarted,
+            AgentPhase::ToolSucceeded,
+            AgentPhase::PreparingResponse,
+            AgentPhase::Completed
+        ]
+    );
+    let serialized = serde_json::to_string(&*events).unwrap();
+    for hidden in [
+        "private prompt",
+        "private final answer",
+        "secret instructions",
+        "first",
+        "second",
+    ] {
+        assert!(!serialized.contains(hidden));
+    }
+    assert!(
+        !serde_json::to_string(&invocation)
+            .unwrap()
+            .contains("progress")
+    );
+}
+#[test]
+fn tool_failure_emits_generic_terminal_status_without_the_raw_error() {
+    let p = Scripted {
+        responses: Mutex::new([batch()].into()),
+        seen: Mutex::new(vec![]),
+    };
+    let tool = TypedTool::new(
+        request().tools.remove(0),
+        |_: EchoInput| -> Result<String> { Err(Error("private tool error".into())) },
+    );
+    let sink = Arc::new(ProgressCapture::default());
+    let invocation = Invocation {
+        progress: Some(sink.clone()),
+        ..Default::default()
+    };
+    let report = agent360_application::execute_report_with_context(
+        &agent360_application::Agent::new("main", "hi", "fixture"),
+        &p,
+        &[&tool],
+        "hi",
+        &invocation,
+    );
+    assert!(report.result.is_err());
+    let events = sink.0.lock().unwrap();
+    assert_eq!(
+        events.iter().map(|e| e.phase).collect::<Vec<_>>(),
+        vec![
+            AgentPhase::Started,
+            AgentPhase::ModelStarted,
+            AgentPhase::ToolStarted,
+            AgentPhase::ToolFailed,
+            AgentPhase::Failed
+        ]
+    );
+    assert!(
+        !serde_json::to_string(&*events)
+            .unwrap()
+            .contains("private tool error")
+    );
+}

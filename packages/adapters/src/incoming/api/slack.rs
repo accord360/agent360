@@ -31,23 +31,35 @@ impl SlackAdapter {
         let thread = serde_json::to_string(&(&message.team, &message.channel, &message.thread))
             .map_err(|e| Error(e.to_string()))?;
         let trace = trace.map(telemetry::TraceContext::header);
-        let result = app.dispatch(
-            IncomingEvent {
-                trigger: self.trigger.clone(),
-                event_id: message.event_id,
-                target: Some(message.agent),
-                surface: Some(self.surface.clone()),
-                thread: Some(thread),
-                conversation: None,
-                payload: message.content,
-            },
-            verified_caller,
-            trace.as_deref(),
-        )?;
+        let incoming = IncomingEvent {
+            trigger: self.trigger.clone(),
+            event_id: message.event_id.clone(),
+            target: Some(message.agent.clone()),
+            surface: Some(self.surface.clone()),
+            thread: Some(thread),
+            conversation: None,
+            payload: message.content.clone(),
+        };
+        let result = match delivery.progress_sink(&message) {
+            Some(progress) => {
+                app.dispatch_with_progress(incoming, verified_caller, trace.as_deref(), progress)
+            }
+            None => app.dispatch(incoming, verified_caller, trace.as_deref()),
+        };
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                let _ = delivery.finish_progress(&message, agent360_core::RunStatus::Failed);
+                return Err(error);
+            }
+        };
         for reply in &result.messages {
             if reply.author != verified_caller.id() {
-                delivery.deliver(&message.channel, &message.thread, &reply.content, &reply.id)?;
+                delivery.deliver_reply(&message, &reply.content, &reply.id)?;
             }
+        }
+        if let Err(_error) = delivery.finish_progress(&message, result.run.status) {
+            tracing::warn!("Slack progress cleanup failed");
         }
         Ok(result)
     }

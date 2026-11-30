@@ -372,6 +372,7 @@ struct LiveStream<S> {
     caller: VerifiedCaller,
     event: IncomingEvent,
     task: Option<tokio::task::JoinHandle<Result<DispatchResult>>>,
+    progress: super::progress::LiveProgress,
     queue: std::collections::VecDeque<Event>,
     cursor: u64,
     finished: bool,
@@ -400,8 +401,9 @@ async fn chat_stream<S: RunStore + 'static>(
     let app = state.app.clone();
     let incoming = event.clone();
     let identity = caller.clone();
+    let (observer, progress) = super::progress::channel();
     let task = crate::observability::spawn_blocking(move || {
-        app.dispatch(incoming, &identity, trace.as_deref())
+        app.dispatch_with_progress(incoming, &identity, trace.as_deref(), observer)
     });
     let events = futures_util::stream::unfold(
         LiveStream {
@@ -409,12 +411,14 @@ async fn chat_stream<S: RunStore + 'static>(
             caller,
             event,
             task: Some(task),
+            progress,
             queue: std::collections::VecDeque::new(),
             cursor: after(&headers),
             finished: false,
         },
         |mut state| async move {
             loop {
+                state.progress.drain(&mut state.queue);
                 if let Some(event) = state.queue.pop_front() {
                     return Some((Ok::<_, Infallible>(event), state));
                 }
@@ -453,6 +457,7 @@ async fn chat_stream<S: RunStore + 'static>(
                 }
                 if state.task.as_ref().is_some_and(|task| task.is_finished()) {
                     let result = state.task.take().expect("running task").await;
+                    state.progress.drain(&mut state.queue);
                     match result {
                         Ok(Ok(result)) => {
                             for e in result
@@ -807,6 +812,9 @@ fn drain_slack<S: RunStore>(
     for work in delivery.pending_work()? {
         let run = app.graph_run(&work.run_id)?;
         if run.status == agent360_core::RunStatus::WaitingForApproval {
+            if delivery.finish_progress(&work.message, run.status).is_err() {
+                tracing::warn!("Slack progress cleanup failed");
+            }
             request_slack_approvals(app, delivery, &work.message, &run, 0)?;
             continue;
         }
@@ -814,6 +822,10 @@ fn drain_slack<S: RunStore>(
             run.status,
             agent360_core::RunStatus::Failed | agent360_core::RunStatus::Cancelled
         ) {
+            if delivery.finish_progress(&work.message, run.status).is_err() {
+                tracing::warn!("Slack progress cleanup pending");
+                continue;
+            }
             delivery.finish_work(&work.run_id)?;
             count += 1;
         } else {

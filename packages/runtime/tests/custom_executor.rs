@@ -35,16 +35,15 @@ impl Executor for OneToolExecutor<'_> {
         let definition = self.tool.definition();
         let request = ModelRequest {
             model: "fixture/echo".into(),
-            messages: vec![Message {
-                role: Role::User,
-                content: input.into(),
-                tool_name: None,
-            }],
+            messages: vec![Message::text(Role::User, input)],
             tools: vec![definition.clone()],
+            options: Default::default(),
             extensions: Default::default(),
         };
-        match self.provider.complete(&request)? {
-            ModelResponse::ToolCall { name, arguments } if name == definition.name => {
+        match self.provider.complete(&request)?.content.into_iter().next() {
+            Some(agent360_core::ContentBlock::ToolCall {
+                name, arguments, ..
+            }) if name == definition.name => {
                 let output = self.tool.invoke(arguments)?;
                 output
                     .as_str()
@@ -116,11 +115,13 @@ fn custom_executor_runs_directly_and_through_runtime_without_default_loop() {
 
 struct InvalidInputProvider;
 impl ModelProvider for InvalidInputProvider {
-    fn complete(&self, _: &ModelRequest) -> Result<ModelResponse> {
-        Ok(ModelResponse::ToolCall {
-            name: "echo".into(),
-            arguments: serde_json::json!({"text": 42}),
-        })
+    fn complete(&self, _: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
+        Ok(ModelResponse::tool_call(
+            "fixture",
+            "call-1",
+            "echo",
+            serde_json::json!({"text":42}),
+        ))
     }
 }
 

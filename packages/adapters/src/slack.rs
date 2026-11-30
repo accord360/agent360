@@ -21,6 +21,29 @@ pub struct SlackWork {
 }
 
 pub trait SlackDelivery: Send + Sync {
+    /// Optional live progress for a single accepted message. Never contains reasoning/payloads.
+    fn progress_sink(
+        &self,
+        _message: &SlackMessage,
+    ) -> Option<std::sync::Arc<dyn agent360_core::ProgressSink>> {
+        None
+    }
+    fn finish_progress(
+        &self,
+        _message: &SlackMessage,
+        _status: agent360_core::RunStatus,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn deliver_reply(
+        &self,
+        message: &SlackMessage,
+        content: &Value,
+        idempotency_key: &str,
+    ) -> Result<()> {
+        self.deliver(&message.channel, &message.thread, content, idempotency_key)
+    }
+
     fn validate_connection(&self) -> Result<()> {
         Ok(())
     }

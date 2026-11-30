@@ -4,13 +4,15 @@ This standalone application declares GTM and HR agents, two workflows, a
 user-message trigger, a GTM webhook, Web and Slack surfaces, tools and
 providers. Its entry point is `Application::launch(application::definition()?)`
 from the SDK.
-GTM uses a scripted provider and typed `qualify_lead` tool: 30 Acme seats at
-USD 25/month fit a USD 1200 budget. No live model, outreach or credentials are used.
+Direct Cargo runs default to offline fixtures: the typed `qualify_lead` tool
+checks that 30 Acme seats at USD 25/month fit a USD 1200 budget. The Compose API
+defaults to Gemini for both GTM and HR; it requires your Gemini key. Neither path
+performs outreach.
 
 Run from the repository root:
 
 ```sh
-cargo run -p agent360-gtm-agents --bin gtm-agents --locked
+AGENT360_EXAMPLE_MODEL_PROVIDER=fixture cargo run -p agent360-gtm-agents --bin gtm-agents --locked
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli help
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli list agents
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agent gtm 'Qualify Acme'
@@ -29,6 +31,41 @@ AGENT360_EXAMPLE_DB=/tmp/gtm-agents.sqlite cargo run -p agent360-gtm-agents --bi
 AGENT360_EXAMPLE_DB=/tmp/gtm-agents.sqlite cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli inspect quote-1
 ```
 
+## Low-cost Gemini configuration
+
+The real-provider path uses `GeminiProvider` through the same shared ModelProvider
+interface for GTM (including `qualify_lead`) and HR. Its default model is the stable
+`gemini-3.1-flash-lite`. As checked November 30, 2026, Google's standard text prices
+are **$0.25 per million input tokens** and **$1.50 per million output tokens**
+(including thinking). It supports function calling and costs less than the newer
+3.5 Flash-Lite ($0.30/$2.50). See [official pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite)
+and [model capabilities](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite).
+Google lists its shutdown date as May 7, 2027; review the
+[deprecation schedule](https://ai.google.dev/gemini-api/docs/deprecations#gemini-3-models)
+before that date. Availability still depends on your key and quota.
+
+Set your key in a private exported environment or gitignored `.env`. For a direct
+Cargo invocation, select Gemini explicitly:
+
+```sh
+export AGENT360_EXAMPLE_MODEL_PROVIDER=gemini
+# Set GEMINI_API_KEY privately to your Gemini Developer API key.
+cargo run -p agent360-gtm-agents --locked -- start-cli agent gtm 'Qualify Acme: 30 seats and USD 1200 monthly budget.'
+```
+
+`AGENT360_EXAMPLE_MODEL` overrides the Gemini model ID. The default Flash-Lite
+model uses **minimal thinking**, at most **1,024 output tokens per completion**,
+and **four model calls per invocation**. No reasoning effort or numeric thinking
+budget is forced. Model overrides retain their native thinking defaults because
+not every model accepts minimal. These are output/call bounds, not a monetary
+budget or guarantee of total token spend.
+
+`AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` selects deterministic offline GTM/HR
+providers, including when a Gemini key exists in the environment. Missing keys in
+Gemini mode fail startup instead of silently falling back. CLI help/list and
+configuration tests never call a model. The standalone Echo example remains
+credential-free. No paid live verification was performed.
+
 ## Application layout
 
 Read `src/application.rs` to see the entire application configuration: agents,
@@ -46,7 +83,7 @@ src/
 ├── tools/              Annotated typed lead qualification handler
 ├── connections/        Slack delivery and fixture binding behavior
 ├── constants.rs        Shared identifiers and demo defaults
-├── demo.rs             Offline one-shot scenario
+├── demo.rs             One-shot scenario using the configured provider
 └── main.rs             Launches the configured application
 ```
 
@@ -67,7 +104,8 @@ does not replay the completed validation entry.
 ## Renamed application state
 
 The example now uses application `gtm-agents-demo`, agent `gtm`, workflow `gtm-flow`,
-and releases `gtm-agents-demo-v1` / `gtm-agents-demo-approval-v1`. Its Slack settings use the
+and fixture releases `gtm-agents-demo-v1` / `gtm-agents-demo-approval-v1`. Gemini
+mode uses `gtm-agents-gemini-v1` / `gtm-agents-gemini-approval-v1`. Its Slack settings use the
 `AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_` prefix; Compose port/mode settings use
 `AGENT360_GTM_AGENTS_*`, and approval uses `AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL`.
 Existing Sales and singular GTM application state, saved runs, identity links and credentials are
@@ -216,9 +254,54 @@ distinct Slack surface and add an agent connection. The API adapter resolves
 credentials during agent execution startup. Each connected agent has its own manifest,
 callback route and reply credentials.
 
-SSE carries committed execution events with replay cursors, not model tokens.
+SSE carries committed execution events with replay cursors plus separate live
+`agent_status` frames; it does not stream model tokens.
 Direct Cargo runs use in-memory state unless configured for SQLite or PostgreSQL. Workflow/approval details
 and payloads belong in authorized storage; default telemetry excludes them.
+
+The GTM agent is displayed as **GTM Bot**. Its registry key and API route remain `gtm`.
+
+## Status while the agent works
+
+Live Slack requests use the native thinking/loading indicator for model work,
+named tools and response preparation. The final answer is delivered separately
+in the request's thread; loading is cleared on success, failure or approval pause.
+Install the manifest from the authenticated agent endpoint and reinstall the app
+if Slack requests the new `assistant:write` permission. No private model thoughts,
+tool arguments/results or raw errors appear in status. The manifest enables Agent
+view, disables the unimplemented Tasks tab and retains Socket Mode when selected.
+
+CLI agent/workflow/message commands print activity on stderr while preserving
+final stdout. Web chat SSE provides `agent_status` with `active` state; no web-chat
+frontend currently exists here. See [provider documentation](../../../docs/PROVIDERS.md#visible-activity-during-chat)
+for native status compatibility, rate limits and replay limits.
+
+## Slack starts but does not answer
+
+Match the Slack app's **Enable Socket Mode** setting to
+`AGENT360_GTM_AGENTS_SLACK_MODE` in the private root `.env`. A verified HTTP
+callback does not receive messages while Slack routes them through Socket Mode.
+Use `socket` with an app-level token when Socket Mode is enabled, or `http` with
+the verified public callback when it is disabled. Clear
+`AGENT360_EXAMPLE_SLACK_MANIFEST_MODE` after manifest preview; a stale preview mode
+can conflict with the selected live transport. Recreate only the API after changes:
+
+```sh
+docker compose up -d --no-deps --force-recreate example-gtm-agents-api
+```
+
+Also link the verified Slack sender against the Compose database, rather than a
+separate Cargo/SQLite store:
+
+```sh
+docker compose exec example-gtm-agents-api gtm-agents link-slack-user gtm U_EXAMPLE
+```
+
+Use your verified member ID. The link authorizes that member as this local demo's
+owner; do not link arbitrary senders. Replies appear **in the thread under the
+original DM**. Check for a reply/thread badge rather than only new top-level
+messages. A healthy API or successful direct Gemini call alone does not prove
+Slack event receipt, sender authorization or reply delivery.
 
 ## Compose
 
@@ -226,6 +309,7 @@ Run these commands from the repository root. Compose reads the root `.env`.
 
 ```sh
 test -f .env || cp .env.example .env
+# Set GEMINI_API_KEY in the private .env file before startup.
 docker compose up --build -d --wait
 curl --fail http://127.0.0.1:3600/health
 ```
@@ -233,7 +317,10 @@ curl --fail http://127.0.0.1:3600/health
 This starts the current Rust GTM API and its PostgreSQL database. The API
 waits for PostgreSQL, stores runs and Slack links in a named volume, and
 publishes its HTTP port on loopback. PostgreSQL has no published host port.
-The default API token is `agent360-local-demo-only` for offline development.
+The API selects Gemini/Flash-Lite by default and fails preflight without
+`GEMINI_API_KEY`. Set `AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` in `.env` for
+a credential-free offline API. Slack remains separately configured (fixture by
+default). The default local development API token is `agent360-local-demo-only`.
 If port 3600 is already occupied by an older stack, set
 `AGENT360_GTM_AGENTS_API_PORT=3602` in your root `.env` or on the startup command.
 

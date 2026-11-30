@@ -93,15 +93,26 @@ impl SlackManifestConfig {
             .chars()
             .take(constants::SLACK_MANIFEST_DESCRIPTION_LIMIT)
             .collect();
-        // Use a distinct bot display name to avoid reserved usernames such as Slack's own names.
+        // Respect the registered display name, with a safe prefix for reserved/empty usernames.
+        let username: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        let bot_name = if username.is_empty() || matches!(username.as_str(), "slack" | "slackbot") {
+            format!("Agent360 {name}")
+        } else {
+            name.clone()
+        };
         let mut manifest = json!({
             "_metadata": {"major_version": 1},
             "display_information": {"name": name.trim_end(), "description": description.trim_end()},
             "features": {
-                "bot_user": {"display_name": format!("Agent360 {name}")},
-                "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false}
+                "bot_user": {"display_name": bot_name},
+                "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false, "agent_tasks_enabled": false},
+                "agent_view": {"agent_description": description.trim_end()}
             },
-            "oauth_config": {"scopes": {"bot": [constants::SLACK_DM_HISTORY_SCOPE, constants::SLACK_WRITE_SCOPE]}},
+            "oauth_config": {"scopes": {"bot": [constants::SLACK_DM_HISTORY_SCOPE, constants::SLACK_WRITE_SCOPE, "assistant:write"]}},
             "settings": {
                 "socket_mode_enabled": self.is_socket(),
                 "event_subscriptions": {"bot_events": [constants::SLACK_DM_EVENT]},

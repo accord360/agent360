@@ -84,9 +84,9 @@ The redundant standalone CLI and server crates have been removed.
 | `agent360-runtime` | Executor-based lifecycle and bounded checkpointed graph execution |
 | `agent360-application` | Application registry, typed settings and dispatch across workflow and executor contracts |
 | `agent360-storage` | Memory, SQLite and PostgreSQL run/state adapters |
-| `agent360-providers` | Deterministic echo fixture implementing the provider boundary |
+| `agent360-providers` | OpenAI, Anthropic and Gemini HTTP adapters plus deterministic Echo fixture |
 | `agent360-echo-agent` | Credential-free `agent360 demo`, CLI/API launch and relocated end-to-end checks |
-| `agent360-gtm-agents` | Runnable offline `gtm-agents` application showing the public root |
+| `agent360-gtm-agents` | GTM/HR application with offline fixtures and configured low-cost Gemini path |
 | `agent360-studio` | Connection settings and run summary view data for the future GPUI client; library only |
 
 Core provides the neutral executor and storage contracts. The application layer
@@ -119,9 +119,12 @@ for local terminal commands. The [GTM agents app](../apps/examples/gtm-agents/RE
 shows both modes and Compose; the [workflow lab](../apps/examples/workflow-lab/README.md)
 shows Python, parallel joins, a custom loop and approval across process restarts.
 
-The default fixture still needs no credentials. Real model providers, token
-streaming, cancellation, GPUI, distributed leases/workers and the managed control
-plane are not implemented. SSE streams committed execution events. Process tasks
+The default fixture still needs no credentials. OpenAI, Anthropic and Gemini
+implement the common synchronous model interface; see [PROVIDERS.md](PROVIDERS.md)
+for configuration, inference controls, source migration and offline acceptance.
+Token streaming, cancellation, GPUI, distributed leases/workers and the managed
+control plane are not implemented. SSE streams committed execution events plus separate transient agent-status
+frames during live chat. Slack uses native thinking status with separate final answers; CLI activity uses stderr; see [PROVIDERS.md](PROVIDERS.md#visible-activity-during-chat). Process tasks
 are trusted code, not a sandbox. External effects require application-enforced
 idempotency or explicit reconciliation. DB adapters do not prove production
 failover or arbitrary exactly-once side effects. Native Slack HTTP Events,
@@ -162,5 +165,6 @@ AGENT360_TEST_POSTGRES='host=127.0.0.1 port=5432 user=... password=... dbname=..
 ```
 
 Local tests exercise native Slack Socket Mode and HTTP fixtures. The GTM Compose
-stack starts the current Rust API with private PostgreSQL storage and offers an
+stack starts the current Rust API with private PostgreSQL storage, defaults its
+GTM/HR models to Gemini Flash-Lite (requires GEMINI_API_KEY), and offers an
 opt-in ngrok profile for signed HTTP callbacks. See the GTM README for commands.

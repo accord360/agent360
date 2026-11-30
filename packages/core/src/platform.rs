@@ -49,6 +49,9 @@ pub trait StateStore: Send + Sync {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Invocation {
+    /// Live observer; deliberately excluded from persisted invocation state.
+    #[serde(skip)]
+    pub progress: Option<std::sync::Arc<dyn crate::ProgressSink>>,
     #[serde(skip)]
     pub trace: Option<crate::telemetry::TraceContext>,
     #[serde(default)]

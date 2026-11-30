@@ -16,21 +16,10 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    System,
-    User,
-    Assistant,
-    Tool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Message {
-    pub role: Role,
-    pub content: String,
-    pub tool_name: Option<String>,
-}
+mod progress;
+pub use progress::*;
+mod model;
+pub use model::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
@@ -39,28 +28,9 @@ pub struct ToolDefinition {
     pub input_schema: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelRequest {
-    pub model: String,
-    pub messages: Vec<Message>,
-    pub tools: Vec<ToolDefinition>,
-    /// Explicit provider-specific options; never store credentials here.
-    pub extensions: Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ModelResponse {
-    Text { text: String },
-    ToolCall { name: String, arguments: Value },
-}
-
-/// Synchronous text-only bootstrap interface; streaming and async are deferred.
-pub trait ModelProvider: Send + Sync {
-    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse>;
-}
-
 pub trait Tool: Send + Sync {
+    /// Validate without effects before a batch starts.
+    fn validate_input(&self, arguments: &Value) -> Result<()>;
     fn definition(&self) -> ToolDefinition;
     /// Optional output schema for authoring and tooling metadata.
     fn output_schema(&self) -> Option<Value> {

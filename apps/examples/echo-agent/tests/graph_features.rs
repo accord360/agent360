@@ -52,6 +52,9 @@ impl McpServer for Mcp {
 }
 struct EchoTool;
 impl Tool for EchoTool {
+    fn validate_input(&self, _: &serde_json::Value) -> Result<()> {
+        Ok(())
+    }
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "echo".into(),
@@ -65,10 +68,8 @@ impl Tool for EchoTool {
 }
 struct Model;
 impl ModelProvider for Model {
-    fn complete(&self, _: &ModelRequest) -> Result<ModelResponse> {
-        Ok(ModelResponse::Text {
-            text: "model fixture".into(),
-        })
+    fn complete(&self, _: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
+        Ok(ModelResponse::text("fixture", "model fixture"))
     }
 }
 #[test]
@@ -135,7 +136,7 @@ fn typed_config_tools_models_mcp_nested_graphs_and_startup_validation() {
         app.run_workflow("model", "model", Value::Null, Invocation::default())
             .unwrap()
             .output,
-        Some(json!({"type":"text","text":"model fixture"}))
+        Some(serde_json::to_value(ModelResponse::text("fixture", "model fixture")).unwrap())
     );
     app.run_workflow("mcp", "mcp", json!(4), Invocation::default())
         .unwrap();

@@ -65,6 +65,7 @@ dependencies = [
 name = "agent360-gtm-agents"
 version = "0.1.0"
 dependencies = [
+ "agent360-providers",
  "agent360-sdk",
  "serde",
  "serde_json",
@@ -83,7 +84,11 @@ dependencies = [
 name = "agent360-providers"
 version = "0.1.0"
 dependencies = [
+ "agent360-application",
  "agent360-core",
+ "agent360-storage",
+ "reqwest",
+ "serde",
  "serde_json",
 ]
 

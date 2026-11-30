@@ -1,6 +1,6 @@
 //! Agent360-owned bounded model/tool loop; no persistence or recovery claims.
 use agent360_core::{
-    Error, Executor, Message, ModelProvider, ModelRequest, ModelResponse, Result, Role, Tool,
+    ContentBlock, Error, Executor, Message, ModelProvider, ModelRequest, Result, Role, Tool,
 };
 
 #[derive(Debug, Clone)]
@@ -11,6 +11,7 @@ pub struct Agent {
     pub instructions: String,
     pub model: String,
     pub max_model_calls: usize,
+    pub model_options: Box<agent360_core::GenerationOptions>,
     pub policy: crate::AgentPolicy,
 }
 impl Agent {
@@ -25,8 +26,13 @@ impl Agent {
             instructions: instructions.into(),
             model: model.into(),
             max_model_calls: 8,
+            model_options: Default::default(),
             policy: crate::AgentPolicy::default(),
         }
+    }
+    pub fn with_model_options(mut self, options: agent360_core::GenerationOptions) -> Self {
+        self.model_options = Box::new(options);
+        self
     }
     pub fn with_policy(mut self, policy: crate::AgentPolicy) -> Self {
         self.policy = policy;
@@ -63,26 +69,14 @@ impl Executor for AgentLoop<'_> {
         input: &str,
         context: &agent360_core::Invocation,
     ) -> Result<String> {
-        execute_with_trace(
-            self.agent,
-            self.provider,
-            self.tools,
-            input,
-            context.trace.as_ref(),
-        )
+        execute_report_with_context(self.agent, self.provider, self.tools, input, context).result
     }
     fn execute_report(
         &self,
         input: &str,
         context: &agent360_core::Invocation,
     ) -> agent360_core::ExecutionReport {
-        execute_report(
-            self.agent,
-            self.provider,
-            self.tools,
-            input,
-            context.trace.as_ref(),
-        )
+        execute_report_with_context(self.agent, self.provider, self.tools, input, context)
     }
     fn execute(&self, input: &str) -> Result<String> {
         execute(self.agent, self.provider, self.tools, input)
@@ -116,7 +110,32 @@ pub fn execute_report(
     input: &str,
     context: Option<&agent360_core::telemetry::TraceContext>,
 ) -> agent360_core::ExecutionReport {
-    use agent360_core::telemetry;
+    let invocation = agent360_core::Invocation {
+        trace: context.cloned(),
+        ..Default::default()
+    };
+    execute_report_with_context(agent, provider, tools, input, &invocation)
+}
+
+pub fn execute_report_with_context(
+    agent: &Agent,
+    provider: &dyn ModelProvider,
+    tools: &[&dyn Tool],
+    input: &str,
+    invocation: &agent360_core::Invocation,
+) -> agent360_core::ExecutionReport {
+    use agent360_core::{AgentPhase, AgentProgress, telemetry};
+    let context = invocation.trace.as_ref();
+    let emit = |phase, tool: Option<&str>| {
+        if let Some(sink) = &invocation.progress {
+            sink.emit(AgentProgress {
+                agent: agent.name.clone(),
+                phase,
+                tool: tool.map(str::to_owned),
+            });
+        }
+    };
+    emit(AgentPhase::Started, None);
     let mut execution = context
         .map(|c| telemetry::Operation::continue_from(telemetry::AGENT, c))
         .unwrap_or_else(|| telemetry::Operation::start(telemetry::AGENT));
@@ -132,70 +151,100 @@ pub fn execute_report(
                 return Err(Error(format!("duplicate tool: {}", definition.name)));
             }
         }
-        let mut request = ModelRequest {
-            model: agent.model.clone(),
-            messages: vec![
-                Message {
-                    role: Role::System,
-                    content: agent.instructions.clone(),
-                    tool_name: None,
-                },
-                Message {
-                    role: Role::User,
-                    content: input.into(),
-                    tool_name: None,
-                },
+        let mut request = ModelRequest::new(
+            &agent.model,
+            vec![
+                Message::text(Role::System, &agent.instructions),
+                Message::text(Role::User, input),
             ],
-            tools: definitions,
-            extensions: Default::default(),
-        };
-        for _ in 0..agent.max_model_calls {
+        );
+        request.tools = definitions;
+        request.options = (*agent.model_options).clone();
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for turn in 0..agent.max_model_calls {
+            emit(
+                if turn == 0 {
+                    AgentPhase::ModelStarted
+                } else {
+                    AgentPhase::PreparingResponse
+                },
+                None,
+            );
             let response = {
                 let mut signal = execution.child(telemetry::MODEL);
                 let result = provider.complete(&request)?;
+                result.validate(provider.descriptor().id)?;
                 signal.success();
                 result
             };
-            match response {
-                ModelResponse::Text { text } => {
-                    execution.success();
-                    return Ok(text);
+            let calls: Vec<_> = response
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    } => Some((id.clone(), name.clone(), arguments.clone())),
+                    _ => None,
+                })
+                .collect();
+            if calls.is_empty() {
+                let text = response.final_text()?;
+                execution.success();
+                return Ok(text);
+            }
+            // Validate the full batch before performing the first effect.
+            let mut indices = Vec::new();
+            for (id, name, arguments) in &calls {
+                if !seen_ids.insert(id.clone()) {
+                    return Err(Error("duplicate tool call ID".into()));
                 }
-                ModelResponse::ToolCall { name, arguments } => {
-                    let index = request
-                        .tools
-                        .iter()
-                        .position(|tool| tool.name == name)
-                        .ok_or_else(|| Error(format!("unknown tool: {name}")))?;
-                    request.messages.push(Message {
-                        role: Role::Assistant,
-                        content: arguments.to_string(),
-                        tool_name: Some(name.clone()),
-                    });
-                    let output = {
-                        let mut signal = execution.child(telemetry::TOOL);
-                        let result = tools[index].invoke(arguments.clone());
-                        history.push(agent360_core::ToolExchange {
-                            call_id: format!("call-{}", history.len() + 1),
-                            tool: name.clone(),
-                            arguments,
-                            result: result.as_ref().ok().cloned(),
-                            error: result.as_ref().err().map(ToString::to_string),
-                        });
-                        let output = result?;
-                        signal.success();
-                        output
-                    };
-                    request.messages.push(Message {
-                        role: Role::Tool,
-                        content: output.to_string(),
-                        tool_name: Some(name),
-                    });
-                }
+                let index = request
+                    .tools
+                    .iter()
+                    .position(|t| t.name == *name)
+                    .ok_or_else(|| Error(format!("unknown tool: {name}")))?;
+                tools[index].validate_input(arguments)?;
+                indices.push(index);
+            }
+            request.messages.push(response.assistant_message());
+            for ((id, name, arguments), index) in calls.into_iter().zip(indices) {
+                emit(AgentPhase::ToolStarted, Some(&name));
+                let mut signal = execution.child(telemetry::TOOL);
+                let result = tools[index].invoke(arguments.clone());
+                emit(
+                    if result.is_ok() {
+                        AgentPhase::ToolSucceeded
+                    } else {
+                        AgentPhase::ToolFailed
+                    },
+                    Some(&name),
+                );
+                history.push(agent360_core::ToolExchange {
+                    call_id: id.clone(),
+                    tool: name.clone(),
+                    arguments,
+                    result: result.as_ref().ok().cloned(),
+                    error: result.as_ref().err().map(ToString::to_string),
+                });
+                let output = result?;
+                signal.success();
+                request
+                    .messages
+                    .push(Message::tool_result(id, name, output));
             }
         }
         Err(Error("model call limit reached".into()))
     })();
+    emit(
+        if result.is_ok() {
+            AgentPhase::Completed
+        } else {
+            AgentPhase::Failed
+        },
+        None,
+    );
     agent360_core::ExecutionReport {
         result,
         tools: history,

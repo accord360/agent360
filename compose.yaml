@@ -30,6 +30,9 @@ services:
         condition: service_healthy
         restart: true
     environment:
+      AGENT360_EXAMPLE_MODEL_PROVIDER: "${AGENT360_EXAMPLE_MODEL_PROVIDER:-gemini}"
+      AGENT360_EXAMPLE_MODEL: "${AGENT360_EXAMPLE_MODEL:-gemini-3.1-flash-lite}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       AGENT360_EXAMPLE_TOKEN: "${AGENT360_EXAMPLE_TOKEN:-agent360-local-demo-only}"
       AGENT360_LOG_LEVEL: "${AGENT360_LOG_LEVEL:-info}"
       AGENT360_LOG_FORMAT: "${AGENT360_LOG_FORMAT:-text}"

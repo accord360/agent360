@@ -1,5 +1,27 @@
 use std::process::Command;
 #[test]
+fn terminal_progress_uses_stderr_and_keeps_the_answer_on_stdout() {
+    let result = Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
+        .args(["start-cli", "agent", "gtm", "Qualify Acme"])
+        .env("AGENT360_EXAMPLE_MODEL_PROVIDER", "fixture")
+        .env_remove("AGENT360_EXAMPLE_POSTGRES_HOST")
+        .env_remove("AGENT360_EXAMPLE_DB")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let answer = String::from_utf8(result.stdout).unwrap();
+    let status = String::from_utf8(result.stderr).unwrap();
+    assert!(answer.contains("750"));
+    assert!(!answer.contains("Working on your request"));
+    assert!(!answer.contains("Using "));
+    assert!(status.contains("Working on your request"));
+    assert!(status.contains("Using "));
+    assert!(status.contains("Preparing your response"));
+    assert!(status.contains("Completed."));
+    assert!(!status.contains("\x1b[")); // Redirected stderr is plain text.
+}
+
+#[test]
 fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
     let path =
         std::env::temp_dir().join(format!("gtm-agents-terminal-{}.sqlite", std::process::id()));
@@ -7,6 +29,7 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
         let result = Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
             .args(args)
             .env("AGENT360_EXAMPLE_DB", &path)
+            .env("AGENT360_EXAMPLE_MODEL_PROVIDER", "fixture")
             .env_remove("AGENT360_EXAMPLE_POSTGRES_HOST")
             .output()
             .unwrap();
@@ -50,4 +73,38 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
         .contains("gtm-flow")
     );
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn gemini_mode_preflights_credentials_and_lists_agents_without_model_calls() {
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gtm-agents"));
+        cmd.args(["start-cli", "list", "agents"])
+            .env("AGENT360_EXAMPLE_MODEL_PROVIDER", "gemini")
+            .env_remove("AGENT360_EXAMPLE_MODEL")
+            .env_remove("AGENT360_EXAMPLE_DB")
+            .env_remove("AGENT360_EXAMPLE_POSTGRES_HOST");
+        cmd
+    };
+    let missing = command().env_remove("GEMINI_API_KEY").output().unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("GEMINI_API_KEY"));
+    let valid = command()
+        .env("GEMINI_API_KEY", "offline-fixture-key")
+        .output()
+        .unwrap();
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    assert_eq!(String::from_utf8(valid.stdout).unwrap(), "gtm\nhr\n");
+    assert!(!String::from_utf8_lossy(&valid.stderr).contains("offline-fixture-key"));
+    let invalid = command()
+        .env("GEMINI_API_KEY", "offline-fixture-key")
+        .env("AGENT360_EXAMPLE_MODEL_PROVIDER", "typo")
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("offline-fixture-key"));
 }

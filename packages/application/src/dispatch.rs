@@ -1,7 +1,7 @@
 use crate::{Application, ComponentKind, constants};
 use agent360_core::{
-    Error, Invocation, Message, ModelRequest, ModelResponse, Result, Role, RunStatus, RunStore,
-    StateStore, telemetry,
+    Error, Invocation, Message, ModelRequest, Result, Role, RunStatus, RunStore, StateStore,
+    telemetry,
 };
 use agent360_runtime::graph::GraphRun;
 use serde::{Deserialize, Serialize};
@@ -465,7 +465,16 @@ impl<S: RunStore> Application<'_, S> {
         caller: &VerifiedCaller,
         trusted_traceparent: Option<&str>,
     ) -> Result<DispatchResult> {
-        self.dispatch_mode(event, caller, trusted_traceparent, false)
+        self.dispatch_mode(event, caller, trusted_traceparent, false, None)
+    }
+    pub fn dispatch_with_progress(
+        &self,
+        event: IncomingEvent,
+        caller: &VerifiedCaller,
+        trusted_traceparent: Option<&str>,
+        progress: std::sync::Arc<dyn agent360_core::ProgressSink>,
+    ) -> Result<DispatchResult> {
+        self.dispatch_mode(event, caller, trusted_traceparent, false, Some(progress))
     }
     /// Durably accept a delivery without executing task code, suitable for fast transport ACK.
     pub fn enqueue_event(
@@ -474,7 +483,7 @@ impl<S: RunStore> Application<'_, S> {
         caller: &VerifiedCaller,
         trusted_traceparent: Option<&str>,
     ) -> Result<DispatchResult> {
-        self.dispatch_mode(event, caller, trusted_traceparent, true)
+        self.dispatch_mode(event, caller, trusted_traceparent, true, None)
     }
     fn dispatch_mode(
         &self,
@@ -482,6 +491,7 @@ impl<S: RunStore> Application<'_, S> {
         caller: &VerifiedCaller,
         trusted_traceparent: Option<&str>,
         enqueue_only: bool,
+        progress: Option<std::sync::Arc<dyn agent360_core::ProgressSink>>,
     ) -> Result<DispatchResult> {
         self.validate()?;
         if event.event_id.trim().is_empty() {
@@ -656,6 +666,7 @@ impl<S: RunStore> Application<'_, S> {
         }
         let canonical_user = self.ensure_user(caller)?;
         let context = Invocation {
+            progress,
             user_id: Some(canonical_user.id.clone()),
             trace: Some(signal.context()),
             application: self.settings.application.clone(),
@@ -1068,12 +1079,10 @@ impl<S: RunStore> Application<'_, S> {
                 } else {
                     let mut model_signal = execution.child(telemetry::MODEL);
                     let response=self.providers.get(provider).ok_or_else(||Error("router provider missing".into()))?.complete(&ModelRequest{
-                        model:model.clone(),messages:vec![Message{role:Role::System,content:format!("{}\nSelect one allowed agent and selected context as JSON: {:?}", component.agent.as_ref().map(|agent| agent.instructions.as_str()).unwrap_or(""), policy.allowed_subagents),tool_name:None},Message{role:Role::User,content:selected,tool_name:None}],tools:vec![],extensions:Value::Null})?;
-                    let ModelResponse::Text { text } = response else {
-                        return Err(Error(
-                            "router requires a single structured text selection".into(),
-                        ));
-                    };
+                        model:model.clone(),messages:vec![Message::text(Role::System,format!("{}\nSelect one allowed agent and selected context as JSON: {:?}", component.agent.as_ref().map(|agent| agent.instructions.as_str()).unwrap_or(""), policy.allowed_subagents)),Message::text(Role::User,selected)],tools:vec![],options: Default::default(), extensions:Value::Null})?;
+                    let text = response
+                        .final_text()
+                        .map_err(|_| Error("router requires successful final text".into()))?;
                     let choice: Choice =
                         serde_json::from_str(&text).map_err(|e| Error(e.to_string()))?;
                     if !policy.allowed_subagents.contains(&choice.target) {

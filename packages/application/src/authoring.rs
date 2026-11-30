@@ -70,6 +70,9 @@ struct ToolSchema {
 }
 
 impl Tool for ToolSchema {
+    fn validate_input(&self, arguments: &serde_json::Value) -> Result<()> {
+        self.tool.validate_input(arguments)
+    }
     fn definition(&self) -> ToolDefinition {
         self.tool.definition()
     }

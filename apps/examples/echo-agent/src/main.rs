@@ -43,6 +43,7 @@ fn run() -> Result<()> {
             provider: Arc::new(EchoProvider),
             tools: vec![echo::register().1],
             max_model_calls: 8,
+            model_options: Default::default(),
             policy: agent360_sdk::AgentPolicy::default(),
         }));
         Ok(())

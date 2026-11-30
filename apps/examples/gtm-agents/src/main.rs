@@ -1,4 +1,4 @@
-//! Offline gtm application with CLI and API entry points.
+//! GTM application with offline fixtures and an opt-in Gemini model path.
 
 mod agents;
 mod application;

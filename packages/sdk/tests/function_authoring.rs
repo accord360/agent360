@@ -54,17 +54,20 @@ fn call_tool(input: Request, context: &StepContext<'_>) -> Result<Response> {
 
 struct Provider;
 impl ModelProvider for Provider {
-    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
+    fn complete(&self, request: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
         let message = request.messages.last().unwrap();
         if matches!(message.role, agent360_sdk::Role::User) {
-            Ok(ModelResponse::ToolCall {
-                name: "double".into(),
-                arguments: json!({"value":3}),
-            })
+            Ok(ModelResponse::tool_call(
+                "fixture",
+                "call-1",
+                "double",
+                json!({"value":3}),
+            ))
         } else {
-            Ok(ModelResponse::Text {
-                text: format!("result: {}", message.content),
-            })
+            Ok(ModelResponse::text(
+                "fixture",
+                format!("result: {}", message.text_content()),
+            ))
         }
     }
 }
@@ -91,6 +94,7 @@ fn agent_options() -> AgentOptions {
         provider: Arc::new(Provider),
         tools: vec![double::register().1],
         max_model_calls: 3,
+        model_options: Default::default(),
         policy: agent360_sdk::AgentPolicy::default(),
     }
 }

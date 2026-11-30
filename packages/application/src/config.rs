@@ -569,19 +569,20 @@ impl<S: RunStore> StepHost for Application<'_, S> {
             ComponentCall::Model { provider, model } => {
                 let request = ModelRequest {
                     model: model.clone(),
-                    messages: vec![Message {
-                        role: Role::User,
-                        content: input
+                    messages: vec![Message::text(
+                        Role::User,
+                        input
                             .as_str()
                             .map(str::to_owned)
                             .unwrap_or_else(|| input.to_string()),
-                        tool_name: None,
-                    }],
+                    )],
                     tools: vec![],
+                    options: Default::default(),
                     extensions: Value::Null,
                 };
-                serde_json::to_value(self.providers[provider].complete(&request)?)
-                    .map_err(|e| Error(e.to_string()))?
+                let response = self.providers[provider].complete(&request)?;
+                response.validate(self.providers[provider].descriptor().id)?;
+                serde_json::to_value(response).map_err(|e| Error(e.to_string()))?
             }
             ComponentCall::Workflow { key } => {
                 let mut child = context.clone();

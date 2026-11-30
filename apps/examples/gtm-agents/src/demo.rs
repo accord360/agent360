@@ -10,7 +10,7 @@ pub(crate) fn run<S: RunStore>(mut app: Application<'_, S>, caller: &VerifiedCal
     slack::bind_fixture(&app, caller)?;
     // Optional escape hatch, deliberately separate from ordinary app configuration.
     app.register_executor("gtm-note", GtmNote)?;
-    println!("Agent360 offline GTM agents application (scripted fixture)");
+    println!("Agent360 GTM agents application (configured model provider)");
     for component in app.components() {
         println!("  {} ({:?})", component.key, component.kind);
     }

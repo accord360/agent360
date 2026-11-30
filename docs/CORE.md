@@ -54,3 +54,59 @@ Versioned workflow execution adds checkpoints, explicit routing/parallel joins,
 approvals and effect reconciliation. See [APPLICATION.md](APPLICATION.md) for
 contracts and limits. In-memory storage is ephemeral. SQL stores and local recovery
 tests do not establish production failover or arbitrary exactly-once external effects.
+
+## Common model contracts and source migration
+
+All model providers implement the core synchronous `ModelProvider` trait.
+[Provider usage and coverage](PROVIDERS.md) documents OpenAI, Anthropic, Gemini,
+Echo, shared options, inference controls, safe configuration and offline evidence.
+
+The initial model contract has changed before stable compatibility guarantees:
+
+- `complete` returns `ModelResult<ModelResponse>` with typed safe `ProviderError`;
+  executor/application code converts it to the existing core Error with `?`.
+- Replace `Message { role, content: String, tool_name }` with `Message::text` or
+  ordered ContentBlock values. Use `text_content()` for fixture text extraction.
+- Replace exclusive `ModelResponse::Text`/`ToolCall` variants with
+  `ModelResponse::text(model, text)` / `tool_call(model, id, name, arguments)` or a
+  response envelope. `final_text()` rejects pending calls and unsuccessful finishes.
+- `ModelRequest` gains typed `options`; `ModelRequest::new(model, messages)` supplies
+  defaults. `Agent::with_model_options` and function `AgentOptions.model_options`
+  configure the same properties, including reasoning effort and thinking.
+- Implement side-effect-free `Tool::validate_input(&Value)` in custom tools.
+  TypedTool supplies Serde validation. The loop prevalidates a whole batch before
+  effects; dynamic failures still stop the batch without rolling back earlier calls.
+- `descriptor()` and `reasoning_capabilities(model)` have conservative defaults for
+  custom providers; override them when publishing additional support.
+
+Direct workflow model tasks now serialize the normalized envelope (`model`,
+`content`, `finish_reason`, `usage`, `response_id`, `continuation`), rather than the
+old tagged single-response enum. Consumers must migrate that output shape; routers
+consume successful final text only. Existing application conversation records and
+lifecycle snapshots keep their string/storage shapes. They are not automatically
+converted into resumable native provider transcripts. Do not resume in-flight
+provider turns across incompatible binaries. No stable migration guarantee is implied.
+
+## Agent lifecycle progress
+
+Core `AgentProgress`/`AgentPhase` and `ProgressSink` describe application status,
+not model thinking text. An optional `Invocation.progress` observer receives
+ordered start/model/tool/preparing-response/completion/failure phases. Events carry
+only the agent and registered tool name; prompts, arguments, results, raw errors
+and opaque provider continuation are excluded. The observer is not serialized.
+
+`AgentLoop`, owned agents and function `AgentContext::complete` propagate the
+observer. `execute_report_with_context` supports direct SDK use, and
+`Application::dispatch_with_progress` attaches an observer to a scoped chat.
+Already-enqueued workflows restore the current observer after loading stored
+context. Custom executors can emit the same events. Observers must not panic;
+built-in transport failures do not change execution results or retry tools.
+
+Progress completion means the model loop produced final text. The transport's
+final result remains authoritative, including later handler/serialization failure.
+Existing trace-only execution helpers retain their behavior without an observer.
+
+Surface rendering stays in adapters: Slack uses native thinking labels and separate
+final replies, CLI uses stderr activity and stdout results, and live web SSE
+includes explicit activity state. No frontend or private reasoning display is
+implied by the common progress contract.

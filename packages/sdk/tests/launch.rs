@@ -178,7 +178,7 @@ impl agent360_sdk::ModelProvider for NeverCalledProvider {
     fn complete(
         &self,
         _: &agent360_sdk::ModelRequest,
-    ) -> agent360_sdk::Result<agent360_sdk::ModelResponse> {
+    ) -> agent360_sdk::ModelResult<agent360_sdk::ModelResponse> {
         panic!("channel permissions must not start a provider or transport")
     }
 }

@@ -2,7 +2,9 @@
 //! Custom executor authors can depend on agent360-core without this crate.
 pub use agent360_core::{Error, Executor, ModelProvider, Result, Tool, ToolDefinition, TypedTool};
 mod model_loop;
-pub use model_loop::{Agent, AgentLoop, execute, execute_report, execute_with_trace};
+pub use model_loop::{
+    Agent, AgentLoop, execute, execute_report, execute_report_with_context, execute_with_trace,
+};
 
 mod application;
 pub use application::{Application, ComponentInfo, ComponentKind};

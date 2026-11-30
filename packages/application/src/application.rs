@@ -34,12 +34,12 @@ impl Executor for RegisteredAgent<'_> {
         input: &str,
         context: &agent360_core::Invocation,
     ) -> agent360_core::ExecutionReport {
-        crate::model_loop::execute_report(
+        crate::model_loop::execute_report_with_context(
             &self.agent,
             self.provider,
             &self.tools,
             input,
-            context.trace.as_ref(),
+            context,
         )
     }
     fn execute_with_context(
@@ -47,13 +47,14 @@ impl Executor for RegisteredAgent<'_> {
         input: &str,
         context: &agent360_core::Invocation,
     ) -> Result<String> {
-        crate::model_loop::execute_with_trace(
+        crate::model_loop::execute_report_with_context(
             &self.agent,
             self.provider,
             &self.tools,
             input,
-            context.trace.as_ref(),
+            context,
         )
+        .result
     }
     fn execute(&self, input: &str) -> Result<String> {
         execute(&self.agent, self.provider, &self.tools, input)
@@ -299,12 +300,12 @@ impl Executor for OwnedAgent {
         context: &agent360_core::Invocation,
     ) -> agent360_core::ExecutionReport {
         let tools: Vec<_> = self.tools.iter().map(|t| t.as_ref()).collect();
-        crate::model_loop::execute_report(
+        crate::model_loop::execute_report_with_context(
             &self.agent,
             self.provider.as_ref(),
             &tools,
             input,
-            context.trace.as_ref(),
+            context,
         )
     }
     fn execute(&self, input: &str) -> Result<String> {
@@ -316,12 +317,13 @@ impl Executor for OwnedAgent {
         context: &agent360_core::Invocation,
     ) -> Result<String> {
         let tools: Vec<_> = self.tools.iter().map(|t| t.as_ref()).collect();
-        crate::model_loop::execute_with_trace(
+        crate::model_loop::execute_report_with_context(
             &self.agent,
             self.provider.as_ref(),
             &tools,
             input,
-            context.trace.as_ref(),
+            context,
         )
+        .result
     }
 }

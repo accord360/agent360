@@ -249,7 +249,8 @@ pub fn run_graph(
     graph.validate()?;
     graph.input.validate(&input)?;
     let scope = format!("execution:{}", context.application);
-    let (revision, run) = if let Some(saved) = store.load(&scope, id)? {
+    let progress = context.progress.clone();
+    let (revision, mut run) = if let Some(saved) = store.load(&scope, id)? {
         let run: GraphRun =
             serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
         if run.schema_version != 1
@@ -291,6 +292,7 @@ pub fn run_graph(
         )?;
         (rev, run)
     };
+    run.context.progress = progress;
     if run.status == RunStatus::Succeeded {
         trace.success();
         return Ok(run);

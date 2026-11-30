@@ -29,7 +29,7 @@ struct CountingProvider {
     calls: Cell<usize>,
 }
 impl ModelProvider for CountingProvider {
-    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
+    fn complete(&self, request: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
         self.calls.set(self.calls.get() + 1);
         EchoProvider.complete(request)
     }

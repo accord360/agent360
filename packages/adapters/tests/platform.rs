@@ -29,11 +29,12 @@ struct Provider {
     seen: Mutex<Vec<Vec<Message>>>,
 }
 impl ModelProvider for Provider {
-    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
+    fn complete(&self, request: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
         self.seen.lock().unwrap().push(request.messages.clone());
-        Ok(ModelResponse::Text {
-            text: format!("reply:{}", request.messages.last().unwrap().content),
-        })
+        Ok(ModelResponse::text(
+            "fixture",
+            format!("reply:{}", request.messages.last().unwrap().text_content()),
+        ))
     }
 }
 fn flow(id: &str, target: &str) -> Graph {
@@ -580,20 +581,20 @@ struct ToolProvider {
     seen: Mutex<Vec<Vec<Message>>>,
 }
 impl ModelProvider for ToolProvider {
-    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
+    fn complete(&self, request: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
         self.seen.lock().unwrap().push(request.messages.clone());
         if matches!(
             request.messages.last().unwrap().role,
             agent360_core::Role::Tool
         ) {
-            return Ok(ModelResponse::Text {
-                text: "Qualified Acme".into(),
-            });
+            return Ok(ModelResponse::text("fixture", "Qualified Acme"));
         }
-        Ok(ModelResponse::ToolCall {
-            name: "lookup".into(),
-            arguments: json!({"customer":"Acme","private_token":"do-not-retain"}),
-        })
+        Ok(ModelResponse::tool_call(
+            "fixture",
+            "call-1",
+            "lookup",
+            json!({"customer":"Acme","private_token":"do-not-retain"}),
+        ))
     }
 }
 #[test]
@@ -681,7 +682,7 @@ fn later_turn_has_structured_redacted_tool_pairs_and_long_term_writes_are_explic
     )
     .unwrap();
     let seen = provider.seen.lock().unwrap();
-    let later: Value = serde_json::from_str(&seen[2].last().unwrap().content).unwrap();
+    let later: Value = serde_json::from_str(&seen[2].last().unwrap().text_content()).unwrap();
     let pair = later["history"]
         .as_array()
         .unwrap()
@@ -887,15 +888,16 @@ fn postgres_reopen_users_memory_and_approval_continuation() {
 
 struct RouterModel;
 impl ModelProvider for RouterModel {
-    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
+    fn complete(&self, request: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
         assert!(
             request.messages[0]
-                .content
+                .text_content()
                 .contains("Supervisor personality")
         );
-        Ok(ModelResponse::Text {
-            text: json!({"target":"sales","context":"selected sales context"}).to_string(),
-        })
+        Ok(ModelResponse::text(
+            "fixture",
+            json!({"target":"sales","context":"selected sales context"}).to_string(),
+        ))
     }
 }
 #[test]
@@ -1331,8 +1333,17 @@ async fn slack_manifest_uses_authorized_agent_metadata_and_concrete_transport() 
     );
     assert_eq!(
         manifest["oauth_config"]["scopes"]["bot"],
-        json!(["im:history", "chat:write"])
+        json!(["im:history", "chat:write", "assistant:write"])
     );
+    assert_eq!(
+        manifest["features"]["agent_view"]["agent_description"],
+        "Helps qualify leads."
+    );
+    assert_eq!(
+        manifest["features"]["app_home"]["agent_tasks_enabled"],
+        false
+    );
+    assert!(manifest["features"].get("assistant_view").is_none());
     assert_eq!(
         manifest["settings"]["event_subscriptions"]["bot_events"],
         json!(["message.im"])
@@ -1469,4 +1480,209 @@ async fn agent_connections_generate_distinct_manifests_per_agent_and_application
     );
     task_a.abort();
     task_b.abort();
+}
+
+struct InvalidRouter(ModelResponse);
+impl ModelProvider for InvalidRouter {
+    fn complete(&self, _: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
+        Ok(self.0.clone())
+    }
+}
+#[test]
+fn router_rejects_pending_calls_truncation_refusal_and_malformed_answers_before_dispatch() {
+    use agent360_core::FinishReason;
+    let mut truncated = ModelResponse::text("fixture", r#"{"target":"sales","context":"bad"}"#);
+    truncated.finish_reason = FinishReason::Length;
+    let mut refused = truncated.clone();
+    refused.finish_reason = FinishReason::Refused;
+    for response in [
+        ModelResponse::tool_call("fixture", "a", "echo", json!({})),
+        truncated,
+        refused,
+        ModelResponse::text("fixture", "not json"),
+    ] {
+        let specialist = Arc::new(Provider::default());
+        let mut c = config(Arc::new(MemoryRunStore::default()), specialist.clone());
+        c.providers
+            .push(("router".into(), Arc::new(InvalidRouter(response))));
+        c.agents
+            .iter_mut()
+            .find(|a| a.key() == "hr")
+            .unwrap()
+            .agent_mut()
+            .policy = AgentPolicy {
+            surfaces: BTreeSet::from(["web".into()]),
+            allowed_subagents: BTreeSet::from(["sales".into()]),
+            strategy: AgentStrategy::Router {
+                provider: "router".into(),
+                model: "fixture".into(),
+            },
+            ..Default::default()
+        };
+        let app = Application::from_config(c).unwrap();
+        let result = app.dispatch(
+            event("hr", "web", "invalid-route", "invalid-route-thread"),
+            &VerifiedCaller::new("owner").unwrap(),
+            None,
+        );
+        if let Ok(result) = result {
+            assert_eq!(result.run.status, RunStatus::Failed);
+        }
+        assert!(specialist.seen.lock().unwrap().is_empty());
+    }
+}
+
+struct SlowStatusModel(Arc<(Mutex<bool>, std::sync::Condvar)>);
+impl ModelProvider for SlowStatusModel {
+    fn complete(&self, _: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
+        let (lock, ready) = &*self.0;
+        let guard = lock.lock().unwrap();
+        let (_guard, timeout) = ready
+            .wait_timeout_while(guard, std::time::Duration::from_secs(3), |done| !*done)
+            .unwrap();
+        if timeout.timed_out() {
+            return Err(agent360_core::ProviderError::new(
+                "fixture",
+                agent360_core::ProviderErrorKind::Timeout,
+            ));
+        }
+        Ok(ModelResponse::text("fixture", "Final answer"))
+    }
+}
+#[tokio::test]
+async fn live_chat_status_arrives_before_model_completion_and_precedes_final_result() {
+    use futures_util::StreamExt;
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let model = Arc::new(SlowStatusModel(gate.clone()));
+    let mut c = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    let AgentRegistration::Owned { provider, .. } = &mut c.agents[0] else {
+        panic!("owned fixture")
+    };
+    *provider = model;
+    let app = Arc::new(Application::from_config(c).unwrap());
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let response=router.oneshot(Request::builder().method("POST").uri("/v1/agents/sales/chat/stream").header("content-type","application/json").header("authorization","Bearer fixture").body(Body::from(json!({"event_id":"progress-test","thread":"progress-thread","content":"private prompt"}).to_string())).unwrap()).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let mut body = response.into_body().into_data_stream();
+    let mut text = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while !text.contains("event: agent_status") {
+            text.push_str(std::str::from_utf8(&body.next().await.unwrap().unwrap()).unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    assert!(text.contains("Working on your request"));
+    assert!(!text.contains("event: result"));
+    {
+        let (lock, ready) = &*gate;
+        *lock.lock().unwrap() = true;
+        ready.notify_all();
+    }
+    while let Some(chunk) = body.next().await {
+        text.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
+    }
+    assert!(text.find("\"phase\":\"completed\"").unwrap() < text.find("event: result").unwrap());
+    assert!(text.contains("Final answer"));
+    // Status frames themselves contain neither the prompt nor the final answer.
+    for frame in text
+        .split("\n\n")
+        .filter(|f| f.contains("event: agent_status"))
+    {
+        assert!(!frame.contains("private prompt"));
+        assert!(!frame.contains("Final answer"));
+        if frame.contains("\"phase\":\"completed\"") {
+            assert!(frame.contains("\"active\":false"));
+        } else {
+            assert!(frame.contains("\"active\":true"));
+        }
+    }
+}
+
+#[derive(Default)]
+struct StatusCapture(Mutex<Vec<agent360_core::AgentProgress>>);
+impl agent360_core::ProgressSink for StatusCapture {
+    fn emit(&self, e: agent360_core::AgentProgress) {
+        self.0.lock().unwrap().push(e);
+    }
+}
+#[test]
+fn enqueued_workflow_restores_the_live_observer_instead_of_losing_status_at_storage() {
+    let app = Application::from_config(config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    ))
+    .unwrap();
+    let caller = VerifiedCaller::new("status-owner").unwrap();
+    let event = event("sales", "web", "queued-progress", "queued-progress-thread");
+    app.enqueue_event(event.clone(), &caller, None).unwrap();
+    let capture = Arc::new(StatusCapture::default());
+    let result = app
+        .dispatch_with_progress(event, &caller, None, capture.clone())
+        .unwrap();
+    assert_eq!(result.run.status, RunStatus::Succeeded);
+    let statuses = capture.0.lock().unwrap();
+    assert_eq!(
+        statuses.first().unwrap().phase,
+        agent360_core::AgentPhase::Started
+    );
+    assert_eq!(
+        statuses.last().unwrap().phase,
+        agent360_core::AgentPhase::Completed
+    );
+}
+#[tokio::test]
+async fn disconnecting_status_stream_does_not_cancel_execution() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let mut c = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    let AgentRegistration::Owned { provider, .. } = &mut c.agents[0] else {
+        panic!("owned fixture")
+    };
+    *provider = Arc::new(SlowStatusModel(gate.clone()));
+    let app = Arc::new(Application::from_config(c).unwrap());
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let event = event(
+        "sales",
+        "web",
+        "disconnected-progress",
+        "disconnected-thread",
+    );
+    let response=router.oneshot(Request::builder().method("POST").uri("/v1/agents/sales/chat/stream").header("content-type","application/json").header("authorization","Bearer fixture").body(Body::from(json!({"event_id":event.event_id,"thread":event.thread,"content":event.payload}).to_string())).unwrap()).await.unwrap();
+    drop(response);
+    {
+        let (lock, ready) = &*gate;
+        *lock.lock().unwrap() = true;
+        ready.notify_all();
+    }
+    let caller = VerifiedCaller::new("http-caller").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if app
+                .delivery_run(&event, &caller)
+                .unwrap()
+                .is_some_and(|r| r.status == RunStatus::Succeeded)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }

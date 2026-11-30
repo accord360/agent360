@@ -11,8 +11,8 @@ context: |
   deployments; managed offerings must not require rewritten agents.
   The repository is an initial scaffold, not a completed Phase 1 release.
   Do not treat roadmap capabilities, run status variants or version constants as
-  implemented behavior or settled compatibility guarantees. Real model providers, model-token streaming, cancellation and a GPUI window
-  remain deferred. The active foundation implements bounded workflows, scoped
+  implemented behavior or settled compatibility guarantees. OpenAI, Anthropic and Gemini now have synchronous adapters with offline protocol coverage;
+  see docs/PROVIDERS.md. Model-token streaming, cancellation and a GPUI window remain deferred. The active foundation implements bounded workflows, scoped
   dispatch/memory, SQL state, approvals, recovery and API/CLI startup; consult
   docs/APPLICATION.md and active change tasks for exact limits and verification. Proposals must distinguish observed behavior from new work.
   Keep licensing, providers, platform support and other open product decisions

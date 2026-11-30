@@ -173,8 +173,12 @@ can disable that loop for an external scheduler. Missed ticks use bounded
 catch-up batches and persisted event/cursor deduplication. The host supplies
 an `IdentityVerifier`. Transport configuration belongs to the adapter. The current
 Web adapter selects one configured Web surface/message trigger; named webhook
-paths validate registered trigger keys. SSE streams committed execution events and
-supports cursor replay; this is not model-token streaming.
+paths validate registered trigger keys. SSE streams committed execution events with cursor replay. Live chat additionally
+emits transient `agent_status` frames through the common lifecycle observer; these
+are separate from final content and are not replayed. Slack renders the same
+progress in one updated thread message, replaced by the final answer. See
+[visible activity](PROVIDERS.md#visible-activity-during-chat) for limits. This is
+not model-token streaming.
 
 The Slack adapter offers native Rust HTTP Events/interactivity and Socket Mode.
 HTTP validates signatures, timestamps and the URL challenge. Socket Mode obtains an

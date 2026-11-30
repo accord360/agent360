@@ -80,6 +80,100 @@ propagation, metrics authentication, bounded labels and internal-header spoofing
 ## Scope limits
 
 SQL adapters and container recreation do not establish production failover or
-arbitrary exactly-once effects. Real model providers, model-token streaming,
-cancellation and GPUI remain deferred. Renamed app/graph records are not silently
+arbitrary exactly-once effects. Model providers now have offline protocol coverage
+(see [PROVIDERS.md](PROVIDERS.md)); live provider acceptance remains unverified.
+Model-token streaming, cancellation and GPUI remain deferred. Renamed app/graph records are not silently
 migrated; existing user data and credential values remain preserved.
+
+
+## Shared model providers — November 30, 2026
+
+The `unified-model-providers` change implements one core ModelProvider interface
+with OpenAI Chat Completions, Anthropic Messages and Gemini Developer API adapters.
+Shared inference options expose effort and distinct thinking configuration with
+conservative model profiles and local validation. See [PROVIDERS.md](PROVIDERS.md)
+for supported APIs, configuration, migration and precise limitations.
+
+Offline evidence: formatting/check, locked workspace check, strict all-targets
+Clippy and the locked workspace suite passed (103 tests passed; one opt-in
+PostgreSQL test ignored). Eleven provider integration tests cover native HTTP
+mapping, tool rounds, application registration, direct model tasks, inference
+controls, opaque thinking context, invalid batches, safe failures and transport
+bounds. Three core contract tests cover serialization, history and validation;
+routing regression coverage rejects non-final or malformed selections before dispatch.
+The Echo demo and GTM/workflow help smoke commands passed. Strict OpenSpec
+validation passed all 13 specs/changes. Local fixture tests require permission to
+bind loopback sockets. No paid live provider calls were made; vendor live
+conformance, streaming, async cancellation and production guarantees remain unproved.
+
+## Low-cost Gemini runnable configuration — November 30, 2026
+
+The GTM/HR Compose API now defaults to Gemini `gemini-3.1-flash-lite`, with minimal
+thinking, 1024 output tokens and four model calls per invocation. Direct Cargo
+retains explicit fixture/Gemini selection and defaults to fixtures; Echo remains
+credential-free. Tests verify both agents' real-provider registration, override
+behavior, missing-key preflight and secret-safe CLI listing without model calls.
+The generated environment template and Compose configuration validate. Formatting,
+locked workspace check, strict all-targets Clippy and workspace tests passed:
+106 tests passed; the one opt-in PostgreSQL test remains ignored. Echo and
+GTM/workflow help smoke checks passed; strict OpenSpec validation passed all 13
+items. Official pricing/model/deprecation sources are linked in the GTM README.
+No paid calls, commits, pushes or changes to private credential files were made.
+
+## Main-agent chat progress — November 30, 2026
+
+Common lifecycle events now flow through the annotated main agent, model/tool
+loop and queued workflows. Slack updates one thread message during execution and
+replaces it with the answer or a generic failure. API SSE exposes separate live
+status frames with bounded buffering and explicit overflow notification. These
+events contain phase and tool names, never private reasoning, arguments or results.
+
+Formatting, locked workspace check, strict all-targets Clippy, Echo/help smoke
+checks and workspace tests passed: 119 passed; one opt-in PostgreSQL test ignored.
+Offline fixtures verify ordering, early delivery during a blocked model call,
+workflow observer restoration, disconnects, Slack message replacement, duplicate
+suppression, ambiguous creation and rate-limited terminal cleanup. Strict OpenSpec
+validation passed all 13 items. The Compose API was rebuilt; its required database
+service was started with the existing volume preserved. API health returned 200
+and Slack Socket Mode reported ready with the configured low-cost Gemini model.
+No synthetic Slack message or live model request was sent for this enhancement;
+live visual progress acceptance remains unverified. See [PROVIDERS.md](PROVIDERS.md)
+for transient replay, synchronous delivery and ambiguous-network limitations.
+
+## Native surface indicators — November 30, 2026
+
+Slack now defaults to the native thinking/loading indicator with phase labels and
+separate final replies. Explicit clearing covers success, failure and approval
+pause, with persisted retry windows for rate-limited cleanup. Legacy persisted
+message-mode records retain their original timestamp. CLI activity uses stderr
+while final output stays on stdout; live web SSE includes explicit active state.
+No web chat or GPUI frontend is claimed.
+
+The workspace suite passed 124 tests with one opt-in PostgreSQL test ignored;
+an additional legacy-record migration regression then passed with the adapter
+suite (28 tests). Final formatting, locked workspace check, strict all-targets
+Clippy, Echo demo and all 13 strict OpenSpec validations passed. No paid model
+call or synthetic Slack message was used for this refinement.
+
+Only the Compose API was rebuilt. Its health endpoint returned 200, Socket Mode
+reported ready and the authorized sender binding remained in the same verified
+workspace. The updated authenticated manifest endpoint was fetched and its output
+applied to the installed Slack app. Slack confirmed saving and successful
+reinstallation. A read-only auth check verified that the existing configured bot
+token remains valid and now has assistant:write and chat:write. The manifest uses
+agent_view, disables Tasks and advertises no unsupported cancellation events.
+Native indicator visibility on a fresh real Slack request remains unobserved;
+protocol behavior is verified with offline fixtures, not a live UI recording.
+
+## Slack Markdown replies — November 30, 2026
+
+Read-only inspection of the reported Slack thread confirmed that the original
+answers retained line breaks but standard Markdown was sent as legacy mrkdwn.
+Final replies now use native Markdown blocks with full plain fallback text,
+including legacy message-mode replacements. Offline protocol coverage verifies
+headings, bold, nested lists, links, fenced code, line-break preservation and
+idempotent delivery, plus Unicode character limits and oversized plain fallback.
+The locked workspace suite passed 127 tests with one opt-in PostgreSQL test
+ignored. Formatting, workspace check, strict all-targets Clippy and all 13 strict
+OpenSpec validations passed. No original Slack message was edited or synthetic
+message sent; real visual confirmation applies to subsequent user-driven replies.

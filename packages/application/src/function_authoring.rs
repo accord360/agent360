@@ -172,6 +172,7 @@ pub struct AgentOptions {
     pub provider: Arc<dyn ModelProvider>,
     pub tools: Vec<Arc<dyn Tool>>,
     pub max_model_calls: usize,
+    pub model_options: agent360_core::GenerationOptions,
     pub policy: crate::AgentPolicy,
 }
 
@@ -199,12 +200,12 @@ impl AgentContext<'_> {
 
     pub fn complete(&self, input: &str) -> Result<String> {
         let tools: Vec<&dyn Tool> = self.options.tools.iter().map(AsRef::as_ref).collect();
-        let report = crate::execute_report(
+        let report = crate::execute_report_with_context(
             self.agent,
             self.options.provider.as_ref(),
             &tools,
             input,
-            self.invocation.trace.as_ref(),
+            self.invocation,
         );
         self.tools.borrow_mut().extend(report.tools);
         report.result
@@ -259,6 +260,7 @@ where
     let mut agent = Agent::new(&metadata.name, &options.instructions, &options.model)
         .with_description(metadata.description);
     agent.max_model_calls = options.max_model_calls;
+    agent.model_options = Box::new(options.model_options.clone());
     agent.policy = options.policy.clone();
     AgentRegistration::Handler {
         key: metadata.name,

@@ -2,14 +2,61 @@
 use crate::{agents, connections, constants::*, demo, tools, workflows};
 use agent360_sdk::{
     AgentOptions, AgentPolicy, ApplicationDefinition, ChatSurface, ComponentCall, Effect, Error,
-    IdentityPolicy, Input, LaunchConfig, Result, RuntimeSettings, SlackAgent, SlackFixture,
-    StepOptions, StorageCapabilities, Transition, Trigger, TriggeredWorkflow, VerifiedCaller,
-    WorkflowOptions,
-    settings::{EnvField, SecretString},
+    GenerationOptions, IdentityPolicy, Input, LaunchConfig, ModelProvider, Result, RuntimeSettings,
+    SlackAgent, SlackFixture, StepOptions, StorageCapabilities, Thinking, ThinkingLevel,
+    Transition, Trigger, TriggeredWorkflow, VerifiedCaller, WorkflowOptions,
+    settings::{EnvField, Requirement, SecretString},
 };
 use std::sync::Arc;
 
+const DEFAULT_GEMINI_MODEL: &str = "gemini-3.1-flash-lite";
+const GEMINI_PROFILE: &str = "gemini-model";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModelMode {
+    Fixture,
+    Gemini,
+}
+
+enum Models {
+    Fixture,
+    Gemini {
+        provider: Arc<dyn ModelProvider>,
+        model: String,
+    },
+}
+
 pub(crate) fn definition() -> Result<ApplicationDefinition> {
+    let mode = EnvField::new(
+        "AGENT360_EXAMPLE_MODEL_PROVIDER",
+        "Choose fixture for offline runs or gemini for live GTM and HR models.",
+        |value| match value {
+            "fixture" => Some(ModelMode::Fixture),
+            "gemini" => Some(ModelMode::Gemini),
+            _ => None,
+        },
+    )
+    .with_default("fixture");
+    let model = EnvField::new(
+        "AGENT360_EXAMPLE_MODEL",
+        "Gemini model ID; defaults to the low-cost stable Flash-Lite model.",
+        |value| {
+            (!value.is_empty()
+                && value
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')))
+            .then(|| value.to_owned())
+        },
+    )
+    .with_default(DEFAULT_GEMINI_MODEL);
+    let key = EnvField::secret(
+        "GEMINI_API_KEY",
+        "Gemini Developer API credential; never put this in model messages.",
+        |value| !value.trim().is_empty() && !value.contains(['\r', '\n']),
+    );
+    let selected_mode = mode.clone();
+    let selected_model = model.clone();
+    let selected_key = key.clone();
     let approval = EnvField::new(
         "AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL",
         "Require demo-owner approval before answering in the GTM workflow.",
@@ -32,7 +79,20 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
             Ok(trusted_owner.clone())
         });
     let mut app = ApplicationDefinition::new(APPLICATION_KEY, move |settings, config| {
-        configure(config, settings.get(&setting).copied().unwrap_or_default())
+        let models = match settings.require(&selected_mode)? {
+            ModelMode::Fixture => Models::Fixture,
+            ModelMode::Gemini => Models::Gemini {
+                provider: Arc::new(agent360_providers::GeminiProvider::new(
+                    agent360_providers::ApiKey::new(settings.require(&selected_key)?.expose())?,
+                )?),
+                model: settings.require(&selected_model)?.clone(),
+            },
+        };
+        configure(
+            config,
+            settings.get(&setting).copied().unwrap_or_default(),
+            models,
+        )
     })
     .with_environment_prefix(ENVIRONMENT_PREFIX)
     .with_listen_address(([127, 0, 0, 1], 3600).into())
@@ -51,17 +111,35 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
         caller: owner,
         delivery: Arc::new(connections::slack::OfflineDelivery::default()),
     });
+    app.settings()
+        .selector("Model provider", &mode, Requirement::Optional)?;
+    let when_gemini = || Requirement::When {
+        active: vec![GEMINI_PROFILE.into()],
+        required: vec![GEMINI_PROFILE.into()],
+        condition: "Required when AGENT360_EXAMPLE_MODEL_PROVIDER=gemini.".into(),
+    };
+    app.settings()
+        .declare("Model provider", &model, when_gemini())?;
+    app.settings()
+        .declare("Model provider", &key, when_gemini())?;
+    app.select_profile(move |settings, profile| {
+        if settings.get(&mode) == Some(&ModelMode::Gemini) {
+            profile.enable(GEMINI_PROFILE);
+        }
+    });
     app.api_flag("GTM workflow", APPROVAL_FLAG, approval)?;
     Ok(app)
 }
 
-fn configure(config: &mut LaunchConfig, require_approval: bool) -> Result<()> {
+fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) -> Result<()> {
+    let live = matches!(models, Models::Gemini { .. });
     config.runtime = RuntimeSettings {
         application: APPLICATION_KEY.into(),
-        release: if require_approval {
-            "gtm-agents-demo-approval-v1"
-        } else {
-            "gtm-agents-demo-v1"
+        release: match (live, require_approval) {
+            (true, true) => "gtm-agents-gemini-approval-v1",
+            (true, false) => "gtm-agents-gemini-v1",
+            (false, true) => "gtm-agents-demo-approval-v1",
+            (false, false) => "gtm-agents-demo-v1",
         }
         .into(),
         ..RuntimeSettings::default()
@@ -69,8 +147,38 @@ fn configure(config: &mut LaunchConfig, require_approval: bool) -> Result<()> {
 
     // Tools and providers are shared by the registry and agent definitions.
     let qualification = tools::qualify_lead::register();
-    let gtm_provider = Arc::new(agents::GtmFixture);
-    let hr_provider = Arc::new(agents::HrFixture);
+    let (gtm_provider, hr_provider, gtm_model, hr_model, model_options): (
+        Arc<dyn ModelProvider>,
+        Arc<dyn ModelProvider>,
+        String,
+        String,
+        GenerationOptions,
+    ) = match models {
+        Models::Fixture => (
+            Arc::new(agents::GtmFixture),
+            Arc::new(agents::HrFixture),
+            "fixture/gtm".into(),
+            "fixture/hr".into(),
+            GenerationOptions::default(),
+        ),
+        Models::Gemini { provider, model } => {
+            // Minimal thinking is supported by our default Flash-Lite profile.
+            // Model overrides retain their native inference defaults.
+            let thinking =
+                (model == DEFAULT_GEMINI_MODEL).then_some(Thinking::Level(ThinkingLevel::Minimal));
+            (
+                provider.clone(),
+                provider,
+                model.clone(),
+                model,
+                GenerationOptions {
+                    max_output_tokens: Some(1024),
+                    thinking,
+                    ..Default::default()
+                },
+            )
+        }
+    };
     config.tools = vec![qualification.clone()];
     config.providers = vec![
         (GTM_MODEL.into(), gtm_provider.clone()),
@@ -79,21 +187,24 @@ fn configure(config: &mut LaunchConfig, require_approval: bool) -> Result<()> {
     config.agents = vec![
         agents::gtm::register(AgentOptions {
             instructions: "Use qualify_lead and report the internal next step.".into(),
-            model: "fixture/gtm".into(),
+            model: gtm_model,
             provider: gtm_provider,
             policy: message_policy(&[WEB, SLACK]),
             tools: vec![qualification.1],
-            max_model_calls: 8,
+            max_model_calls: if live { 4 } else { 8 },
+            model_options: model_options.clone(),
         }),
         agents::hr::register(AgentOptions {
             instructions: "Answer HR questions.".into(),
-            model: "fixture/hr".into(),
+            model: hr_model,
             provider: hr_provider,
             policy: message_policy(&[WEB]),
             tools: vec![],
-            max_model_calls: 8,
+            max_model_calls: if live { 4 } else { 8 },
+            model_options,
         }),
     ];
+    config.agents[0].agent_mut().name = "GTM Bot".into();
     config.workflows = vec![
         workflows::gtm_flow::register(workflow_options(
             GTM,
@@ -179,7 +290,7 @@ mod tests {
         let mut config = ApplicationConfig::new(services.run_store);
         config.conversation_store = services.conversation_store;
         config.memory_store = services.memory_store;
-        configure(&mut config, require_approval)?;
+        configure(&mut config, require_approval, Models::Fixture)?;
         Ok(config)
     }
     use serde_json::json;
@@ -236,6 +347,109 @@ mod tests {
             panic!("triggered workflow referencing a missing workflow was accepted");
         };
         assert!(error.to_string().contains("workflow"));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod gemini_tests {
+    use super::*;
+    use agent360_sdk::{ApplicationConfig, MemoryRunStore};
+
+    #[test]
+    fn both_live_agents_use_gemini_flash_lite_with_bounded_low_cost_options() -> Result<()> {
+        let provider: Arc<dyn ModelProvider> = Arc::new(agent360_providers::GeminiProvider::new(
+            agent360_providers::ApiKey::new("offline-fixture-key")?,
+        )?);
+        let mut config: LaunchConfig = ApplicationConfig::new(Arc::new(MemoryRunStore::default()));
+        configure(
+            &mut config,
+            false,
+            Models::Gemini {
+                provider,
+                model: DEFAULT_GEMINI_MODEL.into(),
+            },
+        )?;
+        assert!(
+            config
+                .providers
+                .iter()
+                .all(|(_, p)| p.descriptor().id == "gemini")
+        );
+        for registration in &config.agents {
+            let agent = registration.agent();
+            assert_eq!(agent.model, "gemini-3.1-flash-lite");
+            assert_eq!(agent.max_model_calls, 4);
+            assert_eq!(agent.model_options.max_output_tokens, Some(1024));
+            assert_eq!(
+                agent.model_options.thinking,
+                Some(Thinking::Level(ThinkingLevel::Minimal))
+            );
+            assert!(agent.model_options.reasoning_effort.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn model_override_does_not_force_an_incompatible_thinking_level() -> Result<()> {
+        let provider: Arc<dyn ModelProvider> = Arc::new(agent360_providers::GeminiProvider::new(
+            agent360_providers::ApiKey::new("offline-fixture-key")?,
+        )?);
+        let mut config: LaunchConfig = ApplicationConfig::new(Arc::new(MemoryRunStore::default()));
+        configure(
+            &mut config,
+            false,
+            Models::Gemini {
+                provider,
+                model: "gemini-3.1-pro-preview".into(),
+            },
+        )?;
+        assert!(
+            config
+                .agents
+                .iter()
+                .all(|a| a.agent().model == "gemini-3.1-pro-preview"
+                    && a.agent().model_options.thinking.is_none())
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    use agent360_sdk::Executor;
+    use agent360_sdk::{
+        AgentPhase, AgentProgress, Application, ApplicationConfig, Invocation, MemoryRunStore,
+        ProgressSink, StorageServices,
+    };
+    use std::sync::Mutex;
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<AgentPhase>>);
+    impl ProgressSink for Capture {
+        fn emit(&self, event: AgentProgress) {
+            self.0.lock().unwrap().push(event.phase);
+        }
+    }
+    #[test]
+    fn annotated_main_agent_forwards_status_through_context_complete() -> Result<()> {
+        let services = StorageServices::shared(Arc::new(MemoryRunStore::default()), false);
+        let mut config: LaunchConfig = ApplicationConfig::new(services.run_store);
+        configure(&mut config, false, Models::Fixture)?;
+        let app = Application::from_config(config)?;
+        let capture = Arc::new(Capture::default());
+        let context = Invocation {
+            progress: Some(capture.clone()),
+            ..Default::default()
+        };
+        let report = app.get(GTM)?.execute_report("Qualify Acme", &context);
+        assert!(report.result?.contains("750"));
+        let phases = capture.0.lock().unwrap();
+        assert_eq!(phases.first(), Some(&AgentPhase::Started));
+        assert!(phases.contains(&AgentPhase::ToolStarted));
+        assert!(phases.contains(&AgentPhase::ToolSucceeded));
+        assert!(phases.contains(&AgentPhase::PreparingResponse));
+        assert_eq!(phases.last(), Some(&AgentPhase::Completed));
         Ok(())
     }
 }

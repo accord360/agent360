@@ -35,6 +35,11 @@ where
     fn definition(&self) -> ToolDefinition {
         self.definition.clone()
     }
+    fn validate_input(&self, arguments: &Value) -> Result<()> {
+        serde_json::from_value::<I>(arguments.clone())
+            .map(|_| ())
+            .map_err(|e| Error(format!("invalid tool input: {e}")))
+    }
     fn invoke(&self, arguments: Value) -> Result<Value> {
         let input = serde_json::from_value(arguments)
             .map_err(|e| Error(format!("invalid tool input: {e}")))?;

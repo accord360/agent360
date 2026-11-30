@@ -66,11 +66,13 @@ fn local_tool_run_is_inspectable_and_rejects_stale_updates() {
 
 struct MalformedProvider;
 impl ModelProvider for MalformedProvider {
-    fn complete(&self, _: &ModelRequest) -> Result<ModelResponse> {
-        Ok(ModelResponse::ToolCall {
-            name: "echo".into(),
-            arguments: serde_json::json!({"text": 42}),
-        })
+    fn complete(&self, _: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
+        Ok(ModelResponse::tool_call(
+            "fixture",
+            "call-1",
+            "echo",
+            serde_json::json!({"text": 42}),
+        ))
     }
 }
 
