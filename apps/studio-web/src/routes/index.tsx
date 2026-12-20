@@ -135,8 +135,7 @@ function selectedTab(detail: Detail, rights: Rights, prompt?: Detail) {
   return "Settings";
 }
 function Studio() {
-  const [ready, setReady] = useState(false);
-  useEffect(() => setReady(true), []);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [connections, setConnections] = useState<
     { key: string; name: string }[]
   >([]);
@@ -409,7 +408,9 @@ function Studio() {
         if (saved && list.some((c) => c.key === saved)) setConnection(saved);
       })
       .catch(() => {});
-    void refresh().catch(() => {});
+    void refresh()
+      .catch(() => {})
+      .finally(() => setCheckingSession(false));
   }, []);
   useEffect(() => {
     if (!unsaved) return;
@@ -418,6 +419,12 @@ function Studio() {
     return () => window.removeEventListener("beforeunload", guard);
   }, [unsaved]);
   if (managed) return <ManagedStudio {...managed} />;
+  if (!catalog && checkingSession)
+    return (
+      <main className="welcome">
+        <p role="status">Checking Studio session…</p>
+      </main>
+    );
   if (!catalog)
     return (
       <main className="welcome">
@@ -453,13 +460,12 @@ function Studio() {
               type="password"
               key={connection}
               name="token"
-              disabled={!ready}
               autoComplete="off"
               required
             />
           </label>
           {error && <p role="alert">{error}</p>}
-          <Button type="submit" disabled={!ready} loading={busy}>
+          <Button type="submit" loading={busy}>
             Connect <ArrowRight size={16} />
           </Button>
         </form>

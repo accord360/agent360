@@ -43,7 +43,9 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
-Open http://127.0.0.1:3612 and paste the Studio token. AGENT360_SERVER defaults
+Open http://127.0.0.1:3612. Studio checks for an existing session before
+showing the connection form. If prompted, paste the Studio token. Disconnecting
+returns you to the form. AGENT360_SERVER defaults
 to http://127.0.0.1:3600. Set STUDIO_ORIGIN to the exact browser origin if
 changing ports. The gateway keeps credentials in process memory with an
 HTTP-only session cookie. Restarting Studio requires reconnecting. Use HTTPS
