@@ -224,12 +224,12 @@ fn shared_trigger_surfaces_dedup_scope_memory_and_trace_are_real_paths() {
         .unwrap()
         .unwrap();
     let saved: telemetry::TraceContext = serde_json::from_value(saved.value).unwrap();
-    assert_eq!(saved.trace_id, trace.trace_id);
+    assert_ne!(saved.trace_id, trace.trace_id);
     // Storage now emits telemetry too; inspect a snapshot without holding the sink lock.
     let all = signals.0.lock().unwrap().clone();
     let flow: Vec<_> = all
         .iter()
-        .filter(|s| s.context.trace_id == trace.trace_id)
+        .filter(|s| s.context.trace_id == saved.trace_id)
         .collect();
     for operation in [
         telemetry::DISPATCH,
@@ -246,6 +246,13 @@ fn shared_trigger_surfaces_dedup_scope_memory_and_trace_are_real_paths() {
     }
     assert!(flow.iter().any(|s| s.parent_span_id.is_some()));
     assert!(!format!("{flow:?}").contains("private customer"));
+    assert!(flow.iter().any(|s| s.link.as_ref() == Some(&trace)));
+    assert_eq!(
+        flow.iter()
+            .filter(|s| s.operation == telemetry::DISPATCH && s.parent_span_id.is_none())
+            .count(),
+        1
+    );
     assert!(!format!("{flow:?}").contains(caller.id()));
     let hr_trace = store
         .load(
@@ -255,13 +262,57 @@ fn shared_trigger_surfaces_dedup_scope_memory_and_trace_are_real_paths() {
         .unwrap()
         .unwrap();
     assert_ne!(hr_trace.value["trace_id"], json!(trace.trace_id));
+    let web_next = app
+        .dispatch(
+            event("sales", "web", "web-2", "web-thread"),
+            &caller,
+            Some(&trace.header()),
+        )
+        .unwrap();
+    let slack_next = adapter
+        .handle(
+            &app,
+            SlackMessage {
+                event_id: "slack-2".into(),
+                ..slack_event()
+            },
+            &caller,
+            None,
+            &delivery,
+        )
+        .unwrap();
+    let mut ids = std::collections::BTreeSet::new();
+    for result in [&sales, &web_next, &slack, &slack_next] {
+        let state = store
+            .load(
+                telemetry::TRACE_SCOPE,
+                &telemetry::propagation_key("platform-test", &result.run.id),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(ids.insert(state.value["trace_id"].as_str().unwrap().to_owned()));
+    }
+    assert!(!ids.contains(&trace.trace_id));
 }
 struct Identity;
 impl http::IdentityVerifier for Identity {
+    fn studio_access(&self, headers: &HeaderMap) -> Option<http::StudioAccess> {
+        let caller = self.verify(headers).ok()?;
+        Some(http::StudioAccess {
+            caller,
+            traces: !headers.contains_key("x-fixture-deny"),
+            execute: false,
+            edit: false,
+            preview: false,
+            publish: false,
+            components: None,
+        })
+    }
     fn verify(&self, headers: &HeaderMap) -> Result<VerifiedCaller> {
         match headers.get("authorization").and_then(|v| v.to_str().ok()) {
             Some("Bearer fixture") => VerifiedCaller::new("http-caller"),
             Some("Bearer other") => VerifiedCaller::new("other"),
+            Some("Bearer retry") => VerifiedCaller::new("retry-owner"),
             _ => Err(agent360_core::Error("unauthorized".into())),
         }
     }
@@ -339,10 +390,8 @@ async fn actual_http_chat_stream_and_scoped_event_replay() {
 }
 #[test]
 fn configured_cron_and_webhook_share_dispatch_and_dedup() {
-    let mut c = config(
-        Arc::new(MemoryRunStore::default()),
-        Arc::new(Provider::default()),
-    );
+    let store = Arc::new(MemoryRunStore::default());
+    let mut c = config(store.clone(), Arc::new(Provider::default()));
     let n = Node {
         id: "echo".into(),
         version: "1".into(),
@@ -372,7 +421,13 @@ fn configured_cron_and_webhook_share_dispatch_and_dedup() {
         },
     ));
     c.triggers.push(("hook".into(), Trigger::Webhook));
-    for key in ["hourly", "hook"] {
+    c.triggers.push((
+        "parallel-hourly".into(),
+        Trigger::Cron {
+            expression: "0 0 * * * * *".into(),
+        },
+    ));
+    for key in ["hourly", "parallel-hourly", "hook"] {
         c.triggered_workflows.push(TriggeredWorkflow {
             trigger: key.into(),
             target: None,
@@ -382,15 +437,15 @@ fn configured_cron_and_webhook_share_dispatch_and_dedup() {
     }
     let app = Application::from_config(c).unwrap();
     let first = app.tick(0).unwrap();
-    assert_eq!(first.len(), 1);
+    assert_eq!(first.len(), 2);
     assert!(app.tick(0).unwrap().is_empty());
-    assert_eq!(app.tick(7200).unwrap().len(), 2);
+    assert_eq!(app.tick(7200).unwrap().len(), 4);
     let caller = VerifiedCaller::new("verified-service").unwrap();
-    let result = app
-        .dispatch(
+    let hook = |id: &str| {
+        app.dispatch(
             IncomingEvent {
                 trigger: "hook".into(),
-                event_id: "delivery".into(),
+                event_id: id.into(),
                 target: None,
                 surface: None,
                 thread: None,
@@ -400,7 +455,22 @@ fn configured_cron_and_webhook_share_dispatch_and_dedup() {
             &caller,
             None,
         )
-        .unwrap();
+        .unwrap()
+    };
+    let result = hook("delivery");
+    assert_eq!(result.run.id, hook("delivery").run.id);
+    let other = hook("delivery-2");
+    let mut traces = std::collections::BTreeSet::new();
+    for root in [&first[0], &first[1], &result, &other] {
+        let saved = store
+            .load(
+                telemetry::TRACE_SCOPE,
+                &telemetry::propagation_key("platform-test", &root.run.id),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(traces.insert(saved.value["trace_id"].as_str().unwrap().to_owned()));
+    }
     assert_eq!(result.run.output, Some(json!({"task":1})));
 }
 #[test]
@@ -553,9 +623,16 @@ fn trigger_to_approval_restart_keeps_trace_and_canonical_users() {
     );
     assert!(app.decide(&paused.run.id, step, &reviewer, true).is_err());
     let all = observed.0.lock().unwrap();
+    let child_trace = all
+        .iter()
+        .find(|s| s.link.as_ref() == Some(&trace))
+        .unwrap()
+        .context
+        .trace_id
+        .clone();
     let flow: Vec<_> = all
         .iter()
-        .filter(|s| s.context.trace_id == trace.trace_id)
+        .filter(|s| s.context.trace_id == child_trace)
         .collect();
     assert!(
         flow.iter()
@@ -740,8 +817,8 @@ fn later_turn_has_structured_redacted_tool_pairs_and_long_term_writes_are_explic
     assert!(app.recall(&caller, "hr", current).unwrap().is_empty());
 }
 
-#[test]
-fn failed_agent_retry_keeps_distinct_tool_exchanges_and_completed_replay_is_idempotent() {
+#[tokio::test]
+async fn failed_agent_retry_keeps_distinct_tool_exchanges_and_completed_replay_is_idempotent() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let count = Arc::new(AtomicUsize::new(0));
     let calls = count.clone();
@@ -784,13 +861,74 @@ fn failed_agent_retry_keeps_distinct_tool_exchanges_and_completed_replay_is_idem
         provider: Arc::new(ToolProvider::default()),
         tools: vec![tool],
     });
-    let app = Application::from_config(c).unwrap();
+    c.runtime
+        .source_defaults
+        .insert("model/sales".into(), json!({"model":"fixture"}));
+    let app = Arc::new(Application::from_config(c).unwrap());
     let caller = VerifiedCaller::new("retry-owner").unwrap();
     let incoming = event("sales", "web", "retry-event", "retry-thread");
+    let capture = signals();
     let failed = app.dispatch(incoming.clone(), &caller, None).unwrap();
+    let (trace, record) = app.studio_trace(&caller, &failed.run.id).unwrap();
+    let trace = trace.unwrap();
+    assert_eq!(record["release"], "release-1");
+    assert_eq!(record["generation"], 0);
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let reply = router
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/admin/runs/{}/trace", failed.run.id))
+                .header("authorization", "Bearer retry")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body: Value =
+        serde_json::from_slice(&to_bytes(reply.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let path = failed
+        .run
+        .events
+        .iter()
+        .find(|e| e.status == "attempt_failed")
+        .unwrap()
+        .step
+        .clone();
+    assert_eq!(body["steps"][&path]["version"], "1", "{body}");
+    assert_eq!(body["generation"], 0);
+    assert_eq!(
+        record["generation"],
+        json!(failed.run.context.config_generation)
+    );
+    assert!(
+        failed
+            .run
+            .events
+            .iter()
+            .any(|e| e.step.ends_with(":answer"))
+    );
+    assert!(
+        capture
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.context.trace_id == trace.trace_id
+                && s.operation == telemetry::TOOL
+                && s.outcome == telemetry::FAILURE)
+    );
     assert_eq!(failed.run.status, RunStatus::Failed);
     let done = app.dispatch(incoming.clone(), &caller, None).unwrap();
     assert_eq!(done.run.status, RunStatus::Succeeded);
+    assert_eq!(
+        app.studio_trace(&caller, &done.run.id).unwrap().0.unwrap(),
+        trace
+    );
     let conversation = app
         .conversation(&caller, done.conversation.as_ref().unwrap())
         .unwrap();
@@ -1767,6 +1905,7 @@ async fn cancellation_endpoint_checks_owner_and_keeps_cancelled_runs_terminal() 
 
 #[tokio::test]
 async fn active_model_observes_same_process_api_cancellation() {
+    let capture = signals();
     struct Waiting(Mutex<Option<std::sync::mpsc::Sender<()>>>);
     impl ModelProvider for Waiting {
         fn complete(&self, r: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
@@ -1843,6 +1982,7 @@ async fn active_model_observes_same_process_api_cancellation() {
         .unwrap()
         .unwrap();
     assert_eq!(result.run.status, RunStatus::Cancelled);
+    assert!(capture.0.lock().unwrap().iter().any(|s|s.run_id.as_ref()==Some(&result.run.id)&&s.outcome==telemetry::CANCELLED));
     assert!(result.messages.iter().all(|m| m.author == "http-caller"));
 }
 
@@ -2204,6 +2344,11 @@ async fn fanout_api_and_cli_enforce_operator_scope_and_retry_one_child() {
     let report: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 100000).await.unwrap()).unwrap();
     let child = report["children"][0]["run_id"].as_str().unwrap();
+    let operator = VerifiedCaller::new("http-caller").unwrap();
+    let parent_trace = app.studio_trace(&operator, "api-batch").unwrap().0.unwrap();
+    let (child_trace, metadata) = app.studio_trace(&operator, child).unwrap();
+    assert_eq!(metadata["parent"], "api-batch");
+    assert_eq!(child_trace.unwrap().trace_id, parent_trace.trace_id);
     assert_eq!(
         router
             .clone()
@@ -2341,4 +2486,280 @@ async fn concise_chat_uses_existing_scoped_dispatch_and_preserves_explicit_retri
             .is_client_error()
     );
     assert_eq!(provider.seen.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn shared_store_isolates_identical_dispatches_and_trace_queries_by_workspace() {
+    let store = Arc::new(MemoryRunStore::default());
+    let make = |tenant: &str, project: &str, environment: &str| {
+        let mut cfg = config(store.clone(), Arc::new(Provider::default()));
+        cfg.conversation_store = Some(store.clone());
+        cfg.memory_store = Some(store.clone());
+        Application::from_config_in(
+            cfg,
+            agent360_application::Workspace {
+                tenant: tenant.into(),
+                project: project.into(),
+                environment: environment.into(),
+            },
+        )
+        .unwrap()
+    };
+    let caller = VerifiedCaller::new("same-user").unwrap();
+    let a = make("one", "sales", "development");
+    let first = a
+        .dispatch(event("sales", "web", "same", "thread"), &caller, None)
+        .unwrap();
+    let trace = a.studio_trace(&caller, &first.run.id).unwrap().0.unwrap();
+    a.remember(&caller, "sales", "key", "private", 10).unwrap();
+    for other in [
+        make("two", "sales", "development"),
+        make("one", "other", "development"),
+        make("one", "sales", "production"),
+    ] {
+        assert_eq!(other.application_name(), "platform-test");
+        assert!(other.studio_runs(&caller, 0, 100).unwrap().is_empty());
+        assert!(other.studio_trace(&caller, &first.run.id).is_err());
+        assert!(other.recall(&caller, "sales", 11).unwrap().is_empty());
+        let next = other
+            .dispatch(event("sales", "web", "same", "thread"), &caller, None)
+            .unwrap();
+        assert_ne!(next.run.id, first.run.id);
+        assert_ne!(
+            other
+                .studio_trace(&caller, &next.run.id)
+                .unwrap()
+                .0
+                .unwrap()
+                .trace_id,
+            trace.trace_id
+        );
+    }
+    let reopened = make("one", "sales", "development");
+    assert_eq!(
+        reopened
+            .studio_trace(&caller, &first.run.id)
+            .unwrap()
+            .0
+            .unwrap(),
+        trace
+    );
+}
+
+#[test]
+fn caller_and_host_collectors_receive_the_same_span_once() {
+    #[derive(Default)]
+    struct Host(Mutex<Vec<telemetry::Signal>>);
+    impl telemetry::TelemetrySink for Host {
+        fn record(&self, s: telemetry::Signal) {
+            self.0.lock().unwrap().push(s)
+        }
+    }
+    let caller = signals();
+    let host = Arc::new(Host::default());
+    assert!(telemetry::install_host(host.clone()).is_ok());
+    let operation = telemetry::Operation::start(telemetry::TOOL);
+    let context = operation.context();
+    drop(operation);
+    for captured in [&host.0, &caller.0] {
+        assert_eq!(
+            captured
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|s| s.context == context)
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn studio_history_and_search_are_authorized_without_recorded_spans() {
+    let app = Arc::new(
+        Application::from_config(config(
+            Arc::new(MemoryRunStore::default()),
+            Arc::new(Provider::default()),
+        ))
+        .unwrap(),
+    );
+    let caller = VerifiedCaller::new("http-caller").unwrap();
+    let result = app
+        .dispatch(
+            event("sales", "web", "studio-history", "web-thread"),
+            &caller,
+            None,
+        )
+        .unwrap();
+    let id = &result.run.id;
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let request = |path: String, token: &str, cursor: u64, deny: bool| {
+        let mut builder = Request::builder()
+            .uri(format!("/v1/admin/runs{path}"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("last-event-id", cursor);
+        if deny {
+            builder = builder.header("x-fixture-deny", "1")
+        }
+        router.clone().oneshot(builder.body(Body::empty()).unwrap())
+    };
+    for path in [format!("/{id}/events"), format!("/{id}/trace")] {
+        assert_eq!(
+            request(path.clone(), "fixture", 0, true)
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            request(path, "other", 0, false).await.unwrap().status(),
+            404
+        );
+    }
+    let trace = request(format!("/{id}/trace"), "fixture", 0, false)
+        .await
+        .unwrap();
+    let data: Value =
+        serde_json::from_slice(&to_bytes(trace.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(data["spans"], json!([]));
+    assert_eq!(data["metrics"], json!([]));
+    assert_eq!(data["logs"], json!([]));
+    assert!(!data["events"].as_array().unwrap().is_empty());
+    let tid = data["trace_id"].as_str().unwrap();
+    for (token, count) in [("fixture", 1), ("other", 0)] {
+        let page = request(format!("?trace_id={tid}&agent=sales"), token, 0, false)
+            .await
+            .unwrap();
+        let parsed: Value =
+            serde_json::from_slice(&to_bytes(page.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(parsed["runs"].as_array().unwrap().len(), count);
+    }
+    let last = result.run.events.last().unwrap().sequence;
+    for cursor in [0, last] {
+        let response = request(format!("/{id}/events"), "fixture", cursor, false)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.is_empty(), cursor == last);
+    }
+}
+
+#[test]
+fn racing_redeliveries_share_one_root_and_explicit_rerun_links_a_fresh_trace() {
+    let capture = signals();
+    let app = Application::from_config(config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    ))
+    .unwrap();
+    let caller = VerifiedCaller::new("race-user").unwrap();
+    let barrier = std::sync::Barrier::new(4);
+    let send = || {
+        app.dispatch(
+            event("sales", "web", "race-event", "race-thread"),
+            &caller,
+            None,
+        )
+    };
+    let replies = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    send()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let winner = send().unwrap();
+    for response in replies.into_iter().flatten() {
+        assert_eq!(response.run.id, winner.run.id)
+    }
+    let trace = app
+        .studio_trace(&caller, &winner.run.id)
+        .unwrap()
+        .0
+        .unwrap();
+    let rerun = app
+        .dispatch(
+            event("sales", "web", "rerun", "race-thread"),
+            &caller,
+            Some(&trace.header()),
+        )
+        .unwrap();
+    let next = app.studio_trace(&caller, &rerun.run.id).unwrap().0.unwrap();
+    assert_ne!(trace.trace_id, next.trace_id);
+    let all = capture.0.lock().unwrap();
+    assert_eq!(
+        all.iter()
+            .filter(|s| s.context.trace_id == trace.trace_id
+                && s.operation == telemetry::DISPATCH
+                && s.parent_span_id.is_none())
+            .count(),
+        1
+    );
+    assert!(
+        all.iter()
+            .any(|s| s.context.trace_id == next.trace_id && s.link.as_ref() == Some(&trace))
+    );
+}
+
+#[test]
+fn expired_trigger_keeps_its_trace_and_cancelled_outcome() {
+    let capture = signals();
+    let mut cfg = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    cfg.runtime.run_timeout_ms = Some(1);
+    cfg.workflows
+        .iter_mut()
+        .find(|(_, g)| g.nodes.contains_key("answer") && g.id.contains("sales"))
+        .unwrap()
+        .1
+        .nodes
+        .get_mut("answer")
+        .unwrap()
+        .task = Arc::new(TypedTask::new(|v: Value| {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        Ok(v)
+    }));
+    let app = Application::from_config(cfg).unwrap();
+    let caller = VerifiedCaller::new("expired-owner").unwrap();
+    let result = app
+        .dispatch(
+            event("sales", "web", "expired-event", "expired-thread"),
+            &caller,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        result.run.stop_reason,
+        Some(agent360_core::StopReason::DeadlineExceeded)
+    );
+    let trace = app
+        .studio_trace(&caller, &result.run.id)
+        .unwrap()
+        .0
+        .unwrap();
+    assert!(
+        capture
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.context.trace_id == trace.trace_id
+                && s.operation == telemetry::DISPATCH
+                && s.outcome == telemetry::CANCELLED)
+    );
 }

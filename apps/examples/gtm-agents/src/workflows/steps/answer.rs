@@ -1,8 +1,6 @@
 use crate::constants::ANSWER_STEP;
-use agent360_sdk::{Result, StepContext};
+use agent360_sdk::{Effect, MessageAgent, TypedStep};
 
-/// Ask the agent explicitly selected by this step's registration.
-#[agent360_sdk::step(name = ANSWER_STEP)]
-pub(crate) fn answer(input: String, context: &StepContext<'_>) -> Result<String> {
-    context.call(0, input)
+pub(crate) fn answer(agent: &MessageAgent<'_>) -> TypedStep<String, String> {
+    TypedStep::agent(ANSWER_STEP, agent.registration(), Effect::Pure).definition(ANSWER_STEP)
 }

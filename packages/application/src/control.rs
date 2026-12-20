@@ -14,8 +14,10 @@ impl<S: RunStore> Application<'_, S> {
                 serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
             context.deadline_unix_ms =
                 earliest(context.deadline_unix_ms, saved.context.deadline_unix_ms);
+            context.config_generation = saved.context.config_generation;
             context.control_root = saved.context.control_root;
         }
+        self.pin(context)?;
         if context.control_root.is_none() {
             context.control_root = Some(id.into());
             context.deadline_unix_ms = earliest(

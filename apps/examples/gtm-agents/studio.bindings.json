@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "project": "gtm-agents-demo",
+  "components": {
+    "agent/gtm": [
+      "src/agents/gtm.rs",
+      "src/agents/lead_intake.rs"
+    ],
+    "agent/hr": [
+      "src/agents/hr.rs"
+    ],
+    "prompt/gtm": [
+      "src/agents/prompts/gtm.md"
+    ],
+    "prompt/hr": [
+      "src/agents/prompts/hr.md"
+    ],
+    "workflow/gtm-flow": [
+      "src/workflows/gtm.rs"
+    ],
+    "workflow/hr-flow": [
+      "src/workflows/hr.rs"
+    ],
+    "tool/qualify_lead": [
+      "src/tools/qualify_lead.rs"
+    ],
+    "configuration/defaults": [
+      "src/studio.json"
+    ],
+    "workflow/demo-follow-up": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"demo-follow-up\",\"assemble\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"demo-follow-up\",\"demo-agenda\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"demo-follow-up\",\"discovery-questions\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"demo-follow-up\",\"internal-draft\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"demo-follow-up\",\"sales-context\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "workflow/lead-intake": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"lead-intake\",\"demo-plan\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"lead-intake\",\"internal-draft\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"lead-intake\",\"nurture\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"lead-intake\",\"prepare-brief\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"lead-intake\",\"qualify-lead\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"lead-intake\",\"sales-review\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"gtm-flow\",\"answer\"]": [
+      "src/workflows/steps/answer.rs"
+    ],
+    "step/[\"gtm-flow\",\"gtm-flow\"]": [
+      "src/workflows/gtm.rs"
+    ],
+    "step/[\"hr-flow\",\"answer\"]": [
+      "src/workflows/steps/answer.rs"
+    ],
+    "step/[\"hr-flow\",\"hr-flow\"]": [
+      "src/workflows/hr.rs"
+    ],
+    "workflow/notification-batch": [
+      "src/notifications.rs"
+    ],
+    "step/[\"notification-batch\",\"fan-out\"]": [
+      "src/notifications.rs"
+    ],
+    "step/[\"notification-batch\",\"prepare\"]": [
+      "src/notifications.rs"
+    ],
+    "workflow/notification-delivery": [
+      "src/notifications.rs"
+    ],
+    "step/[\"notification-delivery\",\"send\"]": [
+      "src/notifications.rs"
+    ],
+    "workflow/batch-follow-up": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"batch-follow-up\",\"reviews\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"batch-follow-up\",\"plan-review\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "step/[\"batch-follow-up\",\"collect-plans\"]": [
+      "src/workflows/pipeline.rs"
+    ],
+    "workflow/capacity-plan": [
+      "src/workflows/showcase.rs"
+    ],
+    "step/[\"capacity-plan\",\"planning-window\"]": [
+      "src/workflows/showcase.rs"
+    ],
+    "step/[\"capacity-plan\",\"estimate-day\"]": [
+      "src/workflows/showcase.rs"
+    ],
+    "step/[\"capacity-plan\",\"total-capacity\"]": [
+      "src/workflows/showcase.rs"
+    ],
+    "workflow/lead-audit": [
+      "src/workflows/showcase.rs"
+    ],
+    "step/[\"lead-audit\",\"check-batch\"]": [
+      "src/workflows/showcase.rs"
+    ],
+    "step/[\"lead-audit\",\"validate-lead\"]": [
+      "src/workflows/showcase.rs"
+    ],
+    "step/[\"lead-audit\",\"quality-report\"]": [
+      "src/workflows/showcase.rs"
+    ],
+    "workflow/discount-review": [
+      "src/workflows/showcase.rs"
+    ],
+    "step/[\"discount-review\",\"check-policy\"]": [
+      "src/workflows/showcase.rs"
+    ],
+    "step/[\"discount-review\",\"approve-discount\"]": [
+      "src/workflows/showcase.rs"
+    ],
+    "step/[\"discount-review\",\"standard-discount\"]": [
+      "src/workflows/showcase.rs"
+    ]
+  }
+}

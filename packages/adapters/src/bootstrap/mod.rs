@@ -220,6 +220,7 @@ struct Launcher {
     definition: ApplicationDefinition,
     storage: StorageFields,
     token: EnvField<SecretString>,
+    studio: EnvField<SecretString>,
     manifest: EnvField<SlackConnectionMode>,
     slack: SlackSettings,
 }
@@ -261,9 +262,20 @@ impl Launcher {
                 condition: "Required for a non-loopback API using the demo bearer policy.".into(),
             },
         )?;
+        let studio = EnvField::secret(
+            format!("{environment_prefix}STUDIO_TOKEN"),
+            "Separate Studio bearer token for loopback development only.",
+            |v| v.len() >= 24 && !v.chars().any(char::is_whitespace),
+        );
+        definition.catalog.declare(
+            HTTP,
+            &studio,
+            api_requirement("Optional loopback Studio access."),
+        )?;
         Ok(Self {
             definition,
             storage,
+            studio,
             token,
             manifest,
             slack,
@@ -553,7 +565,16 @@ impl Launcher {
                 loopback_token,
             } => {
                 let token = settings.get(&self.token).unwrap_or(loopback_token).clone();
+                let studio = settings.get(&self.studio).cloned();
+                if studio.as_ref().is_some_and(|s| {
+                    s.expose() == token.expose() || !command.listen.ip().is_loopback()
+                }) {
+                    return Err(Error(
+                        "Studio requires loopback and a distinct STUDIO_TOKEN".into(),
+                    ));
+                }
                 Arc::new(BearerIdentity {
+                    studio,
                     caller: caller.clone(),
                     token,
                 })

@@ -21,6 +21,7 @@ fn node(id: &str, task: impl GraphTask + 'static, next: Transition) -> Node {
 }
 fn main() -> Result<()> {
     agent360_sdk::observability::init_from_env()?;
+    let _telemetry = agent360_sdk::observability::start_telemetry()?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str).unwrap_or("help");
     if matches!(mode, "help" | "--help") {

@@ -1,0 +1,98 @@
+//! Explicit development test targets. No chat transport, scheduling or delivery.
+use crate::{Application, Effect};
+use agent360_core::{
+    ContentBlock, Error, Invocation, Message, ModelRequest, Result, Role, RunStore,
+};
+use serde_json::Value;
+
+fn denied() -> Error {
+    Error("component test failed".into())
+}
+impl<S: RunStore> Application<'_, S> {
+    pub fn studio_test_input(&self, key: &str) -> Option<&Value> {
+        let sample = self.settings.studio_tests.get(key)?;
+        let (kind, id) = key.split_once('/')?;
+        let supported = match kind {
+            "workflow" => self.workflow(id).ok()?.nodes.values().all(|n| {
+                n.effect == Effect::Pure && n.reviewer.is_none() && n.task.references().is_empty()
+            }),
+            "tool" => self.tools.contains_key(id),
+            "agent" => matches!(self.policy(id)?.strategy, crate::AgentStrategy::DefaultLoop),
+            "model" => self
+                .providers
+                .contains_key(self.settings.studio_model_providers.get(id)?),
+            _ => false,
+        };
+        supported.then_some(sample)
+    }
+    pub fn studio_test(&self, key: &str, input: Value, base: i64) -> Result<Value> {
+        self.studio_test_input(key).ok_or_else(denied)?;
+        let snapshot = self.snapshot(None)?;
+        if snapshot.generation != base || snapshot.release != self.settings.release {
+            return Err(Error("catalog generation conflict".into()));
+        }
+        let (kind, id) = key.split_once('/').ok_or_else(denied)?;
+        let context = Invocation {
+            config_generation: Some(base),
+            ..Invocation::default()
+        };
+        match kind {
+            "workflow" => self
+                .execute_workflow(id, input, context)?
+                .output
+                .ok_or_else(denied),
+            "tool" => {
+                let tool = &self.tools[id];
+                tool.validate_input(&input)?;
+                tool.invoke(input)
+            }
+            "agent" => {
+                let config = &snapshot.components[key].config;
+                let text = if config["input_schema"].is_null() {
+                    input
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(denied)?
+                        .to_owned()
+                } else {
+                    input.to_string()
+                };
+                let answer = self.invoke_with_context(id, &text, &context)?;
+                if config["output_schema"].is_null() {
+                    Ok(Value::String(answer))
+                } else {
+                    serde_json::from_str(&answer).map_err(|_| denied())
+                }
+            }
+            "model" => {
+                let model = snapshot.components[key].config["model"]
+                    .as_str()
+                    .ok_or_else(denied)?;
+                let provider = &self.providers[&self.settings.studio_model_providers[id]];
+                let text = input
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(denied)?;
+                let mut request = ModelRequest::new(model, vec![Message::text(Role::User, text)]);
+                request.options.max_output_tokens = Some(1024);
+                let response = provider.complete(&request).map_err(|_| denied())?;
+                let text = response
+                    .content
+                    .into_iter()
+                    .filter_map(|block| {
+                        if let ContentBlock::Text { text } = block {
+                            Some(text)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<String>();
+                if text.is_empty() {
+                    return Err(denied());
+                }
+                Ok(Value::String(text))
+            }
+            _ => Err(denied()),
+        }
+    }
+}

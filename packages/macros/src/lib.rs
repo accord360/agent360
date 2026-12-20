@@ -124,6 +124,7 @@ fn named_args(f: ItemFn) -> syn::Result<Tokens> {
             pub fn metadata()->::agent360_sdk::ComponentMetadata{
                 ::agent360_sdk::function_authoring::component_metadata::<Arguments,#output>(#key,#description)
             }
+            pub fn tool()->(::std::string::String,::std::sync::Arc<dyn ::agent360_sdk::Tool>){ register() }
             pub fn register()->(::std::string::String,::std::sync::Arc<dyn ::agent360_sdk::Tool>){
                 ::agent360_sdk::inferred_tool(#key,#description,|args:Arguments| -> ::agent360_sdk::Result<#output>{#body})
             }
@@ -247,19 +248,29 @@ fn expand(
     } else {
         quote!(|input, _context| super::#name(input))
     };
+    let typed_step = quote! {
+            pub fn step(effect:#sdk::Effect) -> #sdk::TypedStep<#input,#output> {
+                #sdk::TypedStep::from_handler(effect, |options| {
+                    #sdk::function_authoring::function_step::<#input,#output>(metadata(), #handler, options)
+                })
+            }
+    };
     let registration = match kind {
         Kind::Tool => quote! {
+            pub fn tool() -> (::std::string::String, ::std::sync::Arc<dyn #sdk::Tool>) { register() }
             pub fn register() -> (::std::string::String, ::std::sync::Arc<dyn #sdk::Tool>) {
                 let metadata = metadata();
                 #sdk::inferred_tool(metadata.name, metadata.description, super::#name)
             }
         },
         Kind::Step => quote! {
+            #typed_step
             pub fn register(options: #sdk::StepOptions) -> #sdk::Node {
                 #sdk::function_authoring::function_step::<#input, #output>(metadata(), #handler, options)
             }
         },
         Kind::Workflow => quote! {
+            #typed_step
             pub fn register(options: #sdk::WorkflowOptions) -> #sdk::Result<(::std::string::String, #sdk::Graph)> {
                 #sdk::function_authoring::function_workflow::<#input, #output>(metadata(), #handler, options)
             }

@@ -101,6 +101,14 @@ impl AgentBuilder {
         self.model = Some(model);
         self
     }
+    /// Permit Studio to select additional compatible IDs on this agent's provider.
+    pub fn studio_models(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.agent
+            .policy
+            .studio_models
+            .extend(ids.into_iter().map(Into::into));
+        self
+    }
     pub fn max_model_calls(mut self, max: usize) -> Self {
         self.agent.max_model_calls = max;
         self
@@ -224,6 +232,7 @@ impl BuiltAgent {
         }
         let mut local = self.clone();
         local.agent.policy.surfaces.clear();
+        local.agent.policy.optional_surfaces.clear();
         let name = local.agent.name.clone();
         ApplicationBuilder::new("local").agent(local).build()?.chat(
             &name,

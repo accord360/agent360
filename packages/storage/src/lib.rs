@@ -160,3 +160,5 @@ mod database;
 pub use database::{PostgresStore, SqliteStore};
 
 mod constants;
+
+mod catalog;

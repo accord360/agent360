@@ -35,6 +35,7 @@ pub const SCHEDULER: &str = "agent360.scheduler";
 pub const REJECTED: &str = "rejected";
 pub const CANCELLED: &str = "cancelled";
 pub mod metrics;
+pub mod vocabulary;
 thread_local! {
     static CURRENT_CONTEXT: std::cell::RefCell<Option<TraceContext>> = const { std::cell::RefCell::new(None) };
 }
@@ -135,8 +136,12 @@ impl TraceContext {
         }
     }
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Signal {
+    pub started_ms: u64,
+    pub run_id: Option<String>,
+    pub trigger: Option<&'static str>,
+    pub link: Option<TraceContext>,
     pub context: TraceContext,
     pub parent_span_id: Option<String>,
     pub operation: &'static str,
@@ -155,12 +160,21 @@ impl Signal {
 pub trait TelemetrySink: Send + Sync {
     fn record(&self, signal: Signal);
 }
+static HOST_SINK: OnceLock<Arc<dyn TelemetrySink>> = OnceLock::new();
+/// Register host collection independently of a caller's SDK telemetry sink.
+pub fn install_host(sink: Arc<dyn TelemetrySink>) -> Result<(), Arc<dyn TelemetrySink>> {
+    HOST_SINK.set(sink)
+}
 static SINK: OnceLock<Arc<dyn TelemetrySink>> = OnceLock::new();
 /// Optional caller-installed metrics/trace bridge. Install once before starting work.
 pub fn install(sink: Arc<dyn TelemetrySink>) -> Result<(), Arc<dyn TelemetrySink>> {
     SINK.set(sink)
 }
 pub struct Operation {
+    run_id: Option<String>,
+    trigger: Option<&'static str>,
+    link: Option<TraceContext>,
+    started_ms: u64,
     context: TraceContext,
     parent: Option<String>,
     name: &'static str,
@@ -201,10 +215,35 @@ impl Operation {
             context,
             parent,
             name,
+            started_ms: crate::unix_time_ms(),
+            run_id: None,
+            trigger: None,
+            link: None,
             start: Instant::now(),
             outcome: FAILURE,
             span: trace,
         }
+    }
+    pub(crate) fn initialize_dispatch(context: TraceContext) -> Self {
+        Self::create(DISPATCH, context, None, None)
+    }
+    /// Independent ingress gets a root span. Retransmissions reuse its trace.
+    pub fn dispatch(
+        root: TraceContext,
+        run_id: String,
+        trigger: &'static str,
+        upstream: Option<TraceContext>,
+        replay: bool,
+    ) -> Self {
+        let mut operation = if replay {
+            Self::continue_from(DISPATCH, &root)
+        } else {
+            Self::initialize_dispatch(root)
+        };
+        operation.link = upstream;
+        operation.run_id = Some(run_id);
+        operation.trigger = Some(trigger);
+        operation
     }
     pub fn context(&self) -> TraceContext {
         self.context.clone()
@@ -241,10 +280,14 @@ pub fn current_context() -> Option<TraceContext> {
 impl Drop for Operation {
     fn drop(&mut self) {
         let signal = Signal {
+            started_ms: self.started_ms,
+            run_id: self.run_id.take(),
+            trigger: self.trigger,
+            link: self.link.take(),
             context: self.context.clone(),
             parent_span_id: self.parent.clone(),
-            operation: self.name,
-            outcome: self.outcome,
+            operation: metrics::operation(self.name),
+            outcome: metrics::outcome(self.outcome),
             duration_seconds: self.start.elapsed().as_secs_f64(),
             count_metric: COUNT,
             duration_metric: DURATION,
@@ -260,6 +303,9 @@ impl Drop for Operation {
             }
         });
         metrics::global().completed(&signal);
+        if let Some(host) = HOST_SINK.get() {
+            host.record(signal.clone());
+        }
         if let Some(sink) = SINK.get() {
             sink.record(signal);
         }

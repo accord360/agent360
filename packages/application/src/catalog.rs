@@ -1,0 +1,918 @@
+//! Studio discovery is a projection of the validated runtime registry.
+use crate::{Application, ChatSurface, Trigger, VerifiedCaller};
+use agent360_core::{
+    ComponentCall, Error, Invocation, Result, RunStore, catalog::*, telemetry::TraceContext,
+};
+use serde_json::{Value, json};
+
+/// Tool contracts may contain implementation annotations, sample credentials or defaults.
+/// Expose structural constraints only, including for nested and generated schemas.
+fn public_contract(schema: Value) -> Value {
+    match schema {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .filter_map(|(key, value)| {
+                    let safe = match key.as_str() {
+                        "properties" | "$defs" | "definitions" => Value::Object(
+                            value
+                                .as_object()?
+                                .iter()
+                                .map(|(name, child)| (name.clone(), public_contract(child.clone())))
+                                .collect(),
+                        ),
+                        "items"
+                        | "additionalProperties"
+                        | "allOf"
+                        | "anyOf"
+                        | "oneOf"
+                        | "prefixItems" => public_contract(value),
+                        "$ref" if value.as_str()?.starts_with("#/") => value,
+                        "type" | "required" | "minimum" | "maximum" | "minLength" | "maxLength"
+                        | "minItems" | "maxItems" | "uniqueItems" => value,
+                        _ => return None,
+                    };
+                    Some((key, safe))
+                })
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.into_iter().map(public_contract).collect()),
+        Value::Bool(_) => schema,
+        _ => Value::Null,
+    }
+}
+
+fn component(kind: &str, id: &str, config: Value, references: Vec<String>) -> Descriptor {
+    Descriptor {
+        kind: kind.into(),
+        id: id.into(),
+        config,
+        references,
+        schema: json!({"type":"object","readOnly":true}),
+    }
+}
+fn editable(mut d: Descriptor, properties: Value) -> Descriptor {
+    d.schema = json!({"type":"object","additionalProperties":false,"properties":properties});
+    d
+}
+fn target(call: ComponentCall) -> String {
+    match call {
+        ComponentCall::Agent { key } | ComponentCall::Delegate { target: key, .. } => {
+            format!("agent/{key}")
+        }
+        ComponentCall::Tool { key } => format!("tool/{key}"),
+        ComponentCall::Workflow { key } | ComponentCall::FanOut { workflow: key, .. } => {
+            format!("workflow/{key}")
+        }
+        ComponentCall::Model { provider, .. } => format!("provider/{provider}"),
+        ComponentCall::Mcp { server, .. } => format!("mcp/{server}"),
+        ComponentCall::Remember { agent } => format!("memory/{agent}"),
+        ComponentCall::Delivery { sink } => format!("delivery/{sink}"),
+        ComponentCall::NotificationBatch { sink } => format!("notification/{sink}"),
+    }
+}
+fn invalid() -> Error {
+    Error("configuration violates developer schema".into())
+}
+fn missing() -> Error {
+    Error("catalog resource not found".into())
+}
+impl<S: RunStore> Application<'_, S> {
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+    pub fn application_name(&self) -> &str {
+        self.display_application
+            .as_deref()
+            .unwrap_or(&self.settings.application)
+    }
+    fn scope(&self) -> Result<String> {
+        self.workspace.scope(self.application_name())
+    }
+    fn catalog(&self) -> Option<&dyn CatalogStore> {
+        self.runtime.store().state_store()?.catalog()
+    }
+    fn persistent_catalog(&self) -> Result<&dyn CatalogStore> {
+        self.catalog()
+            .ok_or_else(|| Error("read-only catalog".into()))
+    }
+    pub fn supports_publication(&self) -> bool {
+        self.catalog().is_some()
+    }
+    pub fn source_default(&self, key: &str) -> Option<&Value> {
+        self.settings.source_defaults.get(key)
+    }
+    pub fn source_configuration(&self, key: &str) -> Option<Value> {
+        let mut d = self.definitions().remove(key)?;
+        self.normalize_agent_settings(&mut d);
+        Some(d.config)
+    }
+    pub fn definitions(&self) -> Manifest {
+        let mut definitions = self.registered_definitions();
+        for (key, config) in &self.settings.source_defaults {
+            if let Some(d) = definitions.get_mut(key) {
+                d.config = config.clone();
+            }
+        }
+        definitions
+    }
+    fn registered_definitions(&self) -> Manifest {
+        let mut manifest = Manifest::new();
+        let mut add = |d: Descriptor| {
+            manifest.insert(d.key(), d);
+        };
+        add(component(
+            "application",
+            self.application_name(),
+            json!({"run_timeout_ms":self.settings.run_timeout_ms}),
+            vec![],
+        ));
+        for (key, c) in &self.components {
+            let Some(agent) = &c.agent else {
+                add(component("executor", key, json!({}), vec![]));
+                continue;
+            };
+            let mut refs = vec![
+                format!("prompt/{key}"),
+                format!("model/{key}"),
+                format!("memory/{key}"),
+            ];
+            refs.extend(
+                agent
+                    .policy
+                    .allowed_subagents
+                    .iter()
+                    .filter(|id| self.policy(id).is_some())
+                    .map(|id| format!("agent/{id}")),
+            );
+            match &agent.policy.strategy {
+                crate::AgentStrategy::Workflow { key } => refs.push(format!("workflow/{key}")),
+                crate::AgentStrategy::Router { provider, .. } => {
+                    refs.push(format!("provider/{provider}"))
+                }
+                _ => {}
+            }
+            add(editable(
+                component("prompt", key, json!({"text":agent.instructions}), vec![]),
+                json!({"text":{"type":"string","minLength":1,"maxLength":32768}}),
+            ));
+            add(component(
+                "model",
+                key,
+                json!({"model":agent.model}),
+                vec![],
+            ));
+            add(component(
+                "memory",
+                key,
+                json!({"short_term_messages":agent.policy.short_term_messages,"long_term":agent.policy.long_term.as_ref().map(|m|json!({"max_entries":m.max_entries,"retention_seconds":m.retention_seconds,"retrieve_limit":m.retrieve_limit,"write_after_reply":m.write_after_reply}))}),
+                vec![],
+            ));
+            // A reservation has no binding or inbound routing until published.
+            for surface in &agent.policy.optional_surfaces {
+                let id = json!([key, surface]).to_string();
+                add(component(
+                    "surface-option",
+                    &id,
+                    json!({"destination":null}),
+                    vec![format!("agent/{key}"), format!("surface/{surface}")],
+                ));
+            }
+            for surface in &agent.policy.surfaces {
+                let id = json!([key, surface]).to_string();
+                refs.push(format!("binding/{id}"));
+                add(editable(
+                    component(
+                        "binding",
+                        &id,
+                        json!({"enabled":true}),
+                        vec![format!("surface/{surface}")],
+                    ),
+                    json!({"enabled":{"type":"boolean"}}),
+                ));
+            }
+            for tool in c.executor.tool_definitions() {
+                let id = json!([key, tool.name]).to_string();
+                refs.push(format!("agent-tool/{id}"));
+                add(editable(
+                    component(
+                        "agent-tool",
+                        &id,
+                        json!({"enabled":true}),
+                        vec![format!("tool/{}", tool.name)],
+                    ),
+                    json!({"enabled":{"type":"boolean"}}),
+                ));
+                add(component(
+                    "tool",
+                    &tool.name,
+                    json!({"input":public_contract(tool.input_schema)}),
+                    vec![],
+                ));
+            }
+            add(editable(
+                component(
+                    "agent",
+                    key,
+                    json!({"name":agent.name,"max_model_calls":agent.max_model_calls}),
+                    refs,
+                ),
+                json!({"max_model_calls":{"type":"integer","minimum":1,"maximum":agent.max_model_calls}}),
+            ));
+        }
+        for (key, t) in &self.tools {
+            add(component(
+                "tool",
+                key,
+                json!({"input":public_contract(t.definition().input_schema),"output":t.output_schema().map(public_contract)}),
+                vec![],
+            ));
+        }
+        for (key, g) in &self.workflows {
+            let mut steps = vec![];
+            for node in g.nodes.values() {
+                let id = json!([key, node.id]).to_string();
+                steps.push(format!("step/{id}"));
+                add(editable(
+                    component(
+                        "step-schema",
+                        &crate::step_schema::identity(key, node),
+                        json!({"input_schema":null,"output_schema":null}),
+                        vec![],
+                    ),
+                    json!({"input_schema":{"type":"json-schema"},"output_schema":{"type":"json-schema"}}),
+                ));
+                let next = match &node.next {
+                    crate::Transition::ForEach(plan) => vec![plan.body.clone(), plan.join.clone()],
+                    crate::Transition::End => vec![],
+                    crate::Transition::Next(id) => vec![id.clone()],
+                    crate::Transition::Route { allowed, .. } => allowed.clone(),
+                    crate::Transition::Parallel { branches, join } => branches
+                        .values()
+                        .chain(std::iter::once(join))
+                        .cloned()
+                        .collect(),
+                };
+                let mut step = component(
+                    "step",
+                    &id,
+                    json!({"version":node.version,"approval":node.reviewer.is_some(),"effect":node.effect,"next":next,"output":node.output.name}),
+                    node.task.references().into_iter().map(target).collect(),
+                );
+                let limits = node.task.parameter_limits();
+                if !limits.is_empty() {
+                    let mut properties = json!({});
+                    for (name, maximum) in limits {
+                        let field = format!("parameter_{name}");
+                        step.config[&field] = json!(maximum);
+                        properties[field] = json!({"type":"integer","minimum":1,"maximum":maximum});
+                    }
+                    step = editable(step, properties);
+                }
+                add(step);
+            }
+            add(component(
+                "workflow",
+                key,
+                json!({"start":g.start,"version":g.version,"max_steps":g.max_steps,"input":g.input.name,"output":g.output.name}),
+                steps,
+            ));
+        }
+        for (key, s) in &self.surfaces {
+            let kind = match s {
+                ChatSurface::Web => "web",
+                ChatSurface::Slack => "slack",
+            };
+            add(component("surface", key, json!({"kind":kind}), vec![]));
+        }
+        for (key, t) in &self.triggers {
+            let config = match t {
+                Trigger::Cron { expression } => json!({"kind":"cron","expression":expression}),
+                Trigger::UserMessage => json!({"kind":"message"}),
+                Trigger::Webhook => json!({"kind":"webhook"}),
+            };
+            add(component("trigger", key, config, vec![]));
+        }
+        for ((trigger, agent), route) in &self.triggered_workflows {
+            let mut refs = vec![
+                format!("trigger/{trigger}"),
+                format!("workflow/{}", route.workflow),
+            ];
+            if let Some(a) = agent {
+                refs.push(format!("agent/{a}"))
+            }
+            add(component(
+                "route",
+                &json!([trigger, agent]).to_string(),
+                json!({}),
+                refs,
+            ));
+        }
+        for (key, route) in &self.notification_routes {
+            add(component(
+                "notification",
+                key,
+                json!({}),
+                vec![
+                    format!("agent/{}", route.agent),
+                    format!("surface/{}", route.surface),
+                ],
+            ));
+        }
+        for k in self.providers.keys() {
+            add(component("provider", k, json!({}), vec![]))
+        }
+        for k in self.mcp.keys() {
+            add(component("mcp", k, json!({}), vec![]))
+        }
+        for k in self.delivery_sinks.keys() {
+            let refs = if self.notification_routes.contains_key(k) {
+                vec![format!("notification/{k}")]
+            } else {
+                vec![]
+            };
+            add(component("delivery", k, json!({}), refs))
+        }
+        manifest
+    }
+
+    pub(crate) fn reconcile_catalog(&self) -> Result<()> {
+        for graph in self.workflows.values() {
+            for node in graph.nodes.values() {
+                if node
+                    .task
+                    .parameter_limits()
+                    .iter()
+                    .any(|(name, max)| name.trim().is_empty() || *max == 0)
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        if !self.settings.source_defaults.is_empty() {
+            let defaults = self.with_bindings(Snapshot {
+                generation: 0,
+                release: self.settings.release.clone(),
+                components: self.registered_definitions(),
+            })?;
+            for (key, config) in &self.settings.source_defaults {
+                let d = defaults
+                    .components
+                    .get(key)
+                    .ok_or_else(|| Error(format!("unknown source component {key}")))?;
+                let valid = match d.kind.as_str() {
+                    "model" => self
+                        .studio_models(&d.id)
+                        .iter()
+                        .any(|m| config == &json!({"model":m})),
+                    "surface-option" => {
+                        let [_, surface]: [String; 2] =
+                            serde_json::from_str(&d.id).map_err(|_| invalid())?;
+                        config == &json!({"destination":null})
+                            || config == &json!({"destination":surface})
+                            || [true, false].iter().any(|enabled| {
+                                config == &json!({"destination":surface,"enabled":enabled})
+                            })
+                    }
+                    "agent" | "binding" | "agent-tool" | "step-schema" | "step" => {
+                        self.validate_fields(key, d, config).is_ok()
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    return Err(Error(format!("invalid source configuration for {key}")));
+                }
+            }
+        }
+        if let Some(store) = self.catalog() {
+            store.reconcile(&self.scope()?, &self.settings.release, &self.definitions())?;
+        }
+        Ok(())
+    }
+    pub fn studio_models(&self, key: &str) -> Vec<String> {
+        let Some(agent) = self.components.get(key).and_then(|c| c.agent.as_ref()) else {
+            return vec![];
+        };
+        let mut models = agent.policy.studio_models.clone();
+        models.insert(agent.model.clone());
+        models
+            .into_iter()
+            .filter(|id| !id.trim().is_empty())
+            .collect()
+    }
+    pub fn snapshot(&self, generation: Option<i64>) -> Result<Snapshot> {
+        self.with_bindings(self.raw_snapshot(generation)?)
+    }
+    fn raw_snapshot(&self, generation: Option<i64>) -> Result<Snapshot> {
+        match self.catalog() {
+            Some(db) => db.snapshot(&self.scope()?, generation)?.ok_or_else(missing),
+            None if generation.is_none_or(|g| g == 0) => Ok(Snapshot {
+                generation: 0,
+                release: self.settings.release.clone(),
+                components: self.definitions(),
+            }),
+            _ => Err(missing()),
+        }
+    }
+    fn normalize_agent_settings(&self, d: &mut Descriptor) {
+        if d.kind != "agent" {
+            return;
+        }
+        let Some(policy) = self.policy(&d.id) else {
+            return;
+        };
+        let exposed = !policy.surfaces.is_empty() || !policy.optional_surfaces.is_empty();
+        if d.config.get("internal").is_none() {
+            d.config["internal"] = json!(!exposed);
+        }
+        if exposed {
+            d.schema["properties"]["internal"] = json!({"type":"boolean"});
+        }
+        if matches!(policy.strategy, crate::AgentStrategy::DefaultLoop) {
+            for field in ["input_schema", "output_schema"] {
+                d.schema["properties"][field] = json!({"type":"json-schema"});
+                if d.config.get(field).is_none() {
+                    d.config[field] = Value::Null;
+                }
+            }
+        }
+    }
+    fn with_bindings(&self, mut snap: Snapshot) -> Result<Snapshot> {
+        // Enrich older persisted schemas without rewriting history or invalidating overrides.
+        for agent in snap.components.values_mut().filter(|d| d.kind == "agent") {
+            self.normalize_agent_settings(agent);
+            agent.schema["properties"]["name"] =
+                json!({"type":"string","minLength":1,"maxLength":128});
+        }
+        for model in snap.components.values_mut().filter(|d| d.kind == "model") {
+            let choices = self.studio_models(&model.id);
+            if choices.len() > 1 {
+                model.schema = json!({"type":"object","additionalProperties":false,"properties":{"model":{"type":"string","enum":choices}}});
+            }
+        }
+        // Materialize published attachments from this exact generation. No
+        // bindings are inferred from globally installed transport names.
+        let added: Vec<_> = snap
+            .components
+            .values()
+            .filter(|d| d.kind == "surface-option" && !d.config["destination"].is_null())
+            .cloned()
+            .collect();
+        for option in added {
+            let [agent, surface]: [String; 2] =
+                serde_json::from_str(&option.id).map_err(|_| invalid())?;
+            if option.config["destination"] != surface {
+                return Err(invalid());
+            }
+            // The original attachment revision implicitly enabled the destination.
+            let enabled = match option.config.get("enabled") {
+                Some(value) => value.as_bool().ok_or_else(invalid)?,
+                None => true,
+            };
+            let binding = component(
+                "binding",
+                &option.id,
+                json!({"enabled":enabled}),
+                vec![format!("surface/{surface}")],
+            );
+            let key = binding.key();
+            snap.components
+                .get_mut(&format!("agent/{agent}"))
+                .ok_or_else(invalid)?
+                .references
+                .push(key.clone());
+            if snap.components.insert(key, binding).is_some() {
+                return Err(invalid());
+            }
+        }
+        Ok(snap)
+    }
+    /// Only persisted, active states count as agent versions.
+    pub fn agent_history(&self, agent: &str) -> Result<Vec<Snapshot>> {
+        let mut history = self
+            .persistent_catalog()?
+            .agent_history(&self.scope()?, agent)?;
+        for snapshot in &mut history {
+            if let Some(agent) = snapshot.components.get_mut(&format!("agent/{agent}")) {
+                self.normalize_agent_settings(agent);
+            }
+        }
+        Ok(history)
+    }
+
+    /// Restore configurations only. The current registry owns references and executable code.
+    pub fn restore_agent(
+        &self,
+        actor: &VerifiedCaller,
+        agent: &str,
+        base: i64,
+        source: i64,
+        permits: impl Fn(&str) -> bool,
+    ) -> Result<Snapshot> {
+        let store = self.persistent_catalog()?;
+        let scope = self.scope()?;
+        let now = store.snapshot(&scope, None)?.ok_or_else(missing)?;
+        if base != now.generation || now.release != self.settings.release || source >= base {
+            return Err(Error("catalog generation conflict".into()));
+        }
+        let old = store.snapshot(&scope, Some(source))?.ok_or_else(missing)?;
+        let mut pending = now.clone();
+        let owned = |key: &&String| owned_by_agent(key, agent);
+        if !now.components.contains_key(&format!("agent/{agent}"))
+            || !now
+                .components
+                .keys()
+                .filter(owned)
+                .eq(old.components.keys().filter(owned))
+        {
+            return Err(invalid());
+        }
+        for key in now.components.keys().filter(owned) {
+            if !permits(key) {
+                return Err(Error("Studio access denied".into()));
+            }
+            let current = &now.components[key];
+            let previous = &old.components[key];
+            if current.references != previous.references {
+                return Err(invalid());
+            }
+            if current.config == previous.config {
+                continue;
+            }
+            let mut normalized = previous.clone();
+            self.normalize_agent_settings(&mut normalized);
+            let config = &normalized.config;
+            if current.kind == "surface-option" {
+                let [owner, surface]: [String; 2] =
+                    serde_json::from_str(&current.id).map_err(|_| invalid())?;
+                if owner != agent
+                    || !self
+                        .policy(agent)
+                        .is_some_and(|p| p.optional_surfaces.contains(&surface))
+                    || !self.surfaces.contains_key(&surface)
+                    || !(config == &json!({"destination":null})
+                        || config == &json!({"destination":surface})
+                        || config == &json!({"destination":surface,"enabled":true})
+                        || config == &json!({"destination":surface,"enabled":false}))
+                {
+                    return Err(invalid());
+                }
+            } else {
+                self.validate_edit(base, key, config)?;
+            }
+            pending.components.get_mut(key).ok_or_else(missing)?.config = config.clone();
+        }
+        self.with_bindings(pending)?;
+        self.with_bindings(store.restore_agent(&scope, base, agent, source, actor.id())?)
+    }
+    pub fn component_history(&self, key: &str) -> Result<Vec<Value>> {
+        self.persistent_catalog()?.history(&self.scope()?, key)
+    }
+    pub(crate) fn pin(&self, ctx: &mut Invocation) -> Result<()> {
+        if ctx.config_generation.is_none()
+            && (self.catalog().is_some() || !self.settings.source_defaults.is_empty())
+        {
+            let now = self.snapshot(None)?;
+            if now.release != self.settings.release {
+                return Err(Error("incompatible active release".into()));
+            }
+            ctx.config_generation = Some(now.generation);
+        }
+        Ok(())
+    }
+    pub(crate) fn effective_agent(&self, key: &str, ctx: &mut Invocation) -> Result<()> {
+        self.pin(ctx)?;
+        ctx.model_override = None;
+        if let Some(generation) = ctx.config_generation {
+            let snapshot = self.snapshot(Some(generation))?;
+            let Some(agent) = snapshot.components.get(&format!("agent/{key}")) else {
+                return Ok(());
+            };
+            let prompt = snapshot
+                .components
+                .get(&format!("prompt/{key}"))
+                .ok_or_else(missing)?;
+            let mut disabled = Vec::new();
+            for reference in &agent.references {
+                if reference.starts_with("agent-tool/")
+                    && let Some(d) = snapshot.components.get(reference)
+                    && d.config["enabled"] == false
+                    && let Some(name) = d.references.first().and_then(|r| r.strip_prefix("tool/"))
+                {
+                    disabled.push(name.to_owned());
+                }
+            }
+            let model = snapshot
+                .components
+                .get(&format!("model/{key}"))
+                .and_then(|d| d.config["model"].as_str())
+                .ok_or_else(invalid)?;
+            if !self.studio_models(key).iter().any(|id| id == model) {
+                return Err(invalid());
+            }
+            ctx.model_override = Some(ModelOverride {
+                model: model.into(),
+                input_schema: agent.config["input_schema"].clone(),
+                output_schema: agent.config["output_schema"].clone(),
+                text: prompt.config["text"].as_str().ok_or_else(invalid)?.into(),
+                calls: agent.config["max_model_calls"]
+                    .as_u64()
+                    .ok_or_else(invalid)? as usize,
+                disabled,
+            });
+        }
+        Ok(())
+    }
+    pub(crate) fn check_binding(&self, key: &str, surface: &str) -> Result<()> {
+        let optional = self
+            .policy(key)
+            .is_some_and(|p| p.optional_surfaces.contains(surface));
+        if optional || self.catalog().is_some() || !self.settings.source_defaults.is_empty() {
+            let snapshot = self.snapshot(None)?;
+            if snapshot
+                .components
+                .get(&format!("agent/{key}"))
+                .is_some_and(|d| d.config["internal"] == true)
+            {
+                return Err(Error("agent is internal".into()));
+            }
+            let binding = format!("binding/{}", json!([key, surface]));
+            if !snapshot
+                .components
+                .get(&binding)
+                .is_some_and(|d| d.config["enabled"] == true)
+            {
+                return Err(Error("channel disabled".into()));
+            }
+        }
+        Ok(())
+    }
+    pub fn validate_edit(&self, base: i64, key: &str, config: &Value) -> Result<()> {
+        let now = self.snapshot(None)?;
+        if now.generation != base || now.release != self.settings.release {
+            return Err(Error("catalog generation conflict".into()));
+        }
+        let d = now.components.get(key).ok_or_else(missing)?;
+
+        if d.kind == "model" {
+            let models = self.studio_models(&d.id);
+            return if models.len() > 1 && models.iter().any(|m| config == &json!({"model":m})) {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
+        }
+        if d.kind == "surface-option" {
+            let [agent, surface]: [String; 2] =
+                serde_json::from_str(&d.id).map_err(|_| invalid())?;
+            if !self
+                .policy(&agent)
+                .is_some_and(|p| p.optional_surfaces.contains(&surface))
+                || !self.surfaces.contains_key(&surface)
+            {
+                return Err(invalid());
+            }
+            if now.components[&format!("agent/{agent}")].config["internal"] == true {
+                return Err(invalid());
+            }
+            let binding = now.components.get(&format!("binding/{}", d.id));
+            let expected = match binding {
+                None if d.config["destination"].is_null() => json!({"destination":surface}),
+                Some(b) if d.config["destination"] == surface => {
+                    let enabled = b.config["enabled"].as_bool().ok_or_else(invalid)?;
+                    json!({"destination":surface,"enabled":!enabled})
+                }
+                _ => return Err(invalid()),
+            };
+            return if *config == expected {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
+        }
+        self.validate_fields(key, d, config)
+    }
+    fn validate_fields(&self, key: &str, d: &Descriptor, config: &Value) -> Result<()> {
+        if d.kind == "step-schema" {
+            self.validate_schema_edit(key, config)?;
+        }
+        let fields = config.as_object().ok_or_else(invalid)?;
+        if fields
+            .keys()
+            .ne(d.config.as_object().ok_or_else(invalid)?.keys())
+        {
+            return Err(invalid());
+        }
+        for (k, v) in fields {
+            if d.config[k] == *v {
+                continue;
+            }
+            let rule = &d.schema["properties"][k];
+            let valid = match rule["type"].as_str() {
+                Some("json-schema") => {
+                    if !v.is_null() {
+                        crate::agent_schema::compile(k, v)?;
+                    }
+                    true
+                }
+                Some("string") => v.as_str().is_some_and(|s| {
+                    !s.trim().is_empty()
+                        && s.len() as u64 <= rule["maxLength"].as_u64().unwrap_or(32768)
+                }),
+                Some("integer") => v
+                    .as_u64()
+                    .is_some_and(|n| n >= 1 && n <= rule["maximum"].as_u64().unwrap_or(0)),
+                Some("boolean") => v.is_boolean(),
+                _ => false,
+            };
+            if !valid {
+                return Err(invalid());
+            }
+        }
+        if d.schema["readOnly"] == true {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    /// Simulate the prompt boundary without borrowing any live provider, tool or state.
+    pub fn preview_edit(&self, draft: &Draft) -> Result<Value> {
+        self.validate_edit(draft.base, &draft.key, &draft.config)?;
+        let mut pending = self.raw_snapshot(Some(draft.base))?;
+        let component = pending.components.get_mut(&draft.key).ok_or_else(missing)?;
+        self.normalize_agent_settings(component);
+        let before = std::mem::replace(&mut component.config, draft.config.clone());
+        let mut diff =
+            json!({"key":draft.key,"base":draft.base,"before":before,"after":draft.config});
+        if component.kind == "prompt" {
+            struct Offline;
+            impl agent360_core::ModelProvider for Offline {
+                fn complete(
+                    &self,
+                    r: &agent360_core::ModelRequest,
+                ) -> agent360_core::ModelResult<agent360_core::ModelResponse> {
+                    Ok(agent360_core::ModelResponse::text(
+                        &r.model,
+                        format!(
+                            "{}\n{}",
+                            r.messages[0].text_content(),
+                            r.messages[1].text_content()
+                        ),
+                    ))
+                }
+            }
+            let input = "Qualify Acme: 12 seats and USD 600 monthly budget.";
+            let agent = crate::Agent::new(
+                &component.id,
+                draft.config["text"].as_str().ok_or_else(invalid)?,
+                "offline",
+            );
+            diff["simulation"] = json!({"kind":"offline-request-echo","input":input,"output":crate::execute(&agent,&Offline,&[],input)?});
+        }
+        self.with_bindings(pending)?;
+        Ok(diff)
+    }
+    pub fn save_edit(
+        &self,
+        actor: &VerifiedCaller,
+        base: i64,
+        key: String,
+        config: Value,
+    ) -> Result<Draft> {
+        self.validate_edit(base, &key, &config)?;
+        let d = Draft {
+            id: TraceContext::fresh().trace_id,
+            base,
+            key,
+            config,
+            actor: actor.id().into(),
+        };
+        self.persistent_catalog()?.save_draft(&self.scope()?, &d)?;
+        Ok(d)
+    }
+    pub fn get_edit(&self, id: &str) -> Result<Draft> {
+        self.persistent_catalog()?.draft(&self.scope()?, id)
+    }
+    pub fn publish_edit(&self, actor: &VerifiedCaller, id: &str) -> Result<Snapshot> {
+        self.publish_edits(actor, &[id.to_owned()], |_| true)
+    }
+    pub fn publish_edits(
+        &self,
+        actor: &VerifiedCaller,
+        ids: &[String],
+        allowed: impl Fn(&str) -> bool,
+    ) -> Result<Snapshot> {
+        if ids.is_empty() || ids.len() > 64 {
+            return Err(invalid());
+        }
+        let mut drafts = Vec::new();
+        let mut pending = self.raw_snapshot(None)?;
+        for id in ids {
+            let d = self.get_edit(id)?;
+            if !allowed(&d.key) {
+                return Err(Error("Studio access denied".into()));
+            }
+            if d.base != pending.generation {
+                return Err(Error("catalog generation conflict".into()));
+            }
+            self.validate_edit(d.base, &d.key, &d.config)?;
+            pending
+                .components
+                .get_mut(&d.key)
+                .ok_or_else(missing)?
+                .config = d.config.clone();
+            drafts.push(d);
+        }
+        for d in &drafts {
+            if let Some(raw) = d.key.strip_prefix("surface-option/") {
+                let [agent, _]: [String; 2] = serde_json::from_str(raw).map_err(|_| invalid())?;
+                if pending.components[&format!("agent/{agent}")].config["internal"] == true {
+                    return Err(invalid());
+                }
+            }
+        }
+        self.with_bindings(pending)?;
+        let snapshot =
+            self.persistent_catalog()?
+                .publish_many(&self.scope()?, &drafts, actor.id())?;
+        self.with_bindings(snapshot)
+    }
+}
+
+impl<S: RunStore> Application<'_, S> {
+    /// Return authorized run metadata only. Never include invocation payloads.
+    pub fn studio_runs(
+        &self,
+        caller: &VerifiedCaller,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        self.search_studio_runs(caller, offset, limit, |_| true)
+    }
+    pub fn search_studio_runs(
+        &self,
+        caller: &VerifiedCaller,
+        offset: usize,
+        limit: usize,
+        filter: impl Fn(&Value) -> bool,
+    ) -> Result<Vec<Value>> {
+        let store = self.runtime.store().state_store().ok_or_else(missing)?;
+        let mut records = vec![];
+        for (id, state) in store.list(&format!("execution:{}", self.settings.application))? {
+            let Ok(run) = serde_json::from_value::<crate::GraphRun>(state.value) else {
+                continue;
+            };
+            if self.inspect_run(&id, caller).is_err() {
+                continue;
+            }
+            let key = agent360_core::telemetry::propagation_key(&self.settings.application, &id);
+            let trace_id = store
+                .load(agent360_core::telemetry::TRACE_SCOPE, &key)?
+                .and_then(|state| serde_json::from_value::<TraceContext>(state.value).ok())
+                .map(|ctx| ctx.trace_id);
+            records.push(json!({"id":id,"trace_id":trace_id,"created_ms":run.created_ms,"workflow":run.workflow,"status":run.status,"release":run.release,"generation":run.context.config_generation,"agent":run.context.addressed_agent,"parent":run.context.parent_run}));
+        }
+        records.retain(filter);
+        records.sort_by(|a, b| {
+            b["created_ms"]
+                .as_u64()
+                .cmp(&a["created_ms"].as_u64())
+                .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+        });
+        Ok(records
+            .into_iter()
+            .skip(offset)
+            .take(limit.clamp(1, 200))
+            .collect())
+    }
+    pub fn studio_trace(
+        &self,
+        caller: &VerifiedCaller,
+        id: &str,
+    ) -> Result<(Option<TraceContext>, Value)> {
+        let run = self.inspect_run(id, caller).map_err(|_| missing())?;
+        let key = agent360_core::telemetry::propagation_key(&self.settings.application, id);
+        let trace = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(missing)?
+            .load(agent360_core::telemetry::TRACE_SCOPE, &key)?
+            .and_then(|v| serde_json::from_value(v.value).ok());
+        Ok((
+            trace,
+            json!({"id":id,"parent":run.context.parent_run,"workflow":run.workflow,"status":run.status,"events":run.events,"generation":run.context.config_generation,"release":run.release}),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tool_contracts_exclude_samples_and_implementation_metadata() {
+        let public = public_contract(
+            json!({"type":"object","properties":{"default":{"type":"string","default":"secret","examples":["secret"],"description":"secret"},"rows":{"items":{"$ref":"https://secret","x-api-key":"secret"}}},"$defs":{"input":{"const":"secret"}}}),
+        );
+        assert_eq!(public["properties"]["default"]["type"], "string");
+        assert!(!public.to_string().contains("secret"));
+    }
+}

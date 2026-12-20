@@ -18,6 +18,12 @@ impl ModelProvider for GtmFixture {
         match message.role {
             Role::User => {
                 let intake = super::lead_intake::Intake::from_request(request);
+                if !intake.qualifying {
+                    return Ok(ModelResponse::text(
+                        &request.model,
+                        "Offline GTM demo. I can qualify a lead from a company name, seat count and monthly USD budget. The demo uses a local pricing example. Open-ended chat requires the Gemini provider.",
+                    ));
+                }
                 let Some(lead) = intake.lead() else {
                     return Ok(ModelResponse::text(&request.model, intake.question()));
                 };
@@ -35,4 +41,26 @@ impl ModelProvider for GtmFixture {
             _ => Err(Error("gtm fixture expects user or tool message".into()).into()),
         }
     }
+}
+
+use agent360_sdk::ChatSurface;
+use agent360_sdk::{AgentBuilder, MessageAgent, Model};
+
+pub(crate) fn build(
+    model: Model,
+    calls: usize,
+    qualification: std::sync::Arc<dyn agent360_sdk::Tool>,
+) -> Result<MessageAgent<'static>> {
+    let agent = AgentBuilder::new(crate::constants::GTM)
+        .model(model)
+        .instructions(super::lead_intake::INSTRUCTIONS.trim_end())
+        .short_term_memory(8)
+        .max_model_calls(calls)
+        .shared_tool(qualification)
+        .build()?;
+    let mut registration = gtm::register(agent.into_options());
+    registration.agent_mut().name = "GTM Bot".into();
+    Ok(MessageAgent::new(registration)
+        .surface((crate::constants::WEB.into(), ChatSurface::Web))
+        .surface((crate::constants::SLACK.into(), ChatSurface::Slack)))
 }

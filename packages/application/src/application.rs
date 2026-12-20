@@ -29,6 +29,9 @@ struct RegisteredAgent<'a> {
     tools: Vec<&'a dyn Tool>,
 }
 impl Executor for RegisteredAgent<'_> {
+    fn tool_definitions(&self) -> Vec<agent360_core::ToolDefinition> {
+        self.tools.iter().map(|t| t.definition()).collect()
+    }
     fn execute_report(
         &self,
         input: &str,
@@ -69,6 +72,8 @@ impl Executor for RegisteredAgent<'_> {
 /// namespace. `Agent.name` is descriptive; the registered key controls lookup.
 /// This is a synchronous local host, not an HTTP server or durable worker.
 pub struct Application<'a, S> {
+    pub(crate) workspace: crate::Workspace,
+    pub(crate) display_application: Option<String>,
     pub(crate) components: BTreeMap<String, Component<'a>>,
     pub(crate) runtime: Runtime<S>,
     pub(crate) workflows: BTreeMap<String, std::sync::Arc<agent360_runtime::graph::Graph>>,
@@ -90,6 +95,8 @@ pub struct Application<'a, S> {
 impl<'a, S: RunStore> Application<'a, S> {
     pub fn new(store: S) -> Self {
         Self {
+            workspace: Default::default(),
+            display_application: None,
             components: BTreeMap::new(),
             runtime: Runtime::new(store),
             workflows: BTreeMap::new(),
@@ -306,6 +313,9 @@ struct OwnedAgent {
     tools: Vec<std::sync::Arc<dyn Tool>>,
 }
 impl Executor for OwnedAgent {
+    fn tool_definitions(&self) -> Vec<agent360_core::ToolDefinition> {
+        self.tools.iter().map(|t| t.definition()).collect()
+    }
     fn execute_report(
         &self,
         input: &str,

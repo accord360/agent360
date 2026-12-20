@@ -83,7 +83,15 @@ async fn observe_request(
     response
 }
 
+mod admin;
+pub use admin::StudioAccess;
 pub trait IdentityVerifier: Send + Sync {
+    fn webhook_auth_method(&self) -> Option<&'static str> {
+        None
+    }
+    fn studio_access(&self, _: &HeaderMap) -> Option<StudioAccess> {
+        None
+    }
     fn verify(&self, headers: &HeaderMap) -> Result<VerifiedCaller>;
     /// Return a context only after the host establishes a trusted propagation boundary.
     fn trace_context(&self, _: &HeaderMap) -> Option<telemetry::TraceContext> {
@@ -196,7 +204,7 @@ fn router_with_connections<S: RunStore + 'static>(
             "chat adapters require a registered message trigger".into(),
         ));
     }
-    let mut routes = Router::new()
+    let mut routes = admin::routes::<S>()
         .route("/v1/metrics", axum::routing::get(metrics::<S>))
         .route(
             constants::HEALTH_ROUTE,

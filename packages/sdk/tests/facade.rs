@@ -230,3 +230,78 @@ fn hosted_workflow_and_policy_validation() -> Result<()> {
     );
     Ok(())
 }
+
+#[step]
+fn length(text: String) -> Result<usize> {
+    Ok(text.len())
+}
+#[step]
+fn describe(size: usize) -> Result<String> {
+    Ok(size.to_string())
+}
+
+#[test]
+fn sequences_preserve_types_and_reject_ambiguous_bindings() -> Result<()> {
+    use agent360_sdk::{ApplicationConfig, ChatSurface, Effect, Input, MessageAgent, Transition};
+    let measure = || {
+        WorkflowBuilder::new("measure")
+            .then(length::step(Effect::Pure))
+            .then(describe::step(Effect::Pure).version("3"))
+            .build()
+    };
+    let graph = measure()?;
+    assert_eq!(graph.start, "length");
+    assert!(matches!(graph.nodes["length"].input, Input::Root));
+    assert!(matches!(&graph.nodes["length"].next,Transition::Next(n) if n=="describe"));
+    assert!(matches!(graph.nodes["describe"].input, Input::Previous));
+    assert_eq!(graph.nodes["describe"].version, "3");
+    assert!(matches!(graph.nodes["describe"].next, Transition::End));
+    let message = MessageAgent::new(agent().build()?.registration())
+        .surface(("web".into(), ChatSurface::Web));
+    let host = ApplicationBuilder::new("test")
+        .on_message(message, measure()?)
+        .build()?;
+    assert!(
+        host.application()
+            .has_chat_triggered_workflow("helper", "web", "user-message")
+    );
+    assert!(
+        !host
+            .application()
+            .has_chat_triggered_workflow("helper", "slack", "user-message")
+    );
+    let mut config = ApplicationConfig::new(MemoryRunStore::default());
+    config.surfaces.push(("web".into(), ChatSurface::Web));
+    let make = || -> Result<_> { Ok(MessageAgent::new(agent().build()?.registration())) };
+    assert!(
+        make()?
+            .surface(("web".into(), ChatSurface::Slack))
+            .on_message(&mut config, measure()?)
+            .is_err()
+    );
+    assert!(
+        make()?
+            .surface(("web".into(), ChatSurface::Web))
+            .surface(("web".into(), ChatSurface::Web))
+            .on_message(&mut config, measure()?)
+            .is_err()
+    );
+    assert!(config.agents.is_empty() && config.triggers.is_empty() && config.workflows.is_empty());
+    config.register_agent_message_workflow("helper", "conflict");
+    assert!(
+        make()?
+            .surface(("web".into(), ChatSurface::Web))
+            .on_message(&mut config, measure()?)
+            .is_err()
+    );
+    assert_eq!(config.triggered_workflows.len(), 1);
+    config.triggered_workflows.clear();
+    make()?
+        .surface(("web".into(), ChatSurface::Web))
+        .on_message(&mut config, graph)?;
+    assert_eq!(config.surfaces.len(), 1);
+    let app = Application::from_config(config)?;
+    let run = app.run_workflow("measure", "r", json!("test"), Default::default())?;
+    assert_eq!(run.output, Some(json!("4")));
+    Ok(())
+}

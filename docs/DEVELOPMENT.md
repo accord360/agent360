@@ -87,7 +87,7 @@ The redundant standalone CLI and server crates have been removed.
 | `agent360-providers` | OpenAI, Anthropic and Gemini HTTP adapters plus deterministic Echo fixture |
 | `agent360-echo-agent` | Credential-free `agent360 demo`, CLI/API launch and relocated end-to-end checks |
 | `agent360-gtm-agents` | GTM/HR application with offline fixtures and configured low-cost Gemini path |
-| `agent360-studio` | Connection settings and run summary view data for the future React client; library only |
+| `agent360-studio` | Connection and run view data alongside the [React Studio](STUDIO.md) application |
 
 Core provides the neutral executor and storage contracts. The application layer
 builds the registry and dispatch policies over those contracts and the runtime.
@@ -122,7 +122,7 @@ shows Python, parallel joins, a custom loop and approval across process restarts
 The default fixture still needs no credentials. OpenAI, Anthropic and Gemini
 implement the common synchronous model interface; see [PROVIDERS.md](PROVIDERS.md)
 for configuration, inference controls, source migration and offline acceptance.
-Token streaming, forced interruption of custom code, Studio UI, distributed leases/workers and the managed
+Token streaming, forced interruption of custom code, distributed leases/workers and the managed
 control plane are not implemented. SSE streams committed execution events plus separate transient agent-status
 frames during live chat. Slack uses native thinking status with separate final answers; CLI activity uses stderr; see [PROVIDERS.md](PROVIDERS.md#visible-activity-during-chat). Process tasks
 are trusted code, not a sandbox. External effects require application-enforced
@@ -132,7 +132,7 @@ Socket Mode and the shared Web API reply client have local protocol coverage.
 The offline example remains credential-free. See [live Slack acceptance](ACCEPTANCE.md#live-slack-acceptance).
 MCP currently accepts a supplied narrow tool adapter, not a full protocol client.
 
-Studio is planned as a React web client. The current library provides view data only. Studio never owns execution storage. Runtime storage contains execution payloads
+[Studio](STUDIO.md) runs separately as a React web client. Studio never owns execution storage. Runtime storage contains execution payloads
 and minimal identity links; the host owns authentication/business profiles and
 must configure storage access and retention. Memory writes are off by default.
 

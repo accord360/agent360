@@ -10,7 +10,8 @@ mod workflows;
 
 fn main() -> agent360_sdk::Result<()> {
     agent360_sdk::observability::init_from_env()?;
-    agent360_sdk::Application::launch(application::definition()?)
+    let _telemetry = agent360_sdk::observability::start_telemetry()?;
+    application::launch()
 }
 
 mod notifications;

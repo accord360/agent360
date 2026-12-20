@@ -1,0 +1,102 @@
+{
+  "attribute": {
+    "AGENT_ID": "agent360.agent.id",
+    "DURATION_SECONDS": "duration_seconds",
+    "ERROR_TYPE": "error.type",
+    "INPUT_TOKENS": "gen_ai.usage.input_tokens",
+    "MODEL": "gen_ai.request.model",
+    "OUTPUT_TOKENS": "gen_ai.usage.output_tokens",
+    "PARENT_SPAN_ID": "parent_span_id",
+    "PROVIDER": "gen_ai.provider.name",
+    "REVISION": "agent360.config.generation",
+    "RUN_ID": "agent360.run.id",
+    "SPAN_ID": "span_id",
+    "STEP_ID": "agent360.step.id",
+    "TOOL_NAME": "gen_ai.tool.name",
+    "TRACE_ID": "trace_id",
+    "TRIGGER_KIND": "agent360.trigger.kind",
+    "WORKFLOW_ID": "agent360.workflow.id"
+  },
+  "event": {
+    "APPROVAL": "agent360.approval",
+    "CANCELLED": "agent360.run.cancelled",
+    "COMPLETED": "agent360.signal",
+    "DELIVERY": "agent360.delivery",
+    "RECOVERY": "agent360.recovery",
+    "RESUMED": "agent360.run.resumed",
+    "RETRY": "agent360.run.retry",
+    "STARTED": "agent360.run.started"
+  },
+  "label": {
+    "OPERATION": "operation",
+    "OUTCOME": "outcome",
+    "TRIGGER_KIND": "agent360.trigger.kind"
+  },
+  "metric": {
+    "CONNECTIONS": "agent360_connections",
+    "COUNT": "agent360.operations.total",
+    "DROPPED": "agent360.telemetry.dropped",
+    "DURATION": "agent360.operation.duration_seconds",
+    "IN_FLIGHT": "agent360_operations_in_flight",
+    "RETRIES": "agent360_retries_total",
+    "STARTS": "agent360.runs.started"
+  },
+  "operation": {
+    "AGENT": "agent360.agent",
+    "APPROVAL": "agent360.approval",
+    "CHECKPOINT": "agent360.checkpoint",
+    "CLI": "agent360.cli",
+    "CONFIGURATION": "agent360.configuration",
+    "DELEGATION": "agent360.delegation",
+    "DELIVERY": "agent360.delivery",
+    "DISPATCH": "agent360.dispatch",
+    "HTTP": "agent360.http",
+    "IDENTITY": "agent360.identity",
+    "MEMORY": "agent360.memory",
+    "MODEL": "agent360.model",
+    "PYTHON": "agent360.python",
+    "RECONCILIATION": "agent360.reconciliation",
+    "RUN": "agent360.run",
+    "SCHEDULER": "agent360.scheduler",
+    "SLACK_ACCEPT": "agent360.slack.accept",
+    "SLACK_AUTH": "agent360.slack.auth",
+    "SLACK_SOCKET": "agent360.slack.socket",
+    "STARTUP": "agent360.startup",
+    "STEP": "agent360.step",
+    "STORAGE_OPEN": "agent360.storage.open",
+    "STORAGE_READ": "agent360.storage.read",
+    "STORAGE_WRITE": "agent360.storage.write",
+    "SUBWORKFLOW": "agent360.subworkflow",
+    "TOOL": "agent360.tool",
+    "WORKFLOW": "agent360.workflow"
+  },
+  "outcome": {
+    "CANCELLED": "cancelled",
+    "FAILURE": "failure",
+    "PAUSED": "paused",
+    "REJECTED": "rejected",
+    "SUCCESS": "success"
+  },
+  "propagation": {
+    "TRACEPARENT": "traceparent",
+    "TRACESTATE": "tracestate"
+  },
+  "resource": {
+    "ENVIRONMENT": "deployment.environment.name",
+    "SERVICE_NAME": "service.name",
+    "SERVICE_VERSION": "service.version"
+  },
+  "surface": {
+    "SLACK": "slack",
+    "WEB": "web"
+  },
+  "trigger": {
+    "CRON": "cron",
+    "USER_MESSAGE": "user_message",
+    "WEBHOOK": "webhook"
+  },
+  "unit": {
+    "COUNT": "1",
+    "SECONDS": "s"
+  }
+}

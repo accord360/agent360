@@ -550,3 +550,221 @@ fn parallel_cancellation_preserves_started_branches_and_skips_join() {
     assert_eq!(joins.load(Ordering::SeqCst), 0);
     assert_eq!(run.steps.values().filter(|s| s.output.is_some()).count(), 3);
 }
+
+fn map_graph(plan: ForEach, task: impl GraphTask + 'static) -> Graph {
+    graph(vec![
+        node("items", TypedTask::new(|v: Value| Ok(v)), plan.into()),
+        node("body", task, Transition::Next("join".into())),
+        node("join", TypedTask::new(|v: Value| Ok(v)), Transition::End),
+    ])
+}
+#[test]
+fn each_range_order_concurrency_and_collected_errors() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = active.clone();
+    let max = Arc::new(AtomicUsize::new(0));
+    let observed = max.clone();
+    let barrier = Barrier::new(2);
+    let g = map_graph(
+        ForEach::range(7, -1, -2, "body", "join")
+            .parallel(2)
+            .collect_errors(),
+        TypedTask::new(move |v: i64| {
+            let count = peak.fetch_add(1, Ordering::SeqCst) + 1;
+            observed.fetch_max(count, Ordering::SeqCst);
+            barrier.wait();
+            peak.fetch_sub(1, Ordering::SeqCst);
+            if v == 5 {
+                Err(Error("invalid review".into()))
+            } else {
+                Ok(v * 2)
+            }
+        }),
+    );
+    let run = run_graph(
+        &g,
+        &MemoryRunStore::default(),
+        &Host,
+        "r",
+        "range",
+        Value::Null,
+        context(),
+    )
+    .unwrap();
+    assert_eq!(max.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        run.output,
+        Some(
+            json!([{"index":0,"output":14},{"index":1,"error":"invalid review"},{"index":2,"output":6},{"index":3,"output":2}])
+        )
+    );
+}
+#[test]
+fn each_retry_skips_completed_null_and_preserves_duplicate_indices() {
+    let calls = Arc::new(Mutex::new(vec![]));
+    let seen = calls.clone();
+    let g = map_graph(
+        ForEach::list("body", "join"),
+        TypedTask::new(move |v: u32| {
+            let mut log = seen.lock().unwrap();
+            log.push(v);
+            if log.len() == 2 {
+                Err(Error("retry".into()))
+            } else {
+                Ok(Value::Null)
+            }
+        }),
+    );
+    let store = MemoryRunStore::default();
+    let run = || run_graph(&g, &store, &Host, "r", "retry", json!([4, 4, 6]), context()).unwrap();
+    assert_eq!(run().status, RunStatus::Failed);
+    let done = run();
+    assert_eq!(done.output, Some(json!([null, null, null])));
+    assert_eq!(done.steps["main/0:items/item:1/0:body"].attempts, 2);
+    assert_eq!(*calls.lock().unwrap(), [4, 4, 4, 6]);
+}
+#[test]
+fn each_checks_budget_source_and_empty_input() {
+    let plan = || ForEach::list("body", "join");
+    for p in [
+        plan().parallel(0),
+        plan().parallel(33),
+        ForEach::range(0, 5, 0, "body", "join"),
+        ForEach::list("join", "join"),
+    ] {
+        assert!(
+            map_graph(p, TypedTask::new(|v: Value| Ok(v)))
+                .validate()
+                .is_err()
+        );
+    }
+    for (p, input, success) in [
+        (plan(), json!([]), true),
+        (plan(), json!(false), false),
+        (
+            ForEach::range(0, i64::MAX, 1, "body", "join"),
+            Value::Null,
+            false,
+        ),
+        (ForEach::range(5, 5, 1, "body", "join"), Value::Null, true),
+    ] {
+        let g = map_graph(
+            p,
+            TypedTask::new(|_: Value| -> Result<Value> { panic!("unexpected iteration") }),
+        );
+        let result = run_graph(
+            &g,
+            &MemoryRunStore::default(),
+            &Host,
+            "r",
+            "empty",
+            input,
+            context(),
+        )
+        .unwrap();
+        assert_eq!(result.output == Some(json!([])), success);
+        assert_eq!(result.status == RunStatus::Failed, !success);
+    }
+}
+#[test]
+fn each_approvals_resume_without_replaying_collected_error() {
+    let mut g = map_graph(
+        ForEach::list("body", "join").collect_errors(),
+        TypedTask::new(|n: i32| {
+            if n == 0 {
+                Err(Error("zero".into()))
+            } else {
+                Ok(n)
+            }
+        }),
+    );
+    g.nodes.get_mut("body").unwrap().reviewer = Some("operator".into());
+    let store = MemoryRunStore::default();
+    let run = || run_graph(&g, &store, &Host, "r", "review", json!([0, 1]), context()).unwrap();
+    for i in 0..2 {
+        assert_eq!(run().status, RunStatus::WaitingForApproval);
+        decide(
+            &store,
+            "test-app",
+            "review",
+            &format!("main/0:items/item:{i}/0:body"),
+            "operator",
+            true,
+        )
+        .unwrap();
+    }
+    let result = run();
+    assert_eq!(
+        result.output,
+        Some(json!([{"index":0,"error":"zero"},{"index":1,"output":1}]))
+    );
+    assert_eq!(result.steps["main/0:items/item:0/0:body"].attempts, 1);
+}
+
+#[test]
+fn each_parallel_failure_drains_window_and_retries_only_unfinished_items() {
+    let counts = Arc::new([const { AtomicUsize::new(0) }; 4]);
+    let calls = counts.clone();
+    let mut g = map_graph(
+        ForEach::range(0, 4, 1, "body", "join").parallel(2),
+        TypedTask::new(move |i: usize| {
+            let attempt = calls[i].fetch_add(1, Ordering::SeqCst);
+            if i == 0 && attempt == 0 {
+                Err(Error("retry item".into()))
+            } else {
+                Ok(i)
+            }
+        }),
+    );
+    let store = MemoryRunStore::default();
+    let run = |g: &Graph| {
+        run_graph(
+            g,
+            &store,
+            &Host,
+            "r",
+            "parallel-items",
+            Value::Null,
+            context(),
+        )
+        .unwrap()
+    };
+    assert_eq!(run(&g).status, RunStatus::Failed);
+    assert_eq!(
+        counts.each_ref().map(|v| v.load(Ordering::SeqCst)),
+        [1, 1, 0, 0]
+    );
+    g.nodes.get_mut("items").unwrap().next =
+        ForEach::range(0, 6, 1, "body", "join").parallel(2).into();
+    assert!(run(&g).error.unwrap().contains("plan changed"));
+    g.nodes.get_mut("items").unwrap().next =
+        ForEach::range(0, 4, 1, "body", "join").parallel(2).into();
+    assert_eq!(run(&g).output, Some(json!([0, 1, 2, 3])));
+    assert_eq!(
+        counts.each_ref().map(|v| v.load(Ordering::SeqCst)),
+        [2, 1, 1, 1]
+    );
+}
+#[test]
+fn each_does_not_convert_ambiguous_effects_to_results() {
+    let mut g = map_graph(
+        ForEach::list("body", "join").collect_errors(),
+        TypedTask::new(|_: Value| -> Result<Value> { Err(Error("unknown delivery".into())) }),
+    );
+    g.nodes.get_mut("body").unwrap().effect = Effect::Reconcile;
+    let store = MemoryRunStore::default();
+    let run = || {
+        run_graph(
+            &g,
+            &store,
+            &Host,
+            "r",
+            "ambiguous",
+            json!([1, 2]),
+            context(),
+        )
+        .unwrap()
+    };
+    assert_eq!(run().status, RunStatus::Failed);
+    assert!(run().error.unwrap().contains("requires reconciliation"));
+}

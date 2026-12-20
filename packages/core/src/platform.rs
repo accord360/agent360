@@ -34,6 +34,9 @@ pub struct VersionedState {
 /// Atomic snapshot capability. Scope is a structured caller-owned namespace.
 /// compare_exchange(None) creates only; Some(revision) updates only that revision.
 pub trait StateStore: Send + Sync {
+    fn catalog(&self) -> Option<&dyn crate::catalog::CatalogStore> {
+        None
+    }
     fn list(&self, _scope: &str) -> Result<Vec<(String, VersionedState)>> {
         Err(Error("state enumeration capability unavailable".into()))
     }
@@ -49,6 +52,13 @@ pub trait StateStore: Send + Sync {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Invocation {
+    /// Ephemeral limits scoped to the currently executing graph node.
+    #[serde(skip)]
+    pub step_parameters: std::collections::BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_generation: Option<i64>,
+    #[serde(skip)]
+    pub model_override: Option<crate::catalog::ModelOverride>,
     #[serde(skip)]
     pub control: Option<crate::ExecutionControl>,
     #[serde(default)]
@@ -146,6 +156,26 @@ pub enum TaskOutcome {
     Failed { error: String, output: Value },
 }
 pub trait StepHost: Send + Sync {
+    fn step_parameters(
+        &self,
+        _workflow: &str,
+        _node: &str,
+        _context: &Invocation,
+        defaults: std::collections::BTreeMap<String, u64>,
+    ) -> Result<std::collections::BTreeMap<String, u64>> {
+        Ok(defaults)
+    }
+    fn validate_step(
+        &self,
+        _workflow: &str,
+        _node: &str,
+        _field: &str,
+        _value: &Value,
+        _context: &Invocation,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     fn call(
         &self,
         target: &ComponentCall,
@@ -153,7 +183,30 @@ pub trait StepHost: Send + Sync {
         context: &Invocation,
     ) -> Result<TaskOutcome>;
 }
+/// Explicitly trusted pure handler with no host, credentials, or invocation context.
+pub type IsolatedHandler = fn(Value) -> Result<Value>;
 pub trait GraphTask: Send + Sync {
+    /// Public integer settings. Each declared value is both the default and the upper bound.
+    fn parameter_limits(&self) -> std::collections::BTreeMap<String, u64> {
+        Default::default()
+    }
+    /// Known Rust types at the JSON boundary. Dynamic tasks may omit either.
+    fn boundary_types(&self) -> (Option<&str>, Option<&str>) {
+        (None, None)
+    }
+
+    /// Stable application-scoped identity, independent of the node name.
+    fn definition_id(&self) -> Option<&str> {
+        None
+    }
+    /// Additional contracts of the registered pure handler, also used outside a graph.
+    fn isolated_contracts(&self) -> Option<(&Contract, &Contract)> {
+        None
+    }
+    fn isolated_handler(&self) -> Option<IsolatedHandler> {
+        None
+    }
+
     fn references(&self) -> Vec<ComponentCall> {
         vec![]
     }
@@ -179,6 +232,12 @@ impl<I: DeserializeOwned, O: Serialize, F: Fn(I) -> Result<O> + Send + Sync> Typ
 impl<I: DeserializeOwned, O: Serialize, F: Fn(I) -> Result<O> + Send + Sync> GraphTask
     for TypedTask<I, O, F>
 {
+    fn boundary_types(&self) -> (Option<&str>, Option<&str>) {
+        (
+            Some(std::any::type_name::<I>()),
+            Some(std::any::type_name::<O>()),
+        )
+    }
     fn execute(&self, input: Value, _: &dyn StepHost, _: &Invocation) -> Result<TaskOutcome> {
         let input =
             serde_json::from_value(input).map_err(|e| Error(format!("invalid step input: {e}")))?;
@@ -194,6 +253,9 @@ pub trait McpServer: Send + Sync {
 }
 
 impl<T: StateStore + ?Sized> StateStore for Arc<T> {
+    fn catalog(&self) -> Option<&dyn crate::catalog::CatalogStore> {
+        (**self).catalog()
+    }
     fn list(&self, scope: &str) -> Result<Vec<(String, VersionedState)>> {
         (**self).list(scope)
     }

@@ -22,9 +22,10 @@ let sales = AgentBuilder::new("gtm")
     .model(model)
     .instructions(GTM_INSTRUCTIONS)
     .tool(qualify_lead::tool())
-    .surface(web())
-    .surface(slack("sales-bot"))
     .build()?;
+let sales = MessageAgent::new(sales.registration())
+    .surface((WEB.into(), ChatSurface::Web))
+    .surface((SLACK.into(), ChatSurface::Slack));
 
 let flow = WorkflowBuilder::new("gtm-flow")
     .version("2")
@@ -51,12 +52,11 @@ src/
   workflows/{gtm,hr}.rs   validation, topology and review
   workflows/steps/        reusable answer and other named steps
   tools/                  typed implementations
-  surfaces/{web,slack}.rs reusable binding constructors
   connections/slack.rs    shared transport and secret references
   notifications/          outbound routing
 ```
 
-GTM opts into Web and Slack. HR opts into Web only. A binding belongs to one agent and references one installed connection where needed. A connection grants no access by itself. Reject ambiguous inbound destinations. A webhook or cron can launch a workflow without a chat surface. Derive routing, authorization and discovery from the same validated bindings. Keep SDK-local routes internal.
+Declare Web and Slack inline in src/agents/gtm.rs and only Web in src/agents/hr.rs. Retire src/surfaces/web.rs, src/surfaces/slack.rs and the module wiring. Keep transports and credentials in shared connections and application orchestration in src/application.rs. Route replies only to the originating conversation, surface and thread. Cross-surface sharing is deferred. A binding belongs to one agent and references one installed connection where needed. A connection grants no access by itself. Reject ambiguous inbound destinations. A webhook or cron can launch a workflow without a chat surface. Derive routing, authorization and discovery from the same validated bindings. Keep SDK-local routes internal.
 
 ### PostgreSQL is the durable catalog
 
@@ -91,11 +91,11 @@ Use distinct read, edit, preview and publish grants scoped to application, envir
 
 Pin a generation at run creation, including child runs, retries and resumed checkpoints. Resolve effective instructions in the actual model request and enforce effective bindings at ingress. Refresh other replicas before accepting new work against a newly published generation. Always recheck current authorization. Preserve replay of existing events. Persist audit records transactionally. Restore creates a new revision.
 
-In apps/studio implement a web workspace with connection and environment indicator, searchable catalog, relationships, prompt editor, schema-driven forms and revision history. Show developer default, active value, pending diff and disabled reasons. A BA opens GTM, edits the prompt, previews the 12-seat Acme fixture, reviews the diff and publishes. Verify the next fresh chat uses the revision. Closing the browser tab leaves the server running.
+In apps/studio-web implement a web workspace with connection and environment indicator, searchable catalog, relationships, prompt editor, schema-driven forms and revision history. Show developer default, active value, pending diff and disabled reasons. A BA opens GTM, edits the prompt, previews the 12-seat Acme fixture, reviews the diff and publishes. Verify the next fresh chat uses the revision. Closing the browser tab leaves the server running.
 
 ### React Studio using Accord360 UI
 
-Build apps/studio as a React and TypeScript application using TanStack Start, Bun for package management and scripts, and Tailwind CSS. Follow accord360/apps/accord360-web for the root route, theme and Vite setup. Use its compatible @accord360/ui package (currently 0.7.0), ThemeRoot and @accord360/ui/theme.css. Reuse shared navigation, forms, dialogs, tabs and table controls. The shared package owns shadcn/ui primitives. Add missing general components upstream. Keep domain-specific prompt diffs, workflow relationships and channel readiness views in Studio. Avoid a second theme, global resets or vendored component registry.
+Build apps/studio-web as a React and TypeScript application using TanStack Start, Bun for package management and scripts, and Tailwind CSS. Follow accord360/apps/accord360-web for the root route, theme and Vite setup. Use its compatible @accord360/ui package (currently 0.7.0), ThemeRoot and @accord360/ui/theme.css. Reuse shared navigation, forms, dialogs, tabs and table controls. The shared package owns shadcn/ui primitives. Add missing general components upstream. Keep domain-specific prompt diffs, workflow relationships and channel readiness views in Studio. Avoid a second theme, global resets or vendored component registry.
 
 Use a separate web build and Bun lockfile. Preserve the existing Rust view-data library for compatibility while keeping the API contract independent. No native client build. A developer can run the UI and Rust server independently. Proxy /studio/ and the authenticated admin API under one origin in deployed environments. Bind the backend to trusted configuration, never an arbitrary URL supplied in a query string. Keep credentials out of client bundles, serialized loader data and URLs. Use scoped sessions, origin checks, CSRF protection and authorized deep links. Keep execution and all PostgreSQL operations in the Rust server.
 
@@ -187,3 +187,7 @@ Land additive authoring helpers and compile fixtures, migrate GTM with graph par
 ## Open Questions
 
 None blocking the initial implementation.
+
+## Add surface from agent detail
+
+Developers explicitly declare optional destinations per agent alongside installed transports. They grant no ingress by default. Agent detail separates eligible destinations from current attachments. An authorized editor selects an available destination and reviews a draft. Publication validates the agent, surface, current generation and permissions again. Subsequent messages use the published binding. Conversation identity includes the originating surface and thread. Existing GTM and HR defaults remain unchanged.

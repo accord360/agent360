@@ -9,6 +9,38 @@ set `.short_term_memory(8)` before build, then retain the same
 `let mut chat = agent.chat()?;` across calls to `chat.prompt(text).await?`.
 Each new chat is isolated. Use a Tokio runtime for either path.
 
+## Sequential workflows
+
+Start with a typed entry and attach each step in execution order. The compiler
+checks the output of each step against the next input. The builder derives
+the root input, transitions and final output. Specify the effect and use
+stable names for persisted steps. Use explicit nodes for branching and joins.
+
+```rust
+use agent360_sdk::{Effect, Graph, Result, WorkflowBuilder, step};
+
+#[step]
+fn length(text: String) -> Result<usize> { Ok(text.len()) }
+
+#[step]
+fn describe(size: usize) -> Result<String> { Ok(size.to_string()) }
+
+fn measure() -> Result<Graph> {
+    WorkflowBuilder::new("measure")
+        .then(length::step(Effect::Pure))
+        .then(describe::step(Effect::Pure))
+        .build()
+}
+```
+
+Use `MessageAgent::new(registration).surface(binding)` to select inbound
+channels. Pass it and the graph to `ApplicationBuilder::on_message`. A host
+that receives a bootstrap configuration can use `agent.on_message(config, graph)?`.
+For a named agent call see [the shared answer step](../apps/examples/gtm-agents/src/workflows/steps/answer.rs)
+and [GTM approval](../apps/examples/gtm-agents/src/workflows/gtm.rs).
+The [SQLite compatibility test](../apps/examples/gtm-agents/src/application/compatibility.rs)
+reopens a pending approval created through the original registration API.
+
 ## Advanced authoring
 
 Applications import authoring attributes from `agent360_sdk`. All authoring macro
@@ -179,3 +211,43 @@ are unsupported and receive compile errors. Tool errors use Agent360's `Error`.
 The compatibility `typed_tool!` and `agent_registration!` forms remain available
 through the SDK, implemented only in the macros package. Low-level helpers and
 manual registration remain available for advanced cases.
+
+## For Each
+
+Use a transition on an existing node to run one task per item. The body can
+be a normal step or a `CallTask(ComponentCall::Workflow { ... })`. Both the
+body and the collection step consume `Input::Previous`. Set the body's next
+transition to `Transition::Next("collect".into())`. Register all three nodes
+using `WorkflowBuilder::steps`.
+
+```rust
+use agent360_sdk::{ForEach, Transition};
+
+let sequential: Transition = ForEach::list("review", "collect").into();
+let parallel: Transition = ForEach::list("review", "collect")
+    .parallel(3)
+    .collect_errors()
+    .into();
+let numbers: Transition = ForEach::range(10, 0, -2, "review", "collect").into();
+```
+
+List iteration takes the source task's JSON array. Integer ranges use a fixed
+start, exclusive end and signed nonzero stride. The source task still executes.
+An empty sequence passes an empty array to the collection step. Allow one
+graph step per item plus the source, collection and any other nodes.
+
+Execution defaults to one item at a time. Parallel windows start at most 32
+tasks per transition. Results follow input order. On failure, started tasks
+finish before the run stops. Retry reuses completed indexed checkpoints.
+Approvals pause unfinished work. Change the workflow version when changing
+a plan. A changed persisted iteration plan is rejected on resume.
+
+By default the collection receives an array of outputs. With
+`collect_errors()` it receives objects containing `index` and either
+`output` or `error`. Collected failures are final for that run. Cancellation,
+approval denial and ambiguous effects requiring reconciliation still stop
+execution. Keep handler errors safe for downstream consumption.
+
+The [GTM batch example](../apps/examples/gtm-agents/src/workflows/pipeline.rs)
+uses the existing follow-up workflow once per review. It has no external
+trigger or message delivery. Its 66-step budget allows up to 64 reviews.

@@ -22,3 +22,18 @@ impl ModelProvider for HrFixture {
         ))
     }
 }
+
+use agent360_sdk::ChatSurface;
+use agent360_sdk::{AgentBuilder, MessageAgent, Model};
+
+pub(crate) fn build(model: Model, calls: usize) -> Result<MessageAgent<'static>> {
+    let agent = AgentBuilder::new(crate::constants::HR)
+        .model(model)
+        .instructions(include_str!("prompts/hr.md").trim_end())
+        .short_term_memory(8)
+        .max_model_calls(calls)
+        .build()?;
+    let registration = hr::register(agent.into_options());
+
+    Ok(MessageAgent::new(registration).surface((crate::constants::WEB.into(), ChatSurface::Web)))
+}

@@ -12,6 +12,7 @@ agent360-core.workspace = true
 agent360-runtime = { version = "0.1.0", path = "../runtime" }
 chrono = "0.4"
 cron = "0.15"
+jsonschema = { version = "0.66.1", default-features = false }
 schemars = "1"
 serde.workspace = true
 serde_json.workspace = true

@@ -11,6 +11,12 @@ use std::sync::Arc;
 pub struct RuntimeSettings {
     /// Root workflow wall-clock budget. None explicitly disables the default deadline.
     pub run_timeout_ms: Option<u64>,
+    /// Project-owned component defaults, validated against registered contracts on startup.
+    pub source_defaults: std::collections::BTreeMap<String, Value>,
+    /// Opt in trusted test targets with example inputs. Only pure workflows are accepted.
+    pub studio_tests: std::collections::BTreeMap<String, Value>,
+    /// Agent model key to its registered provider key, explicitly enabled for direct tests.
+    pub studio_model_providers: std::collections::BTreeMap<String, String>,
     pub application: String,
     pub release: String,
     pub operators: std::collections::BTreeSet<String>,
@@ -19,6 +25,9 @@ impl Default for RuntimeSettings {
     fn default() -> Self {
         Self {
             run_timeout_ms: Some(120_000),
+            source_defaults: Default::default(),
+            studio_tests: Default::default(),
+            studio_model_providers: Default::default(),
             application: "local".into(),
             release: "development".into(),
             operators: std::collections::BTreeSet::new(),
@@ -126,6 +135,9 @@ impl<'a, S> ApplicationConfig<'a, S> {
 }
 struct Boxed<'a>(Box<dyn Executor + 'a>);
 impl Executor for Boxed<'_> {
+    fn tool_definitions(&self) -> Vec<agent360_core::ToolDefinition> {
+        self.0.tool_definitions()
+    }
     fn execute_with_context(&self, input: &str, context: &Invocation) -> Result<String> {
         self.0.execute_with_context(input, context)
     }
@@ -145,8 +157,15 @@ fn insert<T>(map: &mut std::collections::BTreeMap<String, T>, key: String, value
 }
 impl<'a, S: RunStore> Application<'a, S> {
     pub fn from_config(config: ApplicationConfig<'a, S>) -> Result<Self> {
+        Self::from_config_in(config, Default::default())
+    }
+    pub fn from_config_in(
+        config: ApplicationConfig<'a, S>,
+        workspace: crate::Workspace,
+    ) -> Result<Self> {
         let mut app = Self::new(config.store);
-        app.settings = config.runtime;
+        app.workspace = workspace;
+        app.configure(config.runtime)?;
         for agent in config.agents {
             match agent {
                 AgentRegistration::Handler {
@@ -201,12 +220,24 @@ impl<'a, S: RunStore> Application<'a, S> {
             app.register_notification_sink(key, route)?;
         }
         app.validate()?;
+        app.reconcile_catalog()?;
         app.persist_triggered_workflows()?;
         Ok(app)
     }
-    pub fn configure(&mut self, settings: RuntimeSettings) -> Result<()> {
+    pub fn configure(&mut self, mut settings: RuntimeSettings) -> Result<()> {
         if settings.application.trim().is_empty() || settings.release.trim().is_empty() {
             return Err(Error("application/release must not be blank".into()));
+        }
+        // Preserve existing local keys. Reserve the prefix so a default workspace
+        // cannot impersonate the serialized identity of a hosted deployment.
+        const PREFIX: &str = "agent360-workspace:";
+        if settings.application.starts_with(PREFIX) {
+            return Err(Error("reserved application namespace".into()));
+        }
+        if self.workspace != crate::Workspace::default() {
+            let scope = self.workspace.scope(&settings.application)?;
+            self.display_application = Some(settings.application);
+            settings.application = format!("{PREFIX}{scope}");
         }
         self.settings = settings;
         Ok(())
@@ -505,6 +536,15 @@ impl<'a, S: RunStore> Application<'a, S> {
             .store()
             .state_store()
             .ok_or_else(|| Error("state capability unavailable".into()))?;
+        if let Some(record) = run.steps.get(step) {
+            self.validate_step(
+                &run.workflow,
+                &record.node,
+                "output_schema",
+                &output,
+                &run.context,
+            )?;
+        }
         agent360_runtime::graph::reconcile(
             self.workflow(&run.workflow)?,
             store,
@@ -543,6 +583,43 @@ impl<'a, S: RunStore> Application<'a, S> {
     }
 }
 impl<S: RunStore> StepHost for Application<'_, S> {
+    fn step_parameters(
+        &self,
+        workflow: &str,
+        node: &str,
+        context: &Invocation,
+        mut limits: std::collections::BTreeMap<String, u64>,
+    ) -> Result<std::collections::BTreeMap<String, u64>> {
+        if !limits.is_empty()
+            && let Some(generation) = context.config_generation
+        {
+            let snapshot = self.snapshot(Some(generation))?;
+            let key = format!("step/{}", serde_json::json!([workflow, node]));
+            let invalid = || Error("incompatible step parameters".into());
+            let step = snapshot.components.get(&key).ok_or_else(invalid)?;
+            for (name, max) in &mut limits {
+                *max = step.config[format!("parameter_{name}")]
+                    .as_u64()
+                    .filter(|n| *n > 0 && *n <= *max)
+                    .ok_or_else(invalid)?;
+            }
+        }
+        Ok(limits)
+    }
+    fn validate_step(
+        &self,
+        workflow: &str,
+        node: &str,
+        field: &str,
+        value: &Value,
+        context: &Invocation,
+    ) -> Result<()> {
+        if let Some(generation) = context.config_generation {
+            let s = self.snapshot(Some(generation))?;
+            self.check_step(&s, workflow, node, field, value)?;
+        }
+        Ok(())
+    }
     fn call(
         &self,
         target: &ComponentCall,

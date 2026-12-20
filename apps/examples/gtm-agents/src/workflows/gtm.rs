@@ -9,3 +9,14 @@ pub(crate) fn gtm_flow(input: String) -> Result<String> {
     }
     Ok(input)
 }
+
+use agent360_sdk::{Effect, Graph, MessageAgent, WorkflowBuilder};
+
+pub(crate) fn build(agent: &MessageAgent<'_>, approval: bool) -> Result<Graph> {
+    WorkflowBuilder::new(GTM_FLOW)
+        .version("2")
+        .then(gtm_flow::step(Effect::Pure))
+        .then(super::steps::answer(agent).review_if(approval, crate::constants::DEMO_OWNER))
+        .max_steps(8)
+        .build()
+}

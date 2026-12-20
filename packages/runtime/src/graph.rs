@@ -11,9 +11,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[path = "for_each.rs"]
+mod for_each;
+pub use for_each::{ForEach, Items};
+
 type Router = dyn Fn(&Value) -> Result<Option<String>> + Send + Sync;
 #[derive(Clone)]
 pub enum Transition {
+    ForEach(ForEach),
     End,
     Next(String),
     Route {
@@ -71,6 +76,10 @@ impl Graph {
                 return Err(Error("invalid node identity/version".into()));
             }
             let targets: Vec<&String> = match &node.next {
+                Transition::ForEach(plan) => {
+                    plan.validate(self, id)?;
+                    vec![&plan.body, &plan.join]
+                }
                 Transition::End => vec![],
                 Transition::Next(key) => vec![key],
                 Transition::Route { allowed, .. } => allowed.iter().collect(),
@@ -97,6 +106,8 @@ impl Graph {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Decision {
+    ForEach(ForEach),
+    CollectedError(String),
     End,
     Next(String),
     Parallel {
@@ -158,6 +169,9 @@ pub struct Reconciliation {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphRun {
+    /// Time the run was first queued or started. Legacy checkpoints have no timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<u64>,
     #[serde(default)]
     pub stop_reason: Option<agent360_core::StopReason>,
     pub schema_version: u32,
@@ -253,9 +267,22 @@ pub fn run_graph(
             })
             .unwrap_or(saved)
     } else {
+        // Queued invocations deliberately omit live context. Recover the trusted
+        // parent from the same application's durable propagation records.
+        let inherited = if let Some(parent_id) = context.parent_run.as_deref() {
+            store
+                .load(
+                    telemetry::TRACE_SCOPE,
+                    &telemetry::propagation_key(&context.application, parent_id),
+                )?
+                .and_then(|record| serde_json::from_value(record.value).ok())
+        } else {
+            None
+        };
         let parent = context
             .trace
             .clone()
+            .or(inherited)
             .filter(|trace| telemetry::TraceContext::parse(&trace.header()).is_some())
             .unwrap_or_else(telemetry::TraceContext::fresh);
         store.compare_exchange(
@@ -293,6 +320,7 @@ pub fn run_graph(
         (saved.revision, run)
     } else {
         let run = GraphRun {
+            created_ms: Some(unix_ms()),
             schema_version: 1,
             id: id.into(),
             workflow: graph.id.clone(),
@@ -414,9 +442,14 @@ pub fn run_graph(
     session.trace.outcome(match run.status {
         RunStatus::Succeeded => telemetry::SUCCESS,
         RunStatus::WaitingForApproval => telemetry::PAUSED,
+        RunStatus::Cancelled => telemetry::CANCELLED,
         _ => telemetry::FAILURE,
     });
     Ok(run)
+}
+struct Stop<'a> {
+    id: &'a str,
+    collect: bool,
 }
 fn walk(
     graph: &Graph,
@@ -425,14 +458,19 @@ fn walk(
     start: &str,
     prefix: &str,
     mut previous: Value,
-    stop: Option<&str>,
+    stop: Option<Stop<'_>>,
 ) -> Result<Option<Value>> {
     let mut current = start.to_owned();
     let mut index = 0;
     loop {
         session.check_control()?;
-        if stop == Some(current.as_str()) {
-            return Ok(Some(previous));
+        let collect = stop.as_ref().is_some_and(|s| s.collect);
+        if stop.as_ref().is_some_and(|s| s.id == current) {
+            return Ok(Some(if collect {
+                serde_json::json!({"output":previous})
+            } else {
+                previous
+            }));
         }
         if index >= graph.max_steps {
             return Err(Error("graph transition limit exceeded".into()));
@@ -522,143 +560,182 @@ fn walk(
                 Some(true) => {}
             }
         }
-        let (output, decision) =
-            if let (Some(output), Some(decision)) = (record.output, record.decision) {
-                (output, decision)
-            } else {
-                if record.status == constants::RUNNING && node.effect == Effect::Reconcile {
-                    return Err(Error(format!(
-                        "ambiguous effect requires reconciliation: {path}"
-                    )));
+        let (output, decision) = if let Some(decision) = record.decision {
+            // A completed JSON null round-trips as None through Option<Value>.
+            (record.output.unwrap_or(Value::Null), decision)
+        } else {
+            if record.status == constants::RUNNING && node.effect == Effect::Reconcile {
+                return Err(Error(format!(
+                    "ambiguous effect requires reconciliation: {path}"
+                )));
+            }
+            session.update(|r| {
+                let step = r
+                    .steps
+                    .get_mut(&path)
+                    .ok_or_else(|| Error("missing step".into()))?;
+                step.status = constants::RUNNING.into();
+                if let Some(previous) = step.attempt_history.last_mut()
+                    && previous.outcome == constants::RUNNING
+                {
+                    previous.outcome = constants::INTERRUPTED.into();
+                    previous.error = Some("execution ended before committing result".into());
                 }
-                session.update(|r| {
-                    let step = r
-                        .steps
-                        .get_mut(&path)
-                        .ok_or_else(|| Error("missing step".into()))?;
-                    step.status = constants::RUNNING.into();
-                    if let Some(previous) = step.attempt_history.last_mut()
-                        && previous.outcome == constants::RUNNING
-                    {
-                        previous.outcome = constants::INTERRUPTED.into();
-                        previous.error = Some("execution ended before committing result".into());
-                    }
-                    step.attempts += 1;
-                    step.attempt_history.push(AttemptRecord {
-                        step: path.clone(),
-                        number: step.attempts,
-                        input: step.input.clone(),
-                        output: None,
-                        error: None,
-                        outcome: constants::RUNNING.into(),
-                        started_unix_ms: unix_ms(),
-                        finished_unix_ms: None,
-                    });
-                    event(r, &path, constants::RUNNING);
-                    Ok(())
-                })?;
-                let mut context = session.snapshot().context;
-                session.check_control()?;
-                context.run_id = session.snapshot().id;
-                context.step_id = path.clone();
-                context.attempt = session.snapshot().steps[&path].attempts as u32;
-                context.trace = Some(step_signal.context());
-                let mut failure_output = None;
-                let attempted_output = match node.task.execute(record.input, host, &context) {
-                    Ok(agent360_core::TaskOutcome::Completed(value)) => Ok(value),
-                    Ok(agent360_core::TaskOutcome::Awaiting { child_run }) => {
-                        session.update(|r| {
-                            let step = r
-                                .steps
-                                .get_mut(&path)
-                                .ok_or_else(|| Error("missing step".into()))?;
-                            step.pending_child = Some(child_run.clone());
-                            step.status = constants::WAITING_FOR_CHILD.into();
-                            if let Some(attempt) = step.attempt_history.last_mut() {
-                                attempt.outcome = constants::PAUSED.into();
-                                attempt.finished_unix_ms = Some(unix_ms());
-                            }
-                            event(r, &path, constants::WAITING_FOR_CHILD);
-                            Ok(())
-                        })?;
-                        step_signal.outcome(telemetry::PAUSED);
-                        return Ok(None);
-                    }
-                    Ok(agent360_core::TaskOutcome::AwaitingChildren { child_runs }) => {
-                        session.update(|r| {
-                            let step = r
-                                .steps
-                                .get_mut(&path)
-                                .ok_or_else(|| Error("missing step".into()))?;
-                            step.pending_children = child_runs;
-                            step.status = "waiting_for_children".into();
-                            if let Some(attempt) = step.attempt_history.last_mut() {
-                                attempt.outcome = constants::PAUSED.into();
-                                attempt.finished_unix_ms = Some(unix_ms());
-                            }
-                            event(r, &path, "waiting_for_children");
-                            Ok(())
-                        })?;
-                        step_signal.outcome(telemetry::PAUSED);
-                        return Ok(None);
-                    }
-                    Ok(agent360_core::TaskOutcome::Failed { error, output }) => {
-                        failure_output = Some(output);
-                        Err(Error(error))
-                    }
-                    Err(error) => Err(error),
-                };
-                let classified_failure = failure_output.is_some();
-                let concrete_output =
-                    failure_output.or_else(|| attempted_output.as_ref().ok().cloned());
-                let attempted = attempted_output.and_then(|output| {
-                    node.output.validate(&output)?;
-                    let decision = choose(node, &output)?;
-                    Ok((output, decision))
+                step.attempts += 1;
+                step.attempt_history.push(AttemptRecord {
+                    step: path.clone(),
+                    number: step.attempts,
+                    input: step.input.clone(),
+                    output: None,
+                    error: None,
+                    outcome: constants::RUNNING.into(),
+                    started_unix_ms: unix_ms(),
+                    finished_unix_ms: None,
                 });
-                let (output, decision) = match attempted {
-                    Ok(value) => value,
-                    Err(error) => {
-                        session.update(|r| {
-                            let step = r
-                                .steps
-                                .get_mut(&path)
-                                .ok_or_else(|| Error("missing step".into()))?;
-                            if classified_failure {
-                                step.status = constants::FAILED.into();
-                            }
-                            if let Some(attempt) = step.attempt_history.last_mut() {
-                                attempt.output = concrete_output.clone();
-                                attempt.error = Some(error.to_string());
-                                attempt.outcome = constants::FAILED.into();
-                                attempt.finished_unix_ms = Some(unix_ms());
-                            }
-                            event(r, &path, "attempt_failed");
-                            Ok(())
-                        })?;
-                        return Err(error);
-                    }
-                };
-                session.update(|r| {
-                    let step = r
-                        .steps
-                        .get_mut(&path)
-                        .ok_or_else(|| Error("missing step".into()))?;
-                    step.output = Some(output.clone());
-                    step.decision = Some(decision.clone());
-                    step.status = constants::COMPLETED.into();
-                    if let Some(attempt) = step.attempt_history.last_mut() {
-                        attempt.output = Some(output.clone());
-                        attempt.outcome = constants::SUCCEEDED.into();
-                        attempt.finished_unix_ms = Some(unix_ms());
-                    }
-                    event(r, &path, constants::COMPLETED);
-                    Ok(())
-                })?;
-                (output, decision)
+                event(r, &path, constants::RUNNING);
+                Ok(())
+            })?;
+            let mut context = session.snapshot().context;
+            session.check_control()?;
+            context.run_id = session.snapshot().id;
+            context.step_id = path.clone();
+            context.attempt = session.snapshot().steps[&path].attempts as u32;
+            context.trace = Some(step_signal.context());
+            let mut failure_output = None;
+            let attempted_output = match host
+                .validate_step(&graph.id, &node.id, "input_schema", &record.input, &context)
+                .and_then(|()| {
+                    context.step_parameters = host.step_parameters(
+                        &graph.id,
+                        &node.id,
+                        &context,
+                        node.task.parameter_limits(),
+                    )?;
+                    node.task.execute(record.input, host, &context)
+                }) {
+                Ok(agent360_core::TaskOutcome::Completed(value)) => Ok(value),
+                Ok(agent360_core::TaskOutcome::Awaiting { child_run }) => {
+                    session.update(|r| {
+                        let step = r
+                            .steps
+                            .get_mut(&path)
+                            .ok_or_else(|| Error("missing step".into()))?;
+                        step.pending_child = Some(child_run.clone());
+                        step.status = constants::WAITING_FOR_CHILD.into();
+                        if let Some(attempt) = step.attempt_history.last_mut() {
+                            attempt.outcome = constants::PAUSED.into();
+                            attempt.finished_unix_ms = Some(unix_ms());
+                        }
+                        event(r, &path, constants::WAITING_FOR_CHILD);
+                        Ok(())
+                    })?;
+                    step_signal.outcome(telemetry::PAUSED);
+                    return Ok(None);
+                }
+                Ok(agent360_core::TaskOutcome::AwaitingChildren { child_runs }) => {
+                    session.update(|r| {
+                        let step = r
+                            .steps
+                            .get_mut(&path)
+                            .ok_or_else(|| Error("missing step".into()))?;
+                        step.pending_children = child_runs;
+                        step.status = "waiting_for_children".into();
+                        if let Some(attempt) = step.attempt_history.last_mut() {
+                            attempt.outcome = constants::PAUSED.into();
+                            attempt.finished_unix_ms = Some(unix_ms());
+                        }
+                        event(r, &path, "waiting_for_children");
+                        Ok(())
+                    })?;
+                    step_signal.outcome(telemetry::PAUSED);
+                    return Ok(None);
+                }
+                Ok(agent360_core::TaskOutcome::Failed { error, output }) => {
+                    failure_output = Some(output);
+                    Err(Error(error))
+                }
+                Err(error) => Err(error),
             };
+            let classified_failure = failure_output.is_some();
+            let concrete_output =
+                failure_output.or_else(|| attempted_output.as_ref().ok().cloned());
+            let attempted = attempted_output.and_then(|output| {
+                node.output.validate(&output)?;
+                host.validate_step(&graph.id, &node.id, "output_schema", &output, &context)?;
+                let decision = choose(node, &output)?;
+                Ok((output, decision))
+            });
+            let (output, decision) = match attempted {
+                Ok(value) => value,
+                Err(error) => {
+                    let capture = collect
+                        && node.effect != Effect::Reconcile
+                        && agent360_core::StopReason::from_error(&error).is_none();
+                    session.update(|r| {
+                        let step = r
+                            .steps
+                            .get_mut(&path)
+                            .ok_or_else(|| Error("missing step".into()))?;
+                        if capture {
+                            step.decision = Some(Decision::CollectedError(error.to_string()));
+                        }
+                        if classified_failure || capture {
+                            step.status = constants::FAILED.into();
+                        }
+                        if let Some(attempt) = step.attempt_history.last_mut() {
+                            attempt.output = concrete_output.clone();
+                            attempt.error = Some(error.to_string());
+                            attempt.outcome = constants::FAILED.into();
+                            attempt.finished_unix_ms = Some(unix_ms());
+                        }
+                        event(r, &path, "attempt_failed");
+                        Ok(())
+                    })?;
+                    if capture {
+                        step_signal.outcome(telemetry::FAILURE);
+                        return Ok(Some(serde_json::json!({"error":error.to_string()})));
+                    }
+                    return Err(error);
+                }
+            };
+            session.update(|r| {
+                let step = r
+                    .steps
+                    .get_mut(&path)
+                    .ok_or_else(|| Error("missing step".into()))?;
+                step.output = Some(output.clone());
+                step.decision = Some(decision.clone());
+                step.status = constants::COMPLETED.into();
+                if let Some(attempt) = step.attempt_history.last_mut() {
+                    attempt.output = Some(output.clone());
+                    attempt.outcome = constants::SUCCEEDED.into();
+                    attempt.finished_unix_ms = Some(unix_ms());
+                }
+                event(r, &path, constants::COMPLETED);
+                Ok(())
+            })?;
+            (output, decision)
+        };
         session.check_control()?;
         match decision {
+            Decision::CollectedError(error) => {
+                if !collect {
+                    return Err(Error("unexpected collected For Each error".into()));
+                }
+                step_signal.outcome(telemetry::FAILURE);
+                return Ok(Some(serde_json::json!({"error":error})));
+            }
+            Decision::ForEach(plan) => {
+                if !matches!(&node.next,Transition::ForEach(current) if current==&plan) {
+                    return Err(Error("For Each plan changed during resume".into()));
+                }
+                let Some(result) = plan.run(graph, session, host, &path, output)? else {
+                    step_signal.outcome(telemetry::PAUSED);
+                    return Ok(None);
+                };
+                previous = result;
+                current = plan.join;
+            }
             Decision::End => {
                 step_signal.success();
                 return Ok(Some(output));
@@ -678,7 +755,18 @@ fn walk(
                             (
                                 name.clone(),
                                 scope.spawn(move || {
-                                    walk(graph, session, host, start, &prefix, input, Some(join))
+                                    walk(
+                                        graph,
+                                        session,
+                                        host,
+                                        start,
+                                        &prefix,
+                                        input,
+                                        Some(Stop {
+                                            id: join,
+                                            collect: false,
+                                        }),
+                                    )
                                 }),
                             )
                         })
@@ -809,6 +897,7 @@ fn unix_ms() -> u64 {
 }
 fn choose(node: &Node, output: &Value) -> Result<Decision> {
     match &node.next {
+        Transition::ForEach(plan) => Ok(Decision::ForEach(plan.clone())),
         Transition::End => Ok(Decision::End),
         Transition::Next(key) => Ok(Decision::Next(key.clone())),
         Transition::Route { allowed, select } => match select(output)? {
@@ -977,6 +1066,7 @@ pub fn enqueue_graph(
         return Ok(run);
     }
     let run = GraphRun {
+        created_ms: Some(unix_ms()),
         schema_version: 1,
         id: id.into(),
         workflow: graph.id.clone(),

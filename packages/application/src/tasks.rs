@@ -12,6 +12,13 @@ use std::{
 
 pub struct CallTask(pub ComponentCall);
 impl GraphTask for CallTask {
+    fn boundary_types(&self) -> (Option<&str>, Option<&str>) {
+        if matches!(self.0, ComponentCall::Agent { .. }) {
+            (None, Some("String"))
+        } else {
+            (None, None)
+        }
+    }
     fn execute(
         &self,
         input: Value,

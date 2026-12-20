@@ -98,6 +98,9 @@ pub use tools::TypedTool;
 /// failures; panics are not caught. Context-aware execution supports cooperative
 /// cancellation and deadlines; async/token-streaming contracts remain deferred.
 pub trait Executor: Send + Sync {
+    fn tool_definitions(&self) -> Vec<ToolDefinition> {
+        Vec::new()
+    }
     fn execute_report(&self, input: &str, context: &Invocation) -> ExecutionReport {
         ExecutionReport {
             result: self.execute_with_context(input, context),
@@ -116,3 +119,5 @@ pub mod telemetry;
 
 mod delivery;
 pub use delivery::*;
+
+pub mod catalog;

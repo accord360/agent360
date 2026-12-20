@@ -1,6 +1,6 @@
 # GTM agents
 
-[Agent configuration](src/application.rs) uses AgentBuilder with the existing
+[Agent configuration](src/agents/gtm.rs) uses AgentBuilder with the existing
 grounded handlers. To exercise the offline HTTP and CLI paths together, use a
 clean shell without Slack or PostgreSQL settings. Run from the repository root.
 
@@ -50,8 +50,12 @@ unset AGENT360_EXAMPLE_DB AGENT360_EXAMPLE_TOKEN AGENT360_EXAMPLE_MODEL_PROVIDER
 
 This standalone application declares GTM and HR agents, two workflows, a
 user-message trigger, a GTM webhook, Web and Slack surfaces, tools and
-providers. Its entry point is `Application::launch(application::definition()?)`
-from the SDK.
+providers. The entry point delegates to `application::launch()`, which passes the
+example's local settings source to the SDK through `definition()?.run_with(...)`.
+For a direct loopback API, set `AGENT360_EXAMPLE_STUDIO_TOKEN` in the ignored
+repository-root `.env`, restart the API and copy the value into Studio.
+An exported token takes precedence. No other credentials are automatically
+imported from this file. See [Studio setup](../../../docs/STUDIO.md).
 Direct Cargo runs default to offline fixtures: the typed `qualify_lead` tool
 checks that 30 Acme seats at USD 25/month fit a USD 1200 budget. The Compose API
 defaults to Gemini for both GTM and HR; it requires your Gemini key. Neither path
@@ -112,36 +116,41 @@ budget or guarantee of total token spend.
 providers, including when a Gemini key exists in the environment. Missing keys in
 Gemini mode fail startup instead of silently falling back. CLI help/list and
 configuration tests never call a model. The standalone Echo example remains
-credential-free. No paid live verification was performed.
+credential-free. Studio shows the active model above the transcript. The offline fixture can
+demonstrate lead qualification and identifies itself for general questions.
+For open-ended chat, launch the application server with the Gemini settings
+exported in its process. The root .env fallback only loads the Studio token.
+Only explicit qualification requests and factual replies to incomplete
+intake use the lead tool. Switching topics ends pending intake.
 
 ## Application layout
 
-Read `src/application.rs` to see the entire application configuration: agents,
-prompts/models, shared providers/tools, policies, workflow topology and approval,
-Web/Slack surfaces, triggers/triggered workflows, storage capabilities, releases, identity
-and launch settings. SDK bootstrap handles storage selection and application launch; adapters handle
-transport hosting. Shared stable identifiers remain grouped in `constants.rs`.
+Start at [application.rs](src/application.rs) for the provider setup, message
+routes, webhook and host settings. Each agent chooses its own surfaces. GTM
+uses Web and Slack while HR uses Web only. Connections and credentials belong
+to the host. To change review policy, follow the workflow module.
 
-```text
-src/
-├── application.rs      Complete registry and launch configuration
-├── agents/             Annotated GTM/HR handlers and model fixtures
-├── workflows/          Annotated request validation entry handlers
-│   └── steps/          Annotated reusable answer handler
-├── tools/              Annotated typed lead qualification handler
-├── connections/        Slack delivery and fixture binding behavior
-├── constants.rs        Shared identifiers and demo defaults
-├── demo.rs             One-shot scenario using the configured provider
-└── main.rs             Launches the configured application
-```
+| Source | Responsibility |
+| --- | --- |
+| [agents/gtm.rs](src/agents/gtm.rs), [agents/hr.rs](src/agents/hr.rs) | Handlers, instructions, model bindings, limits and surfaces |
+| [workflows/gtm.rs](src/workflows/gtm.rs), [workflows/hr.rs](src/workflows/hr.rs) | Typed validation, sequencing and approval |
+| [workflows/pipeline.rs](src/workflows/pipeline.rs) | Lead routing, agent review and parallel demo preparation |
+| [workflows/steps/answer.rs](src/workflows/steps/answer.rs) | Shared named agent call |
+| [tools/](src/tools/) | Lead qualification and schemas |
+| [connections/](src/connections/) | Shared transports. GTM declares Web and Slack inline and HR declares Web only in their respective agent files. |
+| [notifications.rs](src/notifications.rs) | Outbound routing |
+| [demo.rs](src/demo.rs), [main.rs](src/main.rs) | Offline scenario and launch |
 
-The `agent`, `tool`, `step` and `workflow` attributes attach directly to executable
-functions. Generated `function_name::register(...)` companions are explicitly
-listed in `application.rs`; original handlers remain directly callable in tests.
-No definition wrappers or implicit component discovery are required. Input and
-successful output schemas come from the function signature's types. Prompts,
-model resources, graph edges, effects and approvals are explicit registration
-choices. See [function-based authoring](../../../docs/AUTHORING.md).
+Open **Workflows → lead-intake** in Studio to explore the qualification tool,
+the budget review path and the GTM agent step. Open **demo-plan** and follow
+the nested workflow to see parallel agenda and discovery steps join before
+the internal draft. Neither example has a delivery step or a new trigger.
+Run `cargo test -p agent360-gtm-agents lead_pipeline` to exercise both routes
+with the offline provider.
+
+Use `.then(...)` for a sequence of compatible typed steps. Choose the effect
+explicitly for each step. An agent's `.on_message(...)` derives the route and
+surface policy from the same declaration. The webhook remains independent.
 
 Both workflows now validate their input in an executable entry step, then call
 the shared answer step. Their graph version is **2**; the answer checkpoint is
@@ -504,4 +513,23 @@ Recipients must be verified canonical users. Destinations can be existing owned
 conversations or new DM message threads; users can reply in either thread with
 notification context retained. The demo owner is explicitly authorized to send.
 See [NOTIFICATIONS.md](../../../docs/NOTIFICATIONS.md) for payloads, authorization,
-receipts, retry and cron fixture coverage. No recurring live schedule is enabled.
+receipts, retry and cron fixture coverage. No recurring notification schedule is enabled.
+
+### Offline Studio showcase
+
+Run `cargo test --locked -p agent360-gtm-agents showcase_runs_locally` from
+the repository root. The fixture runs without Slack or a model provider.
+
+* The 09:00 UTC tick dispatches `daily-capacity` once. The `capacity-plan`
+  graph estimates five days in order and returns 18 slots. The test reads
+  the recorded events and trace context as the scheduler and verifies
+  that another caller cannot inspect the run.
+* In Studio, open **Workflows → Lead Audit → Test**. The sample retains one
+  invalid row at index 1. An empty batch fails before iteration.
+* **Discount Review** routes 10 percent through policy. At 15 percent the
+  fixture waits for approval, records the decision and resumes.
+
+Use **Triggered Workflows → Daily Capacity → Graph** to see the cron entry.
+The definition under **Workflows** starts at the planning step. Isolated
+tests do not populate **Runs & traces**. That view shows recorded runs
+available to the connected caller.

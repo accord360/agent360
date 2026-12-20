@@ -1,5 +1,5 @@
-mod gtm;
-mod hr;
-pub(crate) mod steps;
-pub(crate) use gtm::gtm_flow;
-pub(crate) use hr::hr_flow;
+pub(crate) mod gtm;
+pub(crate) mod hr;
+pub(crate) mod pipeline;
+pub(crate) mod showcase;
+mod steps;

@@ -8,6 +8,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+opentelemetry = "0.31"
+opentelemetry_sdk = "0.31"
+opentelemetry-otlp = { version = "0.31", features = ["reqwest-rustls"] }
 agent360-application = { version = "0.1.0", path = "../application" }
 agent360-core.workspace = true
 agent360-storage.workspace = true

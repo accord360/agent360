@@ -1,5 +1,4 @@
-//! Native GPUI Studio direction: separate API client, never a database writer.
-//! This crate contains only view data; no GPUI dependency or desktop window yet.
+//! Studio API connection settings and view data. The web client uses the server API.
 use agent360_core::{RunRecord, RunStatus};
 
 pub const RUNS_ROUTE: &str = agent360_sdk::RUNS_ROUTE;

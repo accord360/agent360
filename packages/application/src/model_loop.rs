@@ -125,6 +125,29 @@ pub fn execute_report_with_context(
     invocation: &agent360_core::Invocation,
 ) -> agent360_core::ExecutionReport {
     use agent360_core::{AgentPhase, AgentProgress, telemetry};
+    let configured;
+    let filtered;
+    let (agent, tools) = if let Some(settings) = &invocation.model_override {
+        let mut resolved = agent.clone();
+        resolved.instructions.clone_from(&settings.text);
+        resolved.model.clone_from(&settings.model);
+        if !settings.output_schema.is_null() {
+            resolved.instructions.push_str(&format!(
+                "\nReturn only a JSON value matching this output schema, without code fences: {}",
+                settings.output_schema
+            ));
+        }
+        resolved.max_model_calls = settings.calls.min(agent.max_model_calls);
+        configured = resolved;
+        filtered = tools
+            .iter()
+            .copied()
+            .filter(|t| !settings.disabled.contains(&t.definition().name))
+            .collect::<Vec<_>>();
+        (&configured, filtered.as_slice())
+    } else {
+        (agent, tools)
+    };
     let context = invocation.trace.as_ref();
     let emit = |phase, tool: Option<&str>| {
         if let Some(sink) = &invocation.progress {

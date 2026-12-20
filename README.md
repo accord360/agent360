@@ -13,12 +13,12 @@ for model selection, persistent chats, HTTP and terminal commands.
 ## Project status
 
 A Rust-first agent platform with an owned agent execution, portable runtime direction,
-and a React web Studio direction. This repository is the initial compiling
+and a [React web Studio](docs/STUDIO.md). This repository is the initial compiling
 scaffold; the complete platform and Phase 1 journey are not implemented yet.
 
 ## Layout
 
-- `apps/`: Studio foundation and [runnable examples](apps/examples/README.md).
+- `apps/`: [Studio](apps/studio-web) and [runnable examples](apps/examples/README.md).
 - `packages/`: core, application, SDK, macros, adapters, runtime, storage and providers.
 - `docs/`: [product design](docs/PRODUCT.md), [development guide](docs/DEVELOPMENT.md), and [OpenSpec workflow](docs/OPENSPEC.md).
 
@@ -37,7 +37,7 @@ Typed graphs, SQLite/PostgreSQL recovery, approvals and local API/CLI startup ar
 implemented as an initial foundation. [OpenAI, Anthropic, Gemini and Bedrock adapters](docs/PROVIDERS.md)
 implement the shared model interface with offline protocol coverage.
 [Add a custom provider](docs/PROVIDERS.md#add-a-custom-provider) with an endpoint or a Rust callback. Model-token
-streaming and Studio wiring remain deferred.
+streaming remains deferred.
 Register named default agents and custom executors in the SDK
 [application root](docs/APPLICATION.md), author components with
 [function attributes](docs/AUTHORING.md), or build independently against

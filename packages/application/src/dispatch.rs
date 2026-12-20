@@ -142,16 +142,27 @@ pub struct LongTermMemory {
 #[derive(Debug, Clone)]
 pub struct AgentPolicy {
     pub surfaces: BTreeSet<String>,
+    /// Additional approved model IDs compatible with this provider and its options.
+    pub studio_models: BTreeSet<String>,
+    /// Developer-approved surface names requiring publication before use.
+    pub optional_surfaces: BTreeSet<String>,
     pub allowed_subagents: BTreeSet<String>,
     pub short_term_messages: usize,
     pub tool_history: ToolHistoryPolicy,
     pub long_term: Option<LongTermMemory>,
     pub strategy: AgentStrategy,
 }
+impl AgentPolicy {
+    fn allows_surface(&self, name: &str) -> bool {
+        self.surfaces.contains(name) || self.optional_surfaces.contains(name)
+    }
+}
 impl Default for AgentPolicy {
     fn default() -> Self {
         Self {
             surfaces: BTreeSet::new(),
+            studio_models: BTreeSet::new(),
+            optional_surfaces: BTreeSet::new(),
             allowed_subagents: BTreeSet::new(),
             short_term_messages: 0,
             tool_history: ToolHistoryPolicy::default(),
@@ -168,6 +179,10 @@ pub struct MemoryEntry {
 }
 #[derive(Serialize, Deserialize)]
 struct Receipt {
+    #[serde(default)]
+    trace: Option<telemetry::TraceContext>,
+    #[serde(default)]
+    generation: Option<i64>,
     workflow: String,
     workflow_version: String,
     release: String,
@@ -310,7 +325,7 @@ impl<S: RunStore> Application<'_, S> {
         matches!(self.triggers.get(trigger), Some(Trigger::UserMessage))
             && self
                 .policy(agent)
-                .is_some_and(|policy| policy.surfaces.contains(surface))
+                .is_some_and(|policy| policy.allows_surface(surface))
             && self
                 .triggered_workflows
                 .contains_key(&(trigger.into(), Some(agent.into())))
@@ -328,10 +343,12 @@ impl<S: RunStore> Application<'_, S> {
             .values()
             .filter_map(|component| component.agent.as_ref().map(|agent| &agent.policy))
         {
-            if policy
-                .surfaces
-                .iter()
-                .any(|key| !self.surfaces.contains_key(key))
+            if !policy.surfaces.is_disjoint(&policy.optional_surfaces)
+                || policy
+                    .surfaces
+                    .iter()
+                    .chain(&policy.optional_surfaces)
+                    .any(|key| !self.surfaces.contains_key(key))
                 || policy.allowed_subagents.iter().any(|key| {
                     !self
                         .components()
@@ -566,10 +583,11 @@ impl<S: RunStore> Application<'_, S> {
                 return Err(Error("surface not registered".into()));
             }
             if let Some(target) = &target {
+                self.check_binding(target, surface)?;
                 let policy = self
                     .policy(target)
                     .ok_or_else(|| Error("agent has no chat policy".into()))?;
-                if !policy.surfaces.contains(surface) {
+                if !policy.allows_surface(surface) {
                     return Err(Error("agent has not enabled this surface".into()));
                 }
                 if !self
@@ -635,13 +653,14 @@ impl<S: RunStore> Application<'_, S> {
             }
             let c = self.conversation(caller, &id)?;
             if target.is_none() {
+                self.check_binding(&c.default_target, surface)?;
                 target = Some(c.default_target);
             }
             let policy = target
                 .as_ref()
                 .and_then(|key| self.policy(key))
                 .ok_or_else(|| Error("agent has no chat policy".into()))?;
-            if !policy.surfaces.contains(surface) {
+            if !policy.allows_surface(surface) {
                 return Err(Error("agent has not enabled this surface".into()));
             }
             conversation = Some(id);
@@ -666,24 +685,16 @@ impl<S: RunStore> Application<'_, S> {
             event.thread.as_deref().unwrap_or(""),
             &event.event_id,
         ]);
-        let receipt: Receipt = if let Some(saved) =
-            store.load(constants::EVENT_SCOPE, &delivery_key)?
-        {
-            let receipt: Receipt =
-                serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
-            if receipt.payload != event.payload
-                || receipt.conversation != conversation
-                || receipt.workflow != triggered_workflow.workflow
-                || receipt.workflow_version != self.workflow(&triggered_workflow.workflow)?.version
-                || receipt.release != self.settings.release
-            {
-                return Err(Error(
-                    "duplicate event changed payload or conversation".into(),
-                ));
-            }
-            receipt
+        let mut initial = false;
+        let saved = store.load(constants::EVENT_SCOPE, &delivery_key)?;
+        let receipt: Receipt = if let Some(saved) = saved {
+            serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?
         } else {
-            let receipt = Receipt {
+            let mut context = Invocation::default();
+            self.pin(&mut context)?;
+            let candidate = Receipt {
+                trace: Some(telemetry::TraceContext::fresh()),
+                generation: context.config_generation,
                 workflow: triggered_workflow.workflow.clone(),
                 workflow_version: self.workflow(&triggered_workflow.workflow)?.version.clone(),
                 release: self.settings.release.clone(),
@@ -692,34 +703,70 @@ impl<S: RunStore> Application<'_, S> {
                 input: (triggered_workflow.translate)(event.payload.clone())?,
                 payload: event.payload.clone(),
             };
-            store.compare_exchange(
+            match store.compare_exchange(
                 constants::EVENT_SCOPE,
                 &delivery_key,
                 None,
-                serde_json::to_value(&receipt).map_err(|e| Error(e.to_string()))?,
-            )?;
-            receipt
+                serde_json::to_value(&candidate).map_err(|e| Error(e.to_string()))?,
+            ) {
+                Ok(_) => {
+                    initial = true;
+                    candidate
+                }
+                Err(error) => {
+                    let winner = store
+                        .load(constants::EVENT_SCOPE, &delivery_key)?
+                        .ok_or(error)?;
+                    serde_json::from_value(winner.value).map_err(|e| Error(e.to_string()))?
+                }
+            }
         };
+        if receipt.payload != event.payload
+            || receipt.conversation != conversation
+            || receipt.workflow != triggered_workflow.workflow
+            || receipt.workflow_version != self.workflow(&triggered_workflow.workflow)?.version
+            || receipt.release != self.settings.release
+        {
+            return Err(Error(
+                "duplicate event changed payload or conversation".into(),
+            ));
+        }
         let trace_key = telemetry::propagation_key(&self.settings.application, &receipt.run_id);
-        let parent = if let Some(saved) = store.load(telemetry::TRACE_SCOPE, &trace_key)? {
+        let root = if let Some(saved) = store.load(telemetry::TRACE_SCOPE, &trace_key)? {
             serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?
         } else {
-            trusted_traceparent
-                .and_then(telemetry::TraceContext::parse)
-                .unwrap_or_else(telemetry::TraceContext::fresh)
+            let root = receipt
+                .trace
+                .clone()
+                .unwrap_or_else(telemetry::TraceContext::fresh);
+            if let Err(error) =
+                store.compare_exchange(telemetry::TRACE_SCOPE, &trace_key, None, json!(root))
+            {
+                let saved = store
+                    .load(telemetry::TRACE_SCOPE, &trace_key)?
+                    .ok_or(error)?;
+                serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?
+            } else {
+                root
+            }
         };
-        let mut signal = telemetry::Operation::continue_from(telemetry::DISPATCH, &parent);
+        use telemetry::vocabulary::trigger as kind;
+        let kind = match trigger {
+            Trigger::UserMessage => kind::USER_MESSAGE,
+            Trigger::Webhook => kind::WEBHOOK,
+            Trigger::Cron { .. } => kind::CRON,
+        };
+        let mut signal = telemetry::Operation::dispatch(
+            root,
+            receipt.run_id.clone(),
+            kind,
+            trusted_traceparent.and_then(telemetry::TraceContext::parse),
+            !initial,
+        );
         let _context = signal.enter_context();
-        if store.load(telemetry::TRACE_SCOPE, &trace_key)?.is_none() {
-            store.compare_exchange(
-                telemetry::TRACE_SCOPE,
-                &trace_key,
-                None,
-                serde_json::to_value(signal.context()).map_err(|e| Error(e.to_string()))?,
-            )?;
-        }
         let canonical_user = self.ensure_user(caller)?;
         let context = Invocation {
+            config_generation: receipt.generation,
             triggered_workflow_id: Some(self.triggered_workflow_identity(triggered_workflow)?),
             trigger_event_id: Some(event.event_id.clone()),
             progress,
@@ -795,6 +842,8 @@ impl<S: RunStore> Application<'_, S> {
         };
         signal.outcome(if run.status == RunStatus::Succeeded {
             telemetry::SUCCESS
+        } else if run.status == RunStatus::Cancelled {
+            telemetry::CANCELLED
         } else if run.status == RunStatus::WaitingForApproval {
             telemetry::PAUSED
         } else {
@@ -1067,6 +1116,10 @@ impl<S: RunStore> Application<'_, S> {
         let mut traced = context.clone();
         self.prepare_control("", &mut traced)?;
         traced.check_control()?;
+        self.effective_agent(key, &mut traced)?;
+        if let Some(settings) = &traced.model_override {
+            crate::agent_schema::validate("input", &settings.input_schema, input)?;
+        }
         traced.trace = Some(execution.context());
         let context = &traced;
         let component = self
@@ -1173,6 +1226,9 @@ impl<S: RunStore> Application<'_, S> {
                     .ok_or_else(|| Error(format!("agent graph is paused or failed: {}", run.id)))?
             }
         };
+        if let Some(settings) = &context.model_override {
+            crate::agent_schema::validate("output", &settings.output_schema, &result)?;
+        }
         if let Some(id) = &context.conversation {
             let caller = VerifiedCaller::new(context.caller.clone())?;
             if matches!(policy.strategy, AgentStrategy::DefaultLoop) {

@@ -7,8 +7,12 @@ use std::{collections::BTreeMap, sync::Arc};
 pub struct WorkflowBuilder {
     graph: Graph,
     duplicate: bool,
+    explicit_contract: bool,
 }
 impl WorkflowBuilder {
+    pub(crate) fn has_explicit_graph(&self) -> bool {
+        self.explicit_contract || !self.graph.nodes.is_empty()
+    }
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             graph: Graph {
@@ -21,6 +25,7 @@ impl WorkflowBuilder {
                 max_steps: 64,
             },
             duplicate: false,
+            explicit_contract: false,
         }
     }
     pub fn version(mut self, v: impl Into<String>) -> Self {
@@ -28,6 +33,7 @@ impl WorkflowBuilder {
         self
     }
     pub fn contract<I: DeserializeOwned, O: DeserializeOwned>(mut self) -> Self {
+        self.explicit_contract = true;
         self.graph.input = Contract::typed::<I>();
         self.graph.output = Contract::typed::<O>();
         self
@@ -65,6 +71,7 @@ struct Bindings {
     surfaces: Vec<(String, ChatSurface)>,
     triggers: Vec<(String, Trigger)>,
     routes: Vec<TriggeredWorkflow>,
+    messages: Vec<(MessageAgent<'static>, Graph)>,
     notifications: Vec<(String, NotificationRoute)>,
     deliveries: Vec<(String, Arc<dyn DeliverySink>)>,
     runtime: RuntimeSettings,
@@ -130,6 +137,11 @@ impl<S: RunStore + 'static> ApplicationBuilder<S> {
         self.bindings.agents.push(agent);
         self
     }
+    /// Install an inbound agent, its permitted surfaces and its message workflow together.
+    pub fn on_message(mut self, agent: MessageAgent<'static>, graph: Graph) -> Self {
+        self.bindings.messages.push((agent, graph));
+        self
+    }
     pub fn workflow(mut self, graph: Graph) -> Self {
         self.bindings.workflows.push(graph);
         self
@@ -163,6 +175,9 @@ impl<S: RunStore + 'static> ApplicationBuilder<S> {
         c.triggers = b.triggers;
         c.triggered_workflows = b.routes;
         c.workflows = b.workflows.into_iter().map(|g| (g.id.clone(), g)).collect();
+        for (agent, graph) in b.messages {
+            agent.on_message(&mut c, graph)?;
+        }
         if !b.agents.is_empty() {
             c.surfaces.push((LOCAL.into(), ChatSurface::Web));
             c.triggers.push((LOCAL.into(), Trigger::UserMessage));

@@ -1,0 +1,138 @@
+import { createServerFn } from "@tanstack/react-start";
+import {
+  getRequestHeader,
+  getCookie,
+  setCookie,
+  deleteCookie,
+  setResponseHeader,
+} from "@tanstack/react-start/server";
+export type Item = {
+  destination?: string;
+  triggerKind?: string;
+  path?: string;
+  auth?: string;
+  url?: string;
+  references?: string[];
+  trigger?: string;
+  definition?: string;
+  version?: string;
+  caption?: string;
+  internal?: boolean;
+  name?: string;
+  kind: string;
+  id: string;
+  key: string;
+};
+export type Config = Record<string, unknown>;
+export type Component = {
+  kind: string;
+  id: string;
+  config: Config;
+  references: string[];
+  schema: {
+    readOnly?: boolean;
+    properties?: Record<string, { type: string; maximum?: number }>;
+  };
+};
+export type Version = {
+  revision: number;
+  origin: string;
+  descriptor: Component;
+};
+export type Detail = {
+  tool_output_schema?: unknown;
+  step_schema?: Component | null;
+  model?: string | null;
+  choices?: string[];
+  testable?: boolean;
+  test_input?: unknown;
+  graph?: import("./WorkflowView").Topology | null;
+  destinations?: Array<{
+    key: string;
+    name: string;
+    attached: boolean;
+    enabled: boolean;
+  }>;
+  source_default?: Config | null;
+  default?: Config;
+  generation: number;
+  component: Component;
+};
+export type App = {
+  server?: string;
+  application: string;
+  release: string;
+  generation: number;
+  workspace: { environment: string; tenant: string; project: string };
+};
+export type Rights = {
+  viewer?: string;
+  traces: boolean;
+  execute: boolean;
+  read: boolean;
+  edit: boolean;
+  preview: boolean;
+  publish: boolean;
+  source_sync: boolean;
+};
+export type Command = {
+  action:
+    | "connections"
+    | "managed"
+    | "source-files"
+    | "source-review"
+    | "source-save"
+    | "sync-preview"
+    | "sync-apply"
+    | "test-component"
+    | "test-step"
+    | "run-events"
+    | "trace"
+    | "runs"
+    | "playground"
+    | "connect"
+    | "disconnect"
+    | "catalog"
+    | "detail"
+    | "save"
+    | "publish"
+    | "preview"
+    | "agent-history"
+    | "restore-agent"
+    | "history"
+    | "validate";
+  ticket?: string;
+  token?: string;
+  key?: string;
+  id?: string;
+  base?: number;
+  source?: number;
+  config?: Config;
+};
+export const request = createServerFn({ method: "POST" })
+  .validator((input: Command) => input)
+  .handler(async ({ data }) => {
+    setResponseHeader("Cache-Control", "no-store");
+    const origin = process.env.STUDIO_ORIGIN || "http://127.0.0.1:3612";
+    if (getRequestHeader("origin") !== origin)
+      return { error: "Invalid Studio origin" };
+    const { execute } = await import("./gateway.server");
+    const session = getCookie("agent360-session");
+    const result = await execute(data, session);
+    if (result.session)
+      setCookie("agent360-session", result.session, {
+        httpOnly: true,
+        sameSite: "strict",
+        secure: origin.startsWith("https:"),
+        path: "/",
+        maxAge: 3600,
+      });
+    if (data.action === "disconnect" || result.status === 401)
+      deleteCookie("agent360-session", { path: "/" });
+    return { json: result.json, error: result.error };
+  });
+export async function api<T>(cmd: Command): Promise<T> {
+  const r = await request({ data: cmd });
+  if (r.error || !r.json) throw new Error(r.error || "Studio is unavailable");
+  return JSON.parse(r.json) as T;
+}

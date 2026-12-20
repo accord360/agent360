@@ -61,9 +61,35 @@ impl IdentityPolicy {
 pub(crate) struct BearerIdentity {
     pub(crate) caller: VerifiedCaller,
     pub(crate) token: SecretString,
+    pub(crate) studio: Option<SecretString>,
 }
 
 impl IdentityVerifier for BearerIdentity {
+    fn webhook_auth_method(&self) -> Option<&'static str> {
+        Some("Bearer token")
+    }
+    fn studio_access(
+        &self,
+        headers: &HeaderMap,
+    ) -> Option<crate::incoming::api::http::StudioAccess> {
+        let supplied = headers
+            .get("authorization")?
+            .to_str()
+            .ok()?
+            .strip_prefix("Bearer ")?;
+        if supplied != self.studio.as_ref()?.expose() {
+            return None;
+        }
+        Some(crate::incoming::api::http::StudioAccess {
+            caller: self.caller.clone(),
+            traces: true,
+            execute: true,
+            edit: true,
+            preview: true,
+            publish: true,
+            components: None,
+        })
+    }
     fn verify(&self, headers: &HeaderMap) -> Result<VerifiedCaller> {
         agent360_core::telemetry::observe(agent360_core::telemetry::IDENTITY, || {
             let supplied = headers
@@ -76,5 +102,29 @@ impl IdentityVerifier for BearerIdentity {
                 Err(Error("invalid local bearer token".into()))
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_and_studio_credentials_are_separate() -> Result<()> {
+        let mut verifier = BearerIdentity {
+            caller: VerifiedCaller::new("local")?,
+            token: SecretString::new("chat"),
+            studio: None,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer studio".parse().unwrap());
+        assert!(verifier.studio_access(&headers).is_none());
+        verifier.studio = Some(SecretString::new("studio"));
+        assert!(verifier.studio_access(&headers).is_some());
+        assert!(verifier.verify(&headers).is_err());
+        headers.insert("authorization", "Bearer chat".parse().unwrap());
+        assert!(verifier.studio_access(&headers).is_none());
+        assert!(verifier.verify(&headers).is_ok());
+        Ok(())
     }
 }

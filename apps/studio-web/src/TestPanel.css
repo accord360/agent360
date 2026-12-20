@@ -1,0 +1,42 @@
+.studio-test-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.625rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.studio-test-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.studio-test-panel :is(h3, p) {
+  margin: 0;
+}
+.studio-test-panel select,
+.studio-test-panel pre {
+  border: 1px solid var(--a360-border);
+  border-radius: 0.5rem;
+  background: var(--a360-surface);
+  color: inherit;
+  padding: 0.375rem 0.625rem;
+}
+.studio-test-panel textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+}
+.studio-test-panel pre {
+  margin: 0.5rem 0 0;
+  padding: 0.75rem;
+  background: var(--a360-muted-surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow: auto;
+}
+.studio-test-panel [role="alert"] {
+  color: var(--a360-danger, inherit);
+}

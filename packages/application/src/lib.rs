@@ -1,7 +1,10 @@
 //! Application registry and convenience facade for default-executor authoring.
 //! Custom executor authors can depend on agent360-core without this crate.
 pub use agent360_core::{Error, Executor, ModelProvider, Result, Tool, ToolDefinition, TypedTool};
+mod agent_schema;
 mod model_loop;
+mod step_schema;
+mod studio_test;
 pub use model_loop::{
     Agent, AgentLoop, execute, execute_report, execute_report_with_context, execute_with_trace,
 };
@@ -14,7 +17,9 @@ mod constants;
 pub use config::{AgentRegistration, ApplicationConfig, RuntimeSettings};
 pub mod tasks;
 pub use agent360_core::{Contract, GraphTask, Invocation, TypedTask};
-pub use agent360_runtime::graph::{Effect, Graph, GraphRun, Input, Node, Transition};
+pub use agent360_runtime::graph::{
+    Effect, ForEach, Graph, GraphRun, Input, Items, Node, Transition,
+};
 
 mod dispatch;
 pub use dispatch::{
@@ -46,3 +51,8 @@ pub use fanout::DeliveryRecord;
 
 mod notifications;
 pub use notifications::NotificationRoute;
+
+mod message_agent;
+pub use message_agent::MessageAgent;
+mod catalog;
+pub use agent360_core::catalog::{Descriptor, Draft, Snapshot, Workspace};

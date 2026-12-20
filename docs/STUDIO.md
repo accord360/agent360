@@ -1,0 +1,401 @@
+# Agent360 Studio
+
+Studio is a separate React application in [apps/studio-web](../apps/studio-web).
+It connects to one configured application server. Runs and PostgreSQL connections
+belong to that server. Closing the browser does not stop a run.
+
+## Start locally
+
+Use a loopback listener for the example. Generate a private token with
+`openssl rand -hex 32` and set `AGENT360_EXAMPLE_STUDIO_TOKEN` in the ignored
+repository-root `.env`. Copy just the value into Studio's Connect form.
+The direct GTM loopback API checks the process environment first, then the
+root file when launched inside this workspace. An exported value takes
+precedence. Unset it to return to the file value. Only the Studio token
+is imported. Other variables such as model, Slack and database credentials
+still require explicit configuration. Docker Compose listens on a non-loopback
+address inside its container and does not enable this local credential.
+Use at least 24 characters with no whitespace and a different
+value from `AGENT360_EXAMPLE_TOKEN`. Restart the API after changing it.
+Keep credentials out of version control and browser URLs.
+
+```sh
+export AGENT360_EXAMPLE_MODEL_PROVIDER=fixture
+export AGENT360_TRACE_CAPACITY=12000
+cargo run --locked -p agent360-gtm-agents --bin gtm-agents -- start-api 127.0.0.1:3600
+```
+
+Memory and SQLite support read-only discovery. For publication, set the
+AGENT360_EXAMPLE_POSTGRES_HOST, POSTGRES_DB, POSTGRES_USER and POSTGRES_PASSWORD
+settings, each with the AGENT360_EXAMPLE_ prefix, before startup. Use a disposable
+local database for testing. Back up existing data before upgrading. The storage
+adapter creates the [catalog tables](../packages/storage/migrations/catalog.sql)
+on open, so the database role needs schema creation privileges. The application
+reconciles code definitions before accepting traffic. Changed code defaults can
+create candidates while preserving published values. Resolve incompatible
+definitions before retrying startup.
+
+In another terminal with read access to the private @accord360/ui registry, run
+
+```sh
+cd apps/studio-web
+bun install --frozen-lockfile
+bun run dev
+```
+
+Open http://127.0.0.1:3612 and paste the Studio token. AGENT360_SERVER defaults
+to http://127.0.0.1:3600. Set STUDIO_ORIGIN to the exact browser origin if
+changing ports. The gateway keeps credentials in process memory with an
+HTTP-only session cookie. Restarting Studio requires reconnecting. Use HTTPS
+for remote servers. For a production build run `bun run build` and then
+`HOST=127.0.0.1 PORT=3612 bun run start`. Deploy the whole .output directory
+as a unit. Keep each running process on its own immutable copy so rebuilding
+cannot remove stylesheets or scripts referenced by a live preview.
+
+## Review a change
+
+The example grants full access to its local Studio token. Custom hosts implement
+IdentityVerifier::studio_access to grant catalog access, optionally restrict
+component keys, and authorize editing, preview, publication, execution and
+tracing independently. Chat authorization alone grants no Studio access.
+
+The dashboard uses the authorized catalog for component counts and shortcuts.
+Open a workflow or tool to inspect its configuration. Agent Chat and the
+playground require execute access. With trace access you can open a recent
+run directly in the waterfall. Status totals cover up to 200 visible executions.
+Recent runs shows the five newest timestamped executions. Older checkpoints
+without a creation time remain available in Runs & traces.
+
+The top bar shows the current location. Select a parent to return to the filtered
+collection or the agent settings. Browser history and reload preserve the
+component or trace tab. Choose a category in the sidebar to search its collection. Switch between
+list and grid using the controls next to search. The browser remembers each
+category's view for your account and workspace. Select a component for its
+own detail page. Back restores the collection and search. The category,
+component and search text appear in the URL, so keep secrets out of search.
+
+For direct chat, open **Agents**, select an agent and choose **Chat**. This tab
+requires execute access. The selected agent receives web messages on a single
+thread until you start a new conversation or leave the detail page. The visible
+transcript lives in the current page. Starting over does not erase stored runs.
+Retry reuses the original event ID. Messages use the published configuration
+and can invoke real tools. Studio does not mirror them to Slack.
+
+**Appearance** offers a dark mode switch and shared palettes including Accord360.
+The browser remembers both choices. Choose **Use system setting** to follow OS changes.
+
+## Explore workflows
+
+**Triggered Workflows** lists authorized registrations. Each row shows a
+trigger, its destination workflow and the addressed agent for a user message.
+Open a row for binding Settings, then Graph to see exactly that trigger and the destination workflow. Use Open workflow for the definition. In the demo, the GTM user
+message and GTM webhook both open GTM Flow. The HR message opens HR Flow,
+and Notification Test opens Notification Batch. This view shows registration,
+not current surface availability. Local trigger drafts are excluded. Use
+**Workflows** to see all definitions, including nested workflows.
+
+Open **Workflows**, select a definition and choose **Graph** for Start through End without triggers. React Flow provides pan, zoom and fit
+controls. ELK arranges the registered transitions in a browser worker. Select
+a node or use **Inspect step** to see destinations and open the linked agent,
+tool or workflow. **Step details** shows the registered configuration.
+Open **Steps** in the main sidebar to search definitions by name or workflow.
+**Where used** links each authorized registration to its graph. Declare the same
+stable ID with `TypedStep::definition` or `StepDefinition::new` for implementations
+that belong together. Each definition version appears once. Unnamed registrations
+stay separate even when local node names match. Tests use the selected registration. Add executable steps in application code.
+Studio has no executable step creation API.
+
+## Add a surface
+
+Select **Agents**, open the agent and choose **Surfaces**. Shared transports
+remain in the server catalog. Choose Enable or Disable on the connection,
+review the change and publish it. Other agents using the same channel keep
+their current settings.
+
+On agent detail, the **Surfaces** tab lists existing attachments separately
+from destinations available to add. GTM starts with Web and Slack attached.
+HR starts with Web only and has no permission to attach Slack. Both examples
+therefore show an unavailable Add surface action by default.
+
+In a custom application, explicitly authorize a currently unattached transport
+when composing a message agent. For example, with an installed Slack adapter
+and an existing Web registration, use
+
+```rust
+let sales = MessageAgent::new(registration)
+    .surface(("web".into(), ChatSurface::Web))
+    .allow_surface(("sales-slack".into(), ChatSurface::Slack));
+sales.on_message(&mut config, workflow)?;
+```
+
+The host still owns connections and credentials. An eligible transport alone
+accepts no messages for this agent. On a PostgreSQL-backed server the Studio
+flow requires edit, preview and publish access. A component allowlist must
+include the agent, destination surface and prospective binding key, such as
+`binding/["sales","sales-slack"]`. Select **Add surface**, choose a destination,
+review and publish. Cancel leaves routing unchanged. A conflicting generation
+requires a reload. Each accepted addition is versioned as a surface option
+that produces a binding in the published snapshot. The attachment survives
+restart. The UI does not provision transports, remove attachments or copy
+history to other channels.
+
+## Configure prompts
+
+Open **Agents**, select the owning agent and choose **Instructions**. Use **Markdown** to edit and **Preview** to check formatting. Raw HTML, external images and clickable links are disabled. Choose **Save & review** and check
+the diff against the active generation. Publish to the displayed environment
+to affect new runs. Reload and reconcile if the generation changed. Use **Versions** to inspect published agent states, including the display
+name, instructions, limits, model, memory, tool connections and surface bindings.
+Generation numbers may skip changes made to other agents. Drafts and inactive
+developer candidates are excluded. Only retained PostgreSQL snapshots are shown.
+
+Choose **Restore version**, review the differences and publish the restore.
+This requires edit, preview, publish and access to all owned settings. The
+server checks the active generation and current registration constraints before
+committing one new generation. A changed registration or incompatible code-only
+setting can prevent restoration. The agent ID stays fixed. Other agents,
+shared transports and tools keep their current configurations.
+Playground calls execute the active configuration with real
+effects. Draft preview validates the proposed configuration in memory. For
+prompts the API also returns an offline echo of the system message and a
+12-seat Acme request. It never contacts a live model, invokes tools or
+writes to chat history.
+
+To publish related edits together, save one draft per component against the
+same generation. Send a JSON array of their IDs to
+`POST /v1/admin/drafts/publish` (up to 64 IDs). The server checks publish
+access for every component and commits a single generation and audit entry.
+A stale draft fails the entire operation with HTTP 409. Reload the active
+configuration and review the changes before creating replacement drafts.
+
+Custom graph tasks can implement `GraphTask::parameter_limits` to declare
+positive integer settings. Each value is the default and maximum. A setting
+named `length` appears as `parameter_length` in the step configuration and
+as `context.step_parameters["length"]` during execution. Paused runs keep
+their original values. Use only public, non-secret settings here.
+
+## SDK and local sync
+
+Keep existing graph constructors for branching. For sequences, chain
+WorkflowBuilder::then with typed steps. TypedStep::agent takes a stable step
+ID, registration and effect. Use review_if to retain approvals. MessageAgent
+binds an agent to channels and on_message registers the workflow. The GTM
+example separates agents, tools, workflows/steps and connections. Application
+composition owns registration and shared transports.
+
+### Developer source access
+
+Start a writable local API as above. In a private shell, export
+`AGENT360_DEVELOPER_TOKEN` with the same value as your authorized Studio token.
+Use a trusted checkout with no secrets in registered files. Start from the
+repository root and use a canonical absolute path.
+
+```sh
+export AGENT360_SOURCE_ROOT="$(cd apps/examples/gtm-agents && pwd -P)"
+export AGENT360_SOURCE_SYNC=1
+cd apps/studio-web
+bun run dev
+```
+
+Both services must use numeric loopback hosts. The current local workspace
+must be tenant `local`, environment `development` and project `default`
+(or the explicit `AGENT360_SOURCE_PROJECT`). The API must grant edit and full
+catalog access. Production builds exclude the writer.
+
+The project supplies [studio.bindings.json](../apps/examples/gtm-agents/studio.bindings.json).
+Set `version` to 1, `project` to the registered application name and
+`components` to a map of catalog keys to relative paths under `src/`.
+See [Workflow Lab](../apps/examples/workflow-lab/studio.bindings.json) for a
+second mapping. That example currently provides a CLI. A connected application
+must also expose the Studio admin API. For a step use its exact registration
+key, including the JSON pair of workflow and node names. Grant only files
+safe to disclose in full. The server checks real paths, links, file size and
+common credential patterns. Pattern checks cannot identify every secret.
+
+* **Source** opens registered Rust and Markdown files. Editing a shared file
+  changes the entire file, including other functions in it. Review the diff
+  and confirm within 60 seconds. Source changes require a manual rebuild.
+* **Sync to code** compares active component settings or a reviewed draft
+  with source defaults. Prompts map to Markdown. Projects that register
+  `configuration/defaults` must supply a formatted JSON object and load it
+  into `RuntimeSettings.source_defaults` as GTM does with `src/studio.json`.
+  It stores component-level overrides for agent settings, schemas, selected
+  models, surface and tool bindings and versioned step schemas. Keep the
+  provider and allowed models compatible with the target environment.
+* An intervening source edit or catalog generation invalidates confirmation.
+  Copy unsaved edits before reloading. Check the Git diff and rebuild manually.
+  Existing published overrides remain subject to catalog reconciliation.
+  Studio never executes, commits or deploys edited code.
+* Workflow topology, approvals and handler logic are registered in code.
+  Browser-only webhook and cron drafts have no source or publication action.
+
+## Traces and export
+
+Each accepted root event gets a trace. Distinct messages in one thread have
+separate roots. Retries and resumes use persisted correlation. Trusted upstream
+context is linked. Use **Runs & traces** to inspect local spans. Set
+AGENT360_TRACE_CAPACITY from 0 (off) to 100000 spans. Restart or eviction may
+leave only the durable run record.
+
+Set OTEL_EXPORTER_OTLP_ENDPOINT to the local collector HTTP base URL and
+OTEL_SERVICE_NAME for service identity. The host exports OTLP HTTP/protobuf
+spans, structured logs and metrics, flushing on orderly shutdown. Use
+agent360_sdk::telemetry for canonical names. Operation and outcome label
+operation counts and duration histograms (seconds). Trigger kind labels run
+starts (count). Keep run, trace and span identifiers on logs and traces.
+Never label metrics with user content, credentials or identifiers.
+
+Regenerate UI constants from the repository root with
+`cargo run --locked -p agent360-sdk --example telemetry_catalog > apps/studio-web/src/telemetry.json`.
+Run `uv run --with opentelemetry-proto==1.39.0 scripts/check-otel.py` against the debug build for local capture.
+Managed provisioning, hosted workspace switching and independent log and
+metric queries remain pending.
+
+## Agent settings and workflow calls
+
+An agent with **Internal** enabled rejects surface messages, including Studio
+playground requests. Its authorized workflow calls and saved connections remain
+available. Agents with no authorized surfaces are internal automatically.
+**Model** offers only the application's approved choices for the current provider.
+Publish that selection separately. New runs use the published model, while
+in-flight runs retain their generation. The server does not change credentials.
+
+The default loop accepts optional **Input schema** and **Output schema** objects.
+Leave either blank for ordinary text. When set, the corresponding text must
+encode one JSON value. Validation precedes inference and checks the response
+before delivery. The local subset requires a root type and supports properties,
+required, additionalProperties, items, enum, const, numeric bounds, length
+and size limits. Schemas are limited to 16 KiB and 12 nested levels. References,
+external resources, patterns and combinators are disabled.
+
+Use `TypedStep::<Input, Output>::structured_agent` for typed workflow JSON.
+It calls the existing registration, serializes the input into the agent's text
+boundary and parses the result into JSON. Rust contracts still apply. Register
+the agent in the application without adding a message route for workflow-only
+use. The ordinary string step remains available.
+
+## Workflow inspector and test execution
+
+Select a node to inspect its registered values. Shared agent model changes
+apply wherever that agent runs. Step contracts, approval and execution metadata
+remain defined in code. Registered webhook URLs use the configured API origin.
+Cron and webhook drafts are local to the application, workspace and browser
+profile. Drafts never register listeners, schedule work or modify server
+configuration. Keep credentials out of drafts.
+
+**Run test** requires execute permission and access to both the workflow and
+the step. Developers may explicitly opt a deterministic, side-effect-free
+function into testing with `IsolatedStep`. Studio calls the same trusted Rust
+function without a workflow host. This is a developer trust boundary, not a
+sandbox for arbitrary code. Referenced components, approvals and impure steps
+are ineligible. Try the reusable **internal-draft** step with input
+`"Demo agenda"` and expected JSON `"Internal draft · Demo agenda"`.
+
+## Published step schemas and component tests
+
+Use **Steps → Settings** for optional input and output JSON Schemas. The
+workflow inspector shows the active schemas and links to Step details.
+Schemas use the same bounded local subset as agent settings, applied to the
+native JSON value. Empty fields keep the registered Rust contracts. The
+server rejects conflicts with known primitive and collection types. Custom
+Serde deserializers still decide compatibility at runtime. Publication
+requires access to every registration and its workflow. **Versions** can
+restore an older pair as a draft for publication. New runs use the new
+generation. Resumed runs keep their original generation.
+
+**Test** accepts input and optional expected output. Agent detail also
+contains direct model tests. Select the model under **Settings**. Tests of
+agents and models can call the configured provider. Use fixture mode for
+offline development. The GTM demo opts in the two agents, their models,
+`qualify_lead` and the pure `demo-follow-up` workflow. Other projects can
+register trusted targets and examples in `RuntimeSettings.studio_tests`
+and map model keys to providers in `studio_model_providers`. These tests
+require full catalog and execute access. Workflows must consist of pure
+nodes with no approvals or component calls. Only allow agents and tools
+whose handlers and dependencies are safe for development inputs.
+
+## Triggers and iteration
+
+**Triggers** shows registered triggers individually. User Message is
+system-managed. Select a webhook or a schedule to see the registered settings
+and linked workflows. With edit access choose **Create local draft**. Saving
+or deleting a draft affects this browser only. Drafts do not change runtime
+registration, dispatch, authentication, listeners or schedules.
+
+Webhook drafts require a unique relative path across visible registrations
+and local drafts. Keep the current authentication or plan bearer, HMAC or
+API key header authentication. Use only an environment variable reference
+such as `env:WEBHOOK_SECRET`. Studio never resolves this reference.
+
+The GTM demo registers Daily Capacity at 09:00 UTC. Choose **Triggers → Create new → Schedule** to try daily, weekly or monthly wall-clock times with an
+IANA time zone, fixed intervals starting immediately, after one interval or
+at a chosen date and time, or a delay after completion. Only registered UTC
+cron schedules run on the server. The advanced draft editor accepts six
+numeric UTC fields, wildcards and wildcard strides.
+
+Select **Reviews** in the batch-follow-up graph to see For Each, the
+concurrency bound and the item error policy. **Plan review** links to the
+child definition. The collection receives ordered results. See
+[For Each](AUTHORING.md#for-each) for the SDK and recovery behavior.
+
+## Component collections and settings
+
+Search, filter, sort or switch layouts in each collection. Settings opens first.
+Choose Edit settings, then Review and save. Review the diff before publishing
+agent settings and step schemas. Publish model changes separately.
+For code-owned workflow limits, tool input contracts and binding destinations,
+edits are inactive local proposals. Registration in application code is required.
+System-managed user messages remain read-only.
+
+Editors can use Create new on all six collections. Browser drafts are scoped by
+viewer, workspace, application and collection. Use synthetic inputs without
+secrets. Drafts do not change the active counts, install code, dispatch traffic,
+or appear as executable graph nodes. A binding draft can select a draft webhook
+or schedule and a registered workflow. Trigger settings also retain access to
+older local drafts created in workflow views.
+
+### GTM showcase
+
+| Open | What to inspect |
+| --- | --- |
+| Triggered Workflows → Daily Capacity → Capacity Plan | UTC schedule and sequential range over five days. Test Capacity Plan for 18 slots. |
+| Lead Import → Lead Audit | Bounded parallel validation, ordered errors and a summary. An empty batch fails. |
+| Discount Request → Discount Review | Percentages up to ten use policy. Higher values wait for demo owner approval. |
+| User Message → GTM Flow or HR Flow | Separate agent destinations. GTM Webhook also targets GTM Flow. |
+| Workflows → Lead Intake | Qualification tool, routing, GTM agent, child workflow and nurture branch. |
+| Demo Follow Up and Batch Follow Up | Named parallel join and bounded iteration over a child workflow. |
+| Notification Test → Notification Batch | Fan-out to Notification Delivery. Inspect only unless using an isolated transport. |
+| Runs & traces | Inspect recorded outcomes and operations on the connected server. |
+
+The cron registration needs scheduler ticks. The example test advances a synthetic
+clock and verifies deduplication. No background worker is required for the test.
+
+### Visual schemas
+
+Choose Edit settings under Agents, Steps, Tools or Workflows. Use the input
+and output builders to select a root type. For an object, name each field,
+choose its type and mark required fields. For an array, set the item type.
+Validation rules include length, size and numeric bounds. Scalar fields can
+have allowed values or a constant. JSON mode retains advanced constraints.
+
+The Rust SDK re-exports Schemars as `agent360_sdk::schema` and its
+`JsonSchema` derive. See the typed GTM qualification handler for inferred
+input and output. Serde deserializes tool inputs and handlers check business
+rules. The application uses `jsonschema` for published agent and step
+constraints. It rejects external references, patterns, schemas over 16 KiB
+and nesting beyond depth 12. Code-owned tool and workflow proposals are
+local design drafts. They do not change execution.
+
+### Managed contract fixture
+
+The isolated Bun test in `apps/studio-web/tests/managed.test.ts` exercises a
+loopback control plane with an empty project and synthetic releases and traces.
+It provisions no infrastructure. Production requires an authenticated tenant
+service implementing discovery, scoped grants, durable revision and idempotency
+storage, quota enforcement, deployment reconciliation and runtime trace access.
+
+Studio uses `AGENT360_SERVER` as its default connection. Configure optional
+named servers with `AGENT360_STUDIO_CONNECTIONS='{"staging":"https://staging.example.org"}'`.
+Only add trusted origins. Each switch requires the destination's own Studio
+token. The browser remembers the connection name. Named connections cannot
+sync source, including loopback tunnels. Managed discovery requires v1
+capabilities with managed, authoring and deployment support.

@@ -122,7 +122,7 @@ impl StateStore for SqliteStore {
 }
 
 pub struct PostgresStore {
-    client: Mutex<postgres::Client>,
+    pub(crate) client: Mutex<postgres::Client>,
 }
 impl PostgresStore {
     /// Supply a client configured by the application, including its TLS choice.
@@ -153,8 +153,13 @@ impl PostgresStore {
         password: &str,
     ) -> Result<Self> {
         agent360_core::telemetry::observe(agent360_core::telemetry::STORAGE_OPEN, || {
-            let client = postgres::Config::new()
-                .host(host)
+            let mut config = postgres::Config::new();
+            if let Ok(address) = host.parse::<std::net::SocketAddr>() {
+                config.host(&address.ip().to_string()).port(address.port());
+            } else {
+                config.host(host);
+            }
+            let client = config
                 .dbname(database)
                 .user(user)
                 .password(password)
@@ -165,6 +170,9 @@ impl PostgresStore {
     }
 }
 impl StateStore for PostgresStore {
+    fn catalog(&self) -> Option<&dyn agent360_core::catalog::CatalogStore> {
+        Some(self)
+    }
     fn list(&self, scope: &str) -> Result<Vec<(String, VersionedState)>> {
         agent360_core::telemetry::observe(agent360_core::telemetry::STORAGE_READ, || {
             self.client

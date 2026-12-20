@@ -82,6 +82,12 @@ struct FunctionTask<I, O> {
     references: Vec<ComponentCall>,
 }
 impl<I: DeserializeOwned, O: Serialize> GraphTask for FunctionTask<I, O> {
+    fn boundary_types(&self) -> (Option<&str>, Option<&str>) {
+        (
+            Some(std::any::type_name::<I>()),
+            Some(std::any::type_name::<O>()),
+        )
+    }
     fn references(&self) -> Vec<ComponentCall> {
         self.references.clone()
     }
@@ -219,6 +225,9 @@ struct FunctionAgent<I, O> {
     marker: PhantomData<fn(I) -> O>,
 }
 impl<I: DeserializeOwned, O: Serialize> Executor for FunctionAgent<I, O> {
+    fn tool_definitions(&self) -> Vec<agent360_core::ToolDefinition> {
+        self.options.tools.iter().map(|t| t.definition()).collect()
+    }
     fn execute(&self, input: &str) -> Result<String> {
         self.execute_report(input, &Invocation::default()).result
     }

@@ -1,10 +1,9 @@
 //! The complete application registry and deployment configuration.
 use crate::{agents, connections, constants::*, demo, tools, workflows};
 use agent360_sdk::{
-    AgentBuilder, AgentPolicy, ApplicationDefinition, ChatSurface, ComponentCall, Effect, Error,
-    GenerationOptions, IdentityPolicy, Input, LaunchConfig, Model, ModelProvider, Result,
-    RuntimeSettings, SlackAgent, SlackFixture, StepOptions, StorageCapabilities, Thinking,
-    ThinkingLevel, Transition, Trigger, TriggeredWorkflow, VerifiedCaller, WorkflowOptions,
+    ApplicationDefinition, Error, GenerationOptions, IdentityPolicy, LaunchConfig, Model,
+    ModelProvider, Result, RuntimeSettings, SlackAgent, SlackFixture, StorageCapabilities,
+    Thinking, ThinkingLevel, Trigger, TriggeredWorkflow, VerifiedCaller,
     settings::{EnvField, Requirement, SecretString},
 };
 use std::sync::Arc;
@@ -145,6 +144,36 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
 fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) -> Result<()> {
     let live = matches!(models, Models::Gemini { .. });
     config.runtime = RuntimeSettings {
+        source_defaults: serde_json::from_str(include_str!("studio.json"))
+            .map_err(|_| agent360_sdk::Error("invalid Studio source defaults".into()))?,
+        studio_tests: [
+            ("agent/gtm", serde_json::json!("What can you help with?")),
+            ("agent/hr", serde_json::json!("How do I request leave?")),
+            (
+                "workflow/demo-follow-up",
+                serde_json::json!("Prepare a product evaluation"),
+            ),
+            (
+                "tool/qualify_lead",
+                serde_json::json!({"company":"Demo","seats":12,"monthly_budget_usd":600}),
+            ),
+            (
+                "model/gtm",
+                serde_json::json!("Describe a sales demo in one sentence."),
+            ),
+            (
+                "model/hr",
+                serde_json::json!("Describe a leave request in one sentence."),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v))
+        .collect(),
+        studio_model_providers: [
+            ("gtm".into(), GTM_MODEL.into()),
+            ("hr".into(), "hr-model".into()),
+        ]
+        .into(),
         application: APPLICATION_KEY.into(),
         release: match (live, require_approval) {
             (true, true) => "gtm-agents-gemini-approval-v1",
@@ -157,7 +186,7 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
     };
 
     // Tools and providers are shared by the registry and agent definitions.
-    let qualification = tools::qualify_lead::register();
+    let qualification = tools::qualify_lead::tool();
     let (gtm_provider, hr_provider, gtm_model, hr_model, model_options): (
         Arc<dyn ModelProvider>,
         Arc<dyn ModelProvider>,
@@ -196,95 +225,47 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
         (GTM_MODEL.into(), gtm_provider.clone()),
         ("hr-model".into(), hr_provider.clone()),
     ];
-    let calls = if live { 4 } else { 8 };
-    let gtm = AgentBuilder::new(GTM)
-        .instructions(agents::GTM_INSTRUCTIONS)
-        .model(Model::shared(gtm_provider, gtm_model).options(model_options.clone()))
-        .policy(message_policy(&[WEB, SLACK]))
-        .short_term_memory(8)
-        .max_model_calls(calls)
-        .tool(qualification)
-        .build()?;
-    let hr = AgentBuilder::new(HR)
-        .instructions("Answer HR questions.")
-        .model(Model::shared(hr_provider, hr_model).options(model_options))
-        .policy(message_policy(&[WEB]))
-        .short_term_memory(8)
-        .max_model_calls(calls)
-        .build()?;
-    config.agents = vec![
-        agents::gtm::register(gtm.into_options()),
-        agents::hr::register(hr.into_options()),
-    ];
-    config.agents[0].agent_mut().name = "GTM Bot".into();
-    config.workflows = vec![
-        workflows::gtm_flow::register(workflow_options(
-            GTM,
-            require_approval.then_some(DEMO_OWNER),
-        ))?,
-        workflows::hr_flow::register(workflow_options(HR, None))?,
-    ];
-    config.surfaces = vec![
-        (WEB.into(), ChatSurface::Web),
-        (SLACK.into(), ChatSurface::Slack),
-    ];
-    config.triggers = vec![
-        (USER_MESSAGE.into(), Trigger::UserMessage),
-        (GTM_WEBHOOK.into(), Trigger::Webhook),
-    ];
-    config.triggered_workflows = vec![
-        TriggeredWorkflow {
-            trigger: USER_MESSAGE.into(),
-            target: Some(GTM.into()),
-            workflow: GTM_FLOW.into(),
-            translate: Ok,
-        },
-        TriggeredWorkflow {
-            trigger: USER_MESSAGE.into(),
-            target: Some(HR.into()),
-            workflow: HR_FLOW.into(),
-            translate: Ok,
-        },
-        TriggeredWorkflow {
-            trigger: GTM_WEBHOOK.into(),
-            target: None,
-            workflow: GTM_FLOW.into(),
-            translate: Ok,
-        },
-    ];
+    let defaults = agents::defaults()?;
+    let calls: usize = if live { 4 } else { 8 };
+    let gtm = agents::gtm::build(
+        Model::shared(gtm_provider, gtm_model).options(model_options.clone()),
+        calls.min(defaults.gtm),
+        qualification.1,
+    )?;
+    let hr = agents::hr::build(
+        Model::shared(hr_provider, hr_model).options(model_options),
+        calls.min(defaults.hr),
+    )?;
+    workflows::pipeline::register(config, require_approval);
+    let sales = workflows::gtm::build(&gtm, require_approval)?;
+    let people = workflows::hr::build(&hr)?;
+    gtm.on_message(config, sales)?;
+    hr.on_message(config, people)?;
+    if live {
+        // Compatible Gemini text models supporting tools and minimal thinking.
+        for registration in &mut config.agents {
+            if matches!(registration.key(), GTM | HR) {
+                registration.agent_mut().policy.studio_models.extend(
+                    [
+                        DEFAULT_GEMINI_MODEL,
+                        "gemini-3.5-flash-lite",
+                        "gemini-3.6-flash",
+                    ]
+                    .map(str::to_owned),
+                );
+            }
+        }
+    }
+    config.triggers.push((GTM_WEBHOOK.into(), Trigger::Webhook));
+    config.triggered_workflows.push(TriggeredWorkflow {
+        trigger: GTM_WEBHOOK.into(),
+        target: None,
+        workflow: GTM_FLOW.into(),
+        translate: Ok,
+    });
+    workflows::showcase::register(config);
     crate::notifications::register(config)?;
     Ok(())
-}
-
-fn message_policy(surfaces: &[&str]) -> AgentPolicy {
-    AgentPolicy {
-        surfaces: surfaces.iter().map(|value| (*value).into()).collect(),
-        ..AgentPolicy::default()
-    }
-}
-
-fn workflow_options(agent: &str, reviewer: Option<&str>) -> WorkflowOptions {
-    WorkflowOptions {
-        version: "2".into(),
-        entry: StepOptions {
-            version: "1".into(),
-            input: Input::Root,
-            next: Transition::Next(ANSWER_STEP.into()),
-            effect: Effect::Pure,
-            reviewer: None,
-            references: vec![],
-        },
-        nodes: vec![workflows::steps::answer::register(StepOptions {
-            version: "1".into(),
-            input: Input::Previous,
-            next: Transition::End,
-            effect: Effect::Pure,
-            reviewer: reviewer.map(str::to_owned),
-            references: vec![ComponentCall::Agent { key: agent.into() }],
-        })],
-        // Retries are explicit runtime resume operations; no automatic retry is added.
-        max_steps: 8,
-    }
 }
 
 #[cfg(test)]
@@ -295,6 +276,57 @@ mod tests {
     use agent360_sdk::StorageServices;
     use agent360_sdk::{Application, ApplicationConfig, Trigger};
     use agent360_sdk::{Invocation, RunStatus};
+    #[test]
+    fn showcase_runs_locally() -> Result<()> {
+        let app =
+            Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
+        let daily = app.tick(32400)?;
+        assert_eq!(daily.len(), 1);
+        assert_eq!(daily[0].run.output.as_ref().unwrap()["slots"], 18);
+        let id = &daily[0].run.id;
+        let (trace, record) = app.studio_trace(&VerifiedCaller::new("scheduler")?, id)?;
+        assert!(trace.is_some());
+        assert_eq!(record["workflow"], "capacity-plan");
+        assert!(!record["events"].as_array().unwrap().is_empty());
+        assert!(
+            app.studio_trace(&VerifiedCaller::new("outsider")?, id)
+                .is_err()
+        );
+        assert!(app.tick(32400)?.is_empty());
+        for key in ["workflow/capacity-plan", "workflow/lead-audit"] {
+            let output = app.studio_test(key, app.studio_test_input(key).unwrap().clone(), 0)?;
+            if key.ends_with("audit") {
+                assert_eq!(output["invalid"], 1);
+                assert_eq!(output["rows"][1]["index"], 1);
+            }
+        }
+        let run = |flow, id, value| app.run_workflow(flow, id, value, Invocation::default());
+        assert_eq!(
+            run("lead-audit", "empty", json!([]))?.status,
+            RunStatus::Failed
+        );
+        assert_eq!(
+            run("discount-review", "small", json!({"percent":10}))?
+                .output
+                .unwrap()["approved_by"],
+            "policy"
+        );
+        assert_eq!(
+            run("discount-review", "large", json!({"percent":15}))?.status,
+            RunStatus::WaitingForApproval
+        );
+        app.decide(
+            "large",
+            "main/1:approve-discount",
+            &VerifiedCaller::new(DEMO_OWNER)?,
+            true,
+        )?;
+        assert_eq!(
+            app.resume_workflow("large")?.output.unwrap()["approved_by"],
+            "reviewer"
+        );
+        Ok(())
+    }
     use std::sync::Arc;
 
     fn configuration(store: Arc<MemoryRunStore>, require_approval: bool) -> Result<LaunchConfig> {
@@ -306,6 +338,245 @@ mod tests {
         Ok(config)
     }
     use serde_json::json;
+    #[test]
+    fn for_each_calls_real_follow_up_with_distinct_child_ids() -> Result<()> {
+        let app =
+            Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
+        let run = app.run_workflow(
+            "batch-follow-up",
+            "batch",
+            json!(["first", "second", "first"]),
+            Invocation::default(),
+        )?;
+        let output = run.output.unwrap();
+        for (i, text) in ["first", "second", "first"].iter().enumerate() {
+            assert_eq!(output[i]["index"], i);
+            assert!(output[i]["output"].as_str().unwrap().contains(text));
+            let child = app.graph_run(&format!("batch/main/0:reviews/item:{i}/0:plan-review"))?;
+            assert_eq!(child.status, RunStatus::Succeeded);
+        }
+        Ok(())
+    }
+    #[test]
+    fn studio_tests_use_authorized_registered_targets() -> Result<()> {
+        let app =
+            Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
+        for key in [
+            "agent/hr",
+            "model/hr",
+            "tool/qualify_lead",
+            "workflow/demo-follow-up",
+        ] {
+            let input = app.studio_test_input(key).unwrap().clone();
+            let output = app.studio_test(key, input.clone(), 0)?;
+            assert!(output.is_string() || output["estimated_monthly_usd"] == 300);
+            assert!(app.studio_test(key, input, 1).is_err());
+            assert!(app.studio_test(key, json!(null), 0).is_err());
+        }
+        for key in [
+            "workflow/lead-intake",
+            "workflow/notification-batch",
+            "tool/missing",
+            "model/unknown",
+        ] {
+            assert!(app.studio_test(key, json!("demo"), 0).is_err());
+        }
+        Ok(())
+    }
+    #[test]
+    fn source_defaults_are_validated_and_apply_to_all_registrations() -> Result<()> {
+        let build = |schema| {
+            let mut c = configuration(Arc::new(MemoryRunStore::default()), false)?;
+            c.runtime.source_defaults.insert(
+                r#"step-schema/["shared","internal-draft","1"]"#.into(),
+                json!({"input_schema":schema,"output_schema":null}),
+            );
+            c.runtime
+                .source_defaults
+                .insert(r#"binding/["gtm","web"]"#.into(), json!({"enabled":false}));
+            Application::from_config(c)
+        };
+        assert!(build(json!({"type":"object"})).is_err());
+        let app = build(json!({"type":"string","minLength":5}))?;
+        let s = app.snapshot(None)?;
+        assert_eq!(
+            s.components[r#"binding/["gtm","web"]"#].config["enabled"],
+            false
+        );
+        for flow in ["lead-intake", "demo-follow-up"] {
+            assert!(
+                app.check_step(&s, flow, "internal-draft", "input_schema", &json!("tiny"))
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn lead_pipeline_routes_and_executes_nested_follow_up() -> Result<()> {
+        let app =
+            Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
+        for (id, budget, expected) in [
+            ("lead-ready", 600, "Demo agenda"),
+            ("lead-nurture", 100, "Review budget"),
+        ] {
+            let run = app.run_workflow(
+                "lead-intake",
+                id,
+                json!({"company":"Acme","seats":12,"monthly_budget_usd":budget}),
+                Invocation::default(),
+            )?;
+            assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run.error);
+            let result = run.output.unwrap();
+            let text = result.as_str().unwrap();
+            assert!(
+                text.starts_with("Internal draft")
+                    && text.contains(expected)
+                    && text.contains("Acme"),
+                "{text}"
+            );
+            if budget == 600 {
+                assert!(text.contains("Offline GTM qualification"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_covers_registered_gtm_components_and_excludes_private_settings() -> Result<()> {
+        let mut config = configuration(Arc::new(MemoryRunStore::default()), false)?;
+        config.runtime.operators.insert("private-operator".into());
+        config
+            .runtime
+            .studio_tests
+            .insert("agent/gtm".into(), json!("private-fixture"));
+        let mut keys = Vec::new();
+        for registration in &config.agents {
+            for kind in ["agent", "prompt", "memory", "model"] {
+                keys.push(format!("{kind}/{}", registration.key()));
+            }
+            for surface in &registration.agent().policy.surfaces {
+                keys.push(format!("binding/{}", json!([registration.key(), surface])));
+            }
+        }
+        for (flow, graph) in &config.workflows {
+            keys.push(format!("workflow/{flow}"));
+            for node in graph.nodes.keys() {
+                keys.push(format!("step/{}", json!([flow, node])));
+            }
+        }
+        for route in &config.triggered_workflows {
+            keys.push(format!("route/{}", json!([route.trigger, route.target])));
+        }
+        keys.extend(
+            config
+                .providers
+                .iter()
+                .map(|(id, _)| format!("provider/{id}")),
+        );
+        keys.extend(
+            config
+                .notification_sinks
+                .iter()
+                .flat_map(|(id, _)| [format!("notification/{id}"), format!("delivery/{id}")]),
+        );
+        let app = Application::from_config(config)?;
+        keys.extend(app.tool_keys().map(|id| format!("tool/{id}")));
+        keys.extend(app.surface_keys().map(|id| format!("surface/{id}")));
+        keys.extend(app.trigger_keys().map(|id| format!("trigger/{id}")));
+        let catalog = app.snapshot(None)?.components;
+        for key in keys {
+            assert!(catalog.contains_key(&key), "{key}");
+        }
+        for (key, d) in &catalog {
+            assert_eq!(key, &d.key());
+            assert_eq!(d.schema["type"], "object");
+            for edge in &d.references {
+                assert!(catalog.contains_key(edge), "{key} -> {edge}");
+            }
+        }
+        assert!(!json!(catalog).to_string().contains("private-"));
+        Ok(())
+    }
+
+    #[test]
+    fn agent_owned_bindings_preserve_channel_boundaries() -> Result<()> {
+        let config = configuration(Arc::new(MemoryRunStore::default()), false)?;
+        assert_eq!(config.surfaces.len(), 2);
+        let app = Application::from_config(config)?;
+        assert!(app.has_chat_triggered_workflow(GTM, WEB, USER_MESSAGE));
+        assert!(app.has_chat_triggered_workflow(GTM, SLACK, USER_MESSAGE));
+        assert!(app.has_chat_triggered_workflow(HR, WEB, USER_MESSAGE));
+        assert!(!app.has_chat_triggered_workflow(HR, SLACK, USER_MESSAGE));
+        let denied = app.dispatch(
+            agent360_sdk::IncomingEvent {
+                trigger: USER_MESSAGE.into(),
+                event_id: "denied".into(),
+                target: Some(HR.into()),
+                surface: Some(SLACK.into()),
+                thread: Some("thread".into()),
+                conversation: None,
+                payload: json!("What is the leave policy?"),
+            },
+            &VerifiedCaller::new(DEMO_OWNER)?,
+            None,
+        );
+        assert_eq!(
+            denied.err().unwrap().0,
+            "agent has not enabled this surface"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_gtm_replies_stay_on_the_originating_thread() -> Result<()> {
+        let app =
+            Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
+        let caller = VerifiedCaller::new(DEMO_OWNER)?;
+        let send = |surface: &str, thread: &str, id: &str, company: &str| {
+            app.dispatch(
+                agent360_sdk::IncomingEvent {
+                    trigger: USER_MESSAGE.into(),
+                    event_id: id.into(),
+                    target: Some(GTM.into()),
+                    surface: Some(surface.into()),
+                    thread: Some(thread.into()),
+                    conversation: None,
+                    payload: json!(format!(
+                        "Qualify {company}: 30 seats and USD 1200 monthly budget."
+                    )),
+                },
+                &caller,
+                None,
+            )
+        };
+        let (web, slack) = std::thread::scope(|scope| {
+            let web = scope.spawn(|| send(WEB, "shared", "web-1", "Acme"));
+            let slack = send(SLACK, "shared", "slack-1", "Globex");
+            (web.join().unwrap(), slack)
+        });
+        let (web, slack) = (web?, slack?);
+        assert_ne!(web.conversation, slack.conversation);
+        for (turn, own, other) in [(&web, "Acme", "Globex"), (&slack, "Globex", "Acme")] {
+            let history = app.conversation(&caller, turn.conversation.as_deref().unwrap())?;
+            let replies: Vec<_> = history
+                .messages
+                .iter()
+                .filter(|m| m.author == GTM)
+                .collect();
+            assert_eq!(replies.len(), 1);
+            let reply = replies[0].content.as_str().unwrap();
+            assert!(reply.contains(own) && !reply.contains(other), "{reply}");
+        }
+        assert_eq!(
+            send(SLACK, "shared", "slack-2", "Globex")?.conversation,
+            slack.conversation
+        );
+        assert_ne!(
+            send(SLACK, "another", "slack-3", "Globex")?.conversation,
+            slack.conversation
+        );
+        Ok(())
+    }
 
     #[test]
     fn graphs_keep_their_answer_step_and_review_policy() -> Result<()> {
@@ -514,5 +785,100 @@ mod progress_tests {
         assert!(phases.contains(&AgentPhase::PreparingResponse));
         assert_eq!(phases.last(), Some(&AgentPhase::Completed));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compatibility;
+
+/// Keep root .env access local to the example. Do not enable model, Slack or
+/// database credentials as a side effect of connecting Studio.
+pub(crate) fn launch() -> Result<()> {
+    use agent360_sdk::settings::{Environment, ProcessEnvironment, SettingOverrides};
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let process = ProcessEnvironment;
+    let local = args.first().is_some_and(|arg| arg == "start-api")
+        && args.get(1).is_none_or(|addr| {
+            addr.starts_with("--")
+                || addr
+                    .parse::<std::net::SocketAddr>()
+                    .is_ok_and(|addr| addr.ip().is_loopback())
+        });
+    let token = if local && process.get(STUDIO_TOKEN).is_none() {
+        local_studio_token(
+            &std::env::current_dir().map_err(|_| Error("cannot locate workspace".into()))?,
+        )?
+    } else {
+        None
+    };
+    definition()?.run_with(
+        args,
+        &LocalEnvironment {
+            process: &process,
+            token,
+        },
+        SettingOverrides::default(),
+    )
+}
+
+const STUDIO_TOKEN: &str = "AGENT360_EXAMPLE_STUDIO_TOKEN";
+struct LocalEnvironment<'a> {
+    process: &'a dyn agent360_sdk::settings::Environment,
+    token: Option<SecretString>,
+}
+impl agent360_sdk::settings::Environment for LocalEnvironment<'_> {
+    fn get(&self, name: &str) -> Option<std::ffi::OsString> {
+        self.process.get(name).or_else(|| match name {
+            STUDIO_TOKEN => self.token.as_ref().map(|token| token.expose().into()),
+            _ => None,
+        })
+    }
+}
+
+fn local_studio_token(cwd: &std::path::Path) -> Result<Option<SecretString>> {
+    let Some(root) = cwd.ancestors().find(|dir| {
+        dir.join("apps/examples/gtm-agents/Cargo.toml").is_file()
+            && dir.join("Cargo.toml").is_file()
+    }) else {
+        return Ok(None);
+    };
+    let path = root.join(".env");
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Error("cannot read the workspace .env".into())),
+    };
+    let mut token = None;
+    for entry in dotenvy::from_read_iter(file) {
+        // Parser errors can include the original line and must stay private.
+        let (key, value) = entry.map_err(|_| Error("invalid entry in workspace .env".into()))?;
+        if key == STUDIO_TOKEN {
+            token = (!value.is_empty()).then(|| SecretString::new(value))
+        }
+    }
+    Ok(token)
+}
+
+#[cfg(test)]
+mod studio_settings_tests {
+    use super::*;
+    use agent360_sdk::settings::Environment;
+    use std::collections::BTreeMap;
+    #[test]
+    fn exported_settings_override_the_studio_fallback() {
+        let mut process = BTreeMap::new();
+        let file = || Some(SecretString::new("file-value"));
+        let env = LocalEnvironment {
+            process: &process,
+            token: file(),
+        };
+        assert_eq!(env.get(STUDIO_TOKEN), Some("file-value".into()));
+        assert_eq!(env.get("GEMINI_API_KEY"), None);
+        process.insert(STUDIO_TOKEN.to_string(), "exported".into());
+        let env = LocalEnvironment {
+            process: &process,
+            token: file(),
+        };
+        assert_eq!(env.get(STUDIO_TOKEN), Some("exported".into()));
     }
 }

@@ -37,8 +37,10 @@ pub use agent360_core::{Notification, NotificationConversation, ResolvedNotifica
 
 mod builder;
 mod host;
+mod sequence;
 pub use builder::{AgentBuilder, BuiltAgent, Model};
 pub use host::{ApplicationBuilder, Chat, Host, RunHandle, WorkflowBuilder};
+pub use sequence::{Sequence, TypedStep};
 #[doc(hidden)]
 pub use serde as __serde;
 
@@ -46,8 +48,12 @@ pub use serde as __serde;
 pub mod prelude {
     pub use crate::builder::{Anthropic, Bedrock, Gemini, OpenAI};
     pub use crate::{
-        AgentBuilder, ApplicationBuilder, LongTermMemory, Model, Result, VerifiedCaller,
+        AgentBuilder, ApplicationBuilder, ForEach, LongTermMemory, Model, Result, VerifiedCaller,
         WorkflowBuilder, step, tool, workflow,
     };
     pub use agent360_providers::EchoProvider;
 }
+
+pub use agent360_core::telemetry::vocabulary as telemetry;
+
+pub use sequence::{IsolatedStep, StepDefinition, TypedIsolatedStep};

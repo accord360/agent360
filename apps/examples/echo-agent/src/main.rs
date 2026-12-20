@@ -19,6 +19,7 @@ fn main() {
 
 fn run() -> Result<()> {
     agent360_sdk::observability::init_from_env()?;
+    let _telemetry = agent360_sdk::observability::start_telemetry()?;
     let caller = VerifiedCaller::new("echo-demo")?;
     let definition = ApplicationDefinition::new("agent360", |_, config| {
         config.agents.push(

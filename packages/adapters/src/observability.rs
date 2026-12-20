@@ -136,3 +136,7 @@ pub(crate) mod tests {
         }
     }
 }
+
+mod otel;
+pub(crate) use otel::recent;
+pub use otel::{TelemetryGuard, start_telemetry};

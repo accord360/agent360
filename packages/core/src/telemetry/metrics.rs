@@ -22,7 +22,7 @@ pub(super) fn global() -> &'static Metrics {
     static METRICS: OnceLock<Metrics> = OnceLock::new();
     METRICS.get_or_init(Metrics::default)
 }
-fn operation(name: &str) -> &'static str {
+pub(crate) fn operation(name: &str) -> &'static str {
     // Callers can define arbitrary operation names. Only this fixed vocabulary becomes labels.
     [
         RUN,
@@ -57,7 +57,7 @@ fn operation(name: &str) -> &'static str {
     .find(|known| *known == name)
     .unwrap_or("other")
 }
-fn outcome(name: &str) -> &'static str {
+pub(crate) fn outcome(name: &str) -> &'static str {
     [SUCCESS, FAILURE, PAUSED, REJECTED, CANCELLED]
         .into_iter()
         .find(|known| *known == name)
@@ -176,6 +176,10 @@ mod tests {
     fn histogram_counts_failures_and_bounds_untrusted_labels() {
         let metrics = Metrics::default();
         let mut signal = Signal {
+            started_ms: 0,
+            run_id: None,
+            trigger: None,
+            link: None,
             context: TraceContext::fresh(),
             parent_span_id: None,
             operation: HTTP,

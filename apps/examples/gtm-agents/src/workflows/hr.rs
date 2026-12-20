@@ -9,3 +9,14 @@ pub(crate) fn hr_flow(input: String) -> Result<String> {
     }
     Ok(input)
 }
+
+use agent360_sdk::{Effect, Graph, MessageAgent, WorkflowBuilder};
+
+pub(crate) fn build(agent: &MessageAgent<'_>) -> Result<Graph> {
+    WorkflowBuilder::new(HR_FLOW)
+        .version("2")
+        .then(hr_flow::step(Effect::Pure))
+        .then(super::steps::answer(agent))
+        .max_steps(8)
+        .build()
+}
