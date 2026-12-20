@@ -112,10 +112,12 @@ dependencies = [
  "agent360-application",
  "agent360-core",
  "agent360-macros",
+ "agent360-providers",
  "agent360-storage",
  "schemars",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

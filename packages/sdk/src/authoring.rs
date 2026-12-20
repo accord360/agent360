@@ -56,4 +56,13 @@
 //! let _ = agent360_sdk::agent_registration!("bad-provider", "Instructions", "fixture", std::sync::Arc::new(()), []);
 //! ```
 //!
+//! Named arguments require owned identifiers.
+//! ```compile_fail
+//! #[agent360_sdk::tool(args)]
+//! fn borrowed(text: &str) -> u32 { text.len() as u32 }
+//! ```
+//! ```compile_fail
+//! #[agent360_sdk::tool(args)]
+//! fn destructure((x, y): (i32, i32)) -> i32 { x + y }
+//! ```
 pub use agent360_macros::{agent, agent_registration, step, tool, typed_tool, workflow};

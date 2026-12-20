@@ -1,5 +1,11 @@
 # Workflow and recovery lab
 
+[The quote and loop host](src/main.rs) uses WorkflowBuilder and ApplicationBuilder.
+The first step is the entry point. Explicit transitions preserve branch and join
+semantics. Inspection and approval use the caller-scoped run handle. Run each
+command below against the same SQLite file to exercise restart. Remove only
+the demo database you created after the final inspection. No API token is needed.
+
 A separate SDK application demonstrates a packaged Python pricing function and
 Rust budget branch in parallel, a named join, persisted approval, and a custom
 bounded loop. SQLite keeps inputs, outputs, decisions and each attempt inspectable.

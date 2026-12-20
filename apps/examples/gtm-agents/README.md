@@ -1,5 +1,53 @@
 # GTM agents
 
+[Agent configuration](src/application.rs) uses AgentBuilder with the existing
+grounded handlers. To exercise the offline HTTP and CLI paths together, use a
+clean shell without Slack or PostgreSQL settings. Run from the repository root.
+
+```sh
+cargo build --locked -p agent360-gtm-agents
+export AGENT360_EXAMPLE_MODEL_PROVIDER=fixture
+export AGENT360_EXAMPLE_TOKEN=local-fixture-token
+demo_dir="$(mktemp -d)"
+export AGENT360_EXAMPLE_DB="$demo_dir/gtm.sqlite"
+target/debug/gtm-agents start-api 127.0.0.1:3611 &
+server=$!
+```
+
+After startup, in the same shell run
+
+```sh
+url=http://127.0.0.1:3611/v1/agents/gtm/chat
+auth="Authorization: Bearer $AGENT360_EXAMPLE_TOKEN"
+curl -fsS "$url" -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"content":"Qualify Acme: 12 seats and USD 600 monthly budget."}' > "$demo_dir/chat.json"
+cat "$demo_dir/chat.json"
+run_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["run_id"])' < "$demo_dir/chat.json")
+target/debug/gtm-agents start-cli runs inspect "$run_id" --json
+target/debug/gtm-agents start-cli agents chat gtm "Qualify Acme: 12 seats and USD 600 monthly budget." --event evt-1 --thread sales --json
+```
+
+The first response has this shape with generated identifiers and abbreviated content.
+
+```json
+{"event_id":"…","thread":"…","conversation":"…","run_id":"…","status":"succeeded","content":"Offline GTM qualification: …"}
+```
+
+Expect USD 300 per month. Repeat the last command to replay the same run.
+Use a fresh event ID with the same thread for a follow-up. HTTP accepts the
+same explicit event_id, thread and content fields for retries and returns the
+full dispatch record. Stop the fixture and clean up in the same shell.
+
+```sh
+kill "$server"
+wait "$server"
+rm -f "$demo_dir/chat.json" "$demo_dir/gtm.sqlite" "$demo_dir/gtm.sqlite-wal" "$demo_dir/gtm.sqlite-shm"
+rmdir "$demo_dir"
+unset AGENT360_EXAMPLE_DB AGENT360_EXAMPLE_TOKEN AGENT360_EXAMPLE_MODEL_PROVIDER
+```
+
+## Standalone demos
+
 This standalone application declares GTM and HR agents, two workflows, a
 user-message trigger, a GTM webhook, Web and Slack surfaces, tools and
 providers. Its entry point is `Application::launch(application::definition()?)`
@@ -14,9 +62,9 @@ Run from the repository root:
 ```sh
 AGENT360_EXAMPLE_MODEL_PROVIDER=fixture cargo run -p agent360-gtm-agents --bin gtm-agents --locked
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli help
-cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli list agents
-cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agent gtm 'Qualify Acme'
-cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli message gtm cli-1 thread-1 'Qualify Acme'
+cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents list
+cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents prompt gtm 'Qualify Acme'
+cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents chat gtm 'Qualify Acme' --event cli-1 --thread thread-1
 ```
 
 No mode runs direct invocation, the optional independent gtm-note executor, GTM
@@ -27,8 +75,8 @@ registration and shared runtime/store; authentication stays at the trusted adapt
 To inspect across terminal processes, enable the supplied SQLite store:
 
 ```sh
-AGENT360_EXAMPLE_DB=/tmp/gtm-agents.sqlite cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli workflow gtm-flow quote-1 '"Qualify Acme"'
-AGENT360_EXAMPLE_DB=/tmp/gtm-agents.sqlite cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli inspect quote-1
+AGENT360_EXAMPLE_DB=/tmp/gtm-agents.sqlite cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli workflows run gtm-flow quote-1 '"Qualify Acme"'
+AGENT360_EXAMPLE_DB=/tmp/gtm-agents.sqlite cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli runs inspect quote-1
 ```
 
 ## Low-cost Gemini configuration
@@ -50,7 +98,7 @@ Cargo invocation, select Gemini explicitly:
 ```sh
 export AGENT360_EXAMPLE_MODEL_PROVIDER=gemini
 # Set GEMINI_API_KEY privately to your Gemini Developer API key.
-cargo run -p agent360-gtm-agents --locked -- start-cli agent gtm 'Qualify Acme: 30 seats and USD 1200 monthly budget.'
+cargo run -p agent360-gtm-agents --locked -- start-cli agents prompt gtm 'Qualify Acme: 30 seats and USD 1200 monthly budget.'
 ```
 
 `AGENT360_EXAMPLE_MODEL` overrides the Gemini model ID. The default Flash-Lite

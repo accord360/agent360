@@ -87,11 +87,33 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
         agent360_core::telemetry::observe(agent360_core::telemetry::CLI, || {
             app.validate()?;
             let config = self;
-            let arguments = &config.arguments;
+            let parsed = super::cli_groups::parse(config.arguments)?;
+            let arguments = &parsed.args;
             let command = arguments.first().map(String::as_str).unwrap_or("help");
             match command {
+                "group-help" if parsed.grouped => {
+                    if parsed.json {
+                        println!("{}", json!({"usage":arguments[1]}));
+                    } else {
+                        println!("{} [--json]", arguments[1]);
+                    }
+                }
+                "list" if parsed.json => {
+                    let kind = if arguments[1] == "agents" {
+                        ComponentKind::Agent
+                    } else {
+                        ComponentKind::Workflow
+                    };
+                    let keys: Vec<_> = app
+                        .components()
+                        .into_iter()
+                        .filter(|c| c.kind == kind)
+                        .map(|c| c.key)
+                        .collect();
+                    println!("{}", json!({(arguments[1].as_str()):keys}));
+                }
                 "help" | "--help" | "-h" => println!(
-                    "Agent360 application CLI\n  list [agents|workflows|tools|mcp-servers|surfaces|triggers]\n  agent <key> <text>\n  workflow <key> <run-id> <json>\n  message <agent> <event-id> <thread> <text>\n  children <parent-run-id> [offset] [limit]\n  retry-child <parent-run-id> <child-run-id>\n  cancel <run-id>\n  inspect <run-id>\n  approve <run-id> <step> <allow|deny>"
+                    "Agent360 application CLI\n  agents | workflows | runs  (use GROUP --help, append --json for scripts)\nLegacy commands:\n  list [agents|workflows|tools|mcp-servers|surfaces|triggers]\n  agent <key> <text>\n  workflow <key> <run-id> <json>\n  message <agent> <event-id> <thread> <text>\n  children <parent-run-id> [offset] [limit]\n  retry-child <parent-run-id> <child-run-id>\n  cancel <run-id>\n  inspect <run-id>\n  approve <run-id> <step> <allow|deny>"
                 ),
                 "list" => match arguments.get(1).map(String::as_str) {
                     None => {
@@ -147,7 +169,11 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                         },
                         |_| RunStatus::Succeeded,
                     )?;
-                    println!("{output}");
+                    if parsed.json {
+                        println!("{}", json!({"content":output}));
+                    } else {
+                        println!("{output}");
+                    }
                 }
                 "workflow" => {
                     if arguments.len() != 4 {
@@ -193,19 +219,32 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                         conversation: None,
                         payload: json!(arguments[4..].join(" ")),
                     };
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&with_progress(
-                            |progress| app.dispatch_with_progress(
-                                event,
-                                &config.caller,
-                                None,
-                                progress
-                            ),
-                            |result| result.run.status
-                        )?)
-                        .map_err(|e| Error(e.to_string()))?
-                    );
+                    let result = with_progress(
+                        |progress| {
+                            app.dispatch_with_progress(event, &config.caller, None, progress)
+                        },
+                        |result| result.run.status,
+                    )?;
+                    if parsed.grouped {
+                        let summary = super::chat_summary(&arguments[2], &arguments[3], &result);
+                        if parsed.json {
+                            println!("{summary}");
+                        } else {
+                            println!(
+                                "Run {} ({:?})\nThread {}\n{}",
+                                result.run.id,
+                                result.run.status,
+                                arguments[3],
+                                summary["content"].as_str().unwrap_or_default()
+                            );
+                        }
+                    } else {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&result)
+                                .map_err(|e| Error(e.to_string()))?
+                        );
+                    }
                 }
                 "children" => {
                     if !(2..=4).contains(&arguments.len()) {

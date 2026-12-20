@@ -1,0 +1,312 @@
+//! Fluent composition over the existing application registry and workflow engine.
+use crate::*;
+use agent360_core::{FanOutReport, telemetry::TraceContext};
+use serde::de::DeserializeOwned;
+use std::{collections::BTreeMap, sync::Arc};
+
+pub struct WorkflowBuilder {
+    graph: Graph,
+    duplicate: bool,
+}
+impl WorkflowBuilder {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            graph: Graph {
+                id: id.into(),
+                version: "1".into(),
+                start: String::new(),
+                nodes: BTreeMap::new(),
+                input: Contract::typed::<serde_json::Value>(),
+                output: Contract::typed::<serde_json::Value>(),
+                max_steps: 64,
+            },
+            duplicate: false,
+        }
+    }
+    pub fn version(mut self, v: impl Into<String>) -> Self {
+        self.graph.version = v.into();
+        self
+    }
+    pub fn contract<I: DeserializeOwned, O: DeserializeOwned>(mut self) -> Self {
+        self.graph.input = Contract::typed::<I>();
+        self.graph.output = Contract::typed::<O>();
+        self
+    }
+    pub fn max_steps(mut self, n: usize) -> Self {
+        self.graph.max_steps = n;
+        self
+    }
+    /// The first step is the entry point. Nodes retain explicit transitions and review policy.
+    pub fn step(mut self, node: Node) -> Self {
+        if self.graph.nodes.is_empty() {
+            self.graph.start = node.id.clone();
+        }
+        self.duplicate |= self.graph.nodes.insert(node.id.clone(), node).is_some();
+        self
+    }
+    pub fn steps(self, nodes: impl IntoIterator<Item = Node>) -> Self {
+        nodes.into_iter().fold(self, Self::step)
+    }
+    pub fn build(self) -> Result<Graph> {
+        if self.duplicate {
+            return Err(Error("duplicate workflow step".into()));
+        }
+        self.graph.validate()?;
+        Ok(self.graph)
+    }
+}
+
+const LOCAL: &str = "sdk-local";
+#[derive(Default)]
+struct Bindings {
+    agents: Vec<BuiltAgent>,
+    workflows: Vec<Graph>,
+    memory: Option<Arc<dyn StateStore>>,
+    surfaces: Vec<(String, ChatSurface)>,
+    triggers: Vec<(String, Trigger)>,
+    routes: Vec<TriggeredWorkflow>,
+    notifications: Vec<(String, NotificationRoute)>,
+    deliveries: Vec<(String, Arc<dyn DeliverySink>)>,
+    runtime: RuntimeSettings,
+}
+
+pub struct ApplicationBuilder<S = MemoryRunStore> {
+    bindings: Bindings,
+    store: S,
+    conversations: Arc<dyn StateStore>,
+}
+impl ApplicationBuilder {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            bindings: Bindings {
+                runtime: RuntimeSettings {
+                    application: name.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            store: MemoryRunStore::default(),
+            conversations: Arc::new(MemoryRunStore::default()),
+        }
+    }
+}
+impl<S: RunStore + 'static> ApplicationBuilder<S> {
+    /// Share the supplied database across checkpoints and scoped conversation records.
+    pub fn storage<T: RunStore + StateStore + 'static>(
+        self,
+        store: Arc<T>,
+    ) -> ApplicationBuilder<Arc<T>> {
+        ApplicationBuilder {
+            bindings: self.bindings,
+            store: store.clone(),
+            conversations: store,
+        }
+    }
+    pub fn memory(mut self, store: Arc<dyn StateStore>) -> Self {
+        self.bindings.memory = Some(store);
+        self
+    }
+    pub fn operator(mut self, id: impl Into<String>) -> Self {
+        self.bindings.runtime.operators.insert(id.into());
+        self
+    }
+    pub fn run_timeout_ms(mut self, limit: Option<u64>) -> Self {
+        self.bindings.runtime.run_timeout_ms = limit;
+        self
+    }
+    pub fn notification_sink(mut self, name: impl Into<String>, route: NotificationRoute) -> Self {
+        self.bindings.notifications.push((name.into(), route));
+        self
+    }
+    pub fn delivery_sink(mut self, name: impl Into<String>, sink: Arc<dyn DeliverySink>) -> Self {
+        self.bindings.deliveries.push((name.into(), sink));
+        self
+    }
+    pub fn release(mut self, value: impl Into<String>) -> Self {
+        self.bindings.runtime.release = value.into();
+        self
+    }
+    pub fn agent(mut self, agent: BuiltAgent) -> Self {
+        self.bindings.agents.push(agent);
+        self
+    }
+    pub fn workflow(mut self, graph: Graph) -> Self {
+        self.bindings.workflows.push(graph);
+        self
+    }
+    pub fn surface(mut self, name: impl Into<String>, surface: ChatSurface) -> Self {
+        self.bindings.surfaces.push((name.into(), surface));
+        self
+    }
+    pub fn trigger(mut self, name: impl Into<String>, trigger: Trigger) -> Self {
+        self.bindings.triggers.push((name.into(), trigger));
+        self
+    }
+    pub fn route(mut self, route: TriggeredWorkflow) -> Self {
+        self.bindings.routes.push(route);
+        self
+    }
+
+    /// Finish with the regular typed configuration for custom adapters, tasks or sinks.
+    pub fn into_config(self) -> Result<ApplicationConfig<'static, S>> {
+        let b = self.bindings;
+        if b.runtime.application.trim().is_empty() || b.runtime.release.trim().is_empty() {
+            return Err(Error("application and release must be nonempty".into()));
+        }
+        let mut c = ApplicationConfig::new(self.store);
+        c.runtime = b.runtime;
+        c.notification_sinks = b.notifications;
+        c.delivery_sinks = b.deliveries;
+        c.conversation_store = Some(self.conversations);
+        c.memory_store = b.memory;
+        c.surfaces = b.surfaces;
+        c.triggers = b.triggers;
+        c.triggered_workflows = b.routes;
+        c.workflows = b.workflows.into_iter().map(|g| (g.id.clone(), g)).collect();
+        if !b.agents.is_empty() {
+            c.surfaces.push((LOCAL.into(), ChatSurface::Web));
+            c.triggers.push((LOCAL.into(), Trigger::UserMessage));
+        }
+        for mut a in b.agents {
+            if a.agent.policy.long_term.is_some() && c.memory_store.is_none() {
+                return Err(Error("long-term chat requires a memory backend".into()));
+            }
+            let key = a.agent.name.clone();
+            a.agent.policy.surfaces.insert(LOCAL.into());
+            let id = format!("sdk-chat-{key}");
+            let graph = WorkflowBuilder::new(&id)
+                .contract::<String, String>()
+                .step(Node {
+                    id: "answer".into(),
+                    version: "1".into(),
+                    input: Input::Root,
+                    output: Contract::typed::<String>(),
+                    task: Arc::new(tasks::CallTask(ComponentCall::Agent { key: key.clone() })),
+                    next: Transition::End,
+                    effect: Effect::Pure,
+                    reviewer: None,
+                })
+                .build()?;
+            c.workflows.push((id.clone(), graph));
+            c.triggered_workflows.push(TriggeredWorkflow {
+                trigger: LOCAL.into(),
+                target: Some(key),
+                workflow: id,
+                translate: Ok,
+            });
+            c.agents.push(a.registration());
+        }
+        Ok(c)
+    }
+    pub fn build(self) -> Result<Host<S>> {
+        Host::from_config(self.into_config()?)
+    }
+}
+
+/// An owned application shared by scoped sessions and authorized run handles.
+pub struct Host<S>(Arc<Application<'static, S>>);
+impl<S: RunStore + 'static> Host<S> {
+    pub fn from_config(config: ApplicationConfig<'static, S>) -> Result<Self> {
+        if config.memory_store.is_none()
+            && config
+                .agents
+                .iter()
+                .any(|a| a.agent().policy.long_term.is_some())
+        {
+            return Err(Error("long-term chat requires a memory backend".into()));
+        }
+        Ok(Self(Arc::new(Application::from_config(config)?)))
+    }
+    /// Pass the same configured application to HTTP or CLI adapters.
+    pub fn shared_application(&self) -> Arc<Application<'static, S>> {
+        self.0.clone()
+    }
+    pub fn application(&self) -> &Application<'static, S> {
+        &self.0
+    }
+    pub fn chat(
+        &self,
+        key: &str,
+        caller: VerifiedCaller,
+        thread: impl Into<String>,
+    ) -> Result<Chat<S>> {
+        let thread = thread.into();
+        if thread.trim().is_empty() || !self.0.has_chat_triggered_workflow(key, LOCAL, LOCAL) {
+            return Err(Error(
+                "chat requires a registered agent and nonempty thread".into(),
+            ));
+        }
+        Ok(Chat {
+            app: self.0.clone(),
+            agent: key.into(),
+            caller,
+            thread,
+        })
+    }
+    pub fn run_handle(&self, id: impl Into<String>, caller: VerifiedCaller) -> RunHandle<S> {
+        RunHandle {
+            app: self.0.clone(),
+            id: id.into(),
+            caller,
+        }
+    }
+}
+
+pub struct Chat<S> {
+    app: Arc<Application<'static, S>>,
+    agent: String,
+    caller: VerifiedCaller,
+    thread: String,
+}
+impl<S: RunStore + 'static> Chat<S> {
+    pub async fn send(&mut self, input: impl Into<String>) -> Result<DispatchResult> {
+        let app = self.app.clone();
+        let caller = self.caller.clone();
+        let event = IncomingEvent {
+            trigger: LOCAL.into(),
+            event_id: TraceContext::fresh().trace_id,
+            target: Some(self.agent.clone()),
+            surface: Some(LOCAL.into()),
+            thread: Some(self.thread.clone()),
+            conversation: None,
+            payload: serde_json::Value::String(input.into()),
+        };
+        builder::blocking(move || app.dispatch(event, &caller, None)).await
+    }
+    pub async fn prompt(&mut self, input: impl Into<String>) -> Result<String> {
+        let run = self.send(input).await?.run;
+        if run.status != RunStatus::Succeeded {
+            return Err(Error(format!(
+                "chat run {} ended with {:?}",
+                run.id, run.status
+            )));
+        }
+        run.output
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(|| Error("expected chat text".into()))
+    }
+}
+
+pub struct RunHandle<S> {
+    app: Arc<Application<'static, S>>,
+    id: String,
+    caller: VerifiedCaller,
+}
+impl<S: RunStore + 'static> RunHandle<S> {
+    pub fn inspect(&self) -> Result<GraphRun> {
+        self.app.inspect_run(&self.id, &self.caller)
+    }
+    pub fn cancel(&self) -> Result<GraphRun> {
+        self.app.cancel_run(&self.id, &self.caller)
+    }
+    pub fn children(&self, offset: usize, limit: usize) -> Result<FanOutReport> {
+        self.app.child_runs(&self.id, &self.caller, offset, limit)
+    }
+    pub fn retry_child(&self, child: &str) -> Result<GraphRun> {
+        self.app.retry_child(&self.id, child, &self.caller)
+    }
+    pub fn decide(&self, step: &str, allow: bool) -> Result<GraphRun> {
+        self.app.decide(&self.id, step, &self.caller, allow)?;
+        self.app.resume_workflow(&self.id)
+    }
+}

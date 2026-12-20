@@ -1,10 +1,10 @@
 //! The complete application registry and deployment configuration.
 use crate::{agents, connections, constants::*, demo, tools, workflows};
 use agent360_sdk::{
-    AgentOptions, AgentPolicy, ApplicationDefinition, ChatSurface, ComponentCall, Effect, Error,
-    GenerationOptions, IdentityPolicy, Input, LaunchConfig, ModelProvider, Result, RuntimeSettings,
-    SlackAgent, SlackFixture, StepOptions, StorageCapabilities, Thinking, ThinkingLevel,
-    Transition, Trigger, TriggeredWorkflow, VerifiedCaller, WorkflowOptions,
+    AgentBuilder, AgentPolicy, ApplicationDefinition, ChatSurface, ComponentCall, Effect, Error,
+    GenerationOptions, IdentityPolicy, Input, LaunchConfig, Model, ModelProvider, Result,
+    RuntimeSettings, SlackAgent, SlackFixture, StepOptions, StorageCapabilities, Thinking,
+    ThinkingLevel, Transition, Trigger, TriggeredWorkflow, VerifiedCaller, WorkflowOptions,
     settings::{EnvField, Requirement, SecretString},
 };
 use std::sync::Arc;
@@ -196,25 +196,25 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
         (GTM_MODEL.into(), gtm_provider.clone()),
         ("hr-model".into(), hr_provider.clone()),
     ];
+    let calls = if live { 4 } else { 8 };
+    let gtm = AgentBuilder::new(GTM)
+        .instructions(agents::GTM_INSTRUCTIONS)
+        .model(Model::shared(gtm_provider, gtm_model).options(model_options.clone()))
+        .policy(message_policy(&[WEB, SLACK]))
+        .short_term_memory(8)
+        .max_model_calls(calls)
+        .tool(qualification)
+        .build()?;
+    let hr = AgentBuilder::new(HR)
+        .instructions("Answer HR questions.")
+        .model(Model::shared(hr_provider, hr_model).options(model_options))
+        .policy(message_policy(&[WEB]))
+        .short_term_memory(8)
+        .max_model_calls(calls)
+        .build()?;
     config.agents = vec![
-        agents::gtm::register(AgentOptions {
-            instructions: agents::GTM_INSTRUCTIONS.into(),
-            model: gtm_model,
-            provider: gtm_provider,
-            policy: message_policy(&[WEB, SLACK]),
-            tools: vec![qualification.1],
-            max_model_calls: if live { 4 } else { 8 },
-            model_options: model_options.clone(),
-        }),
-        agents::hr::register(AgentOptions {
-            instructions: "Answer HR questions.".into(),
-            model: hr_model,
-            provider: hr_provider,
-            policy: message_policy(&[WEB]),
-            tools: vec![],
-            max_model_calls: if live { 4 } else { 8 },
-            model_options,
-        }),
+        agents::gtm::register(gtm.into_options()),
+        agents::hr::register(hr.into_options()),
     ];
     config.agents[0].agent_mut().name = "GTM Bot".into();
     config.workflows = vec![
@@ -259,7 +259,6 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
 fn message_policy(surfaces: &[&str]) -> AgentPolicy {
     AgentPolicy {
         surfaces: surfaces.iter().map(|value| (*value).into()).collect(),
-        short_term_messages: 8,
         ..AgentPolicy::default()
     }
 }

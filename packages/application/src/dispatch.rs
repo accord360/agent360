@@ -1230,3 +1230,36 @@ impl<S: RunStore> Application<'_, S> {
         self.invoke_with_context(target, selected_context, &child)
     }
 }
+
+impl Default for LongTermMemory {
+    fn default() -> Self {
+        Self {
+            retention_seconds: 30 * 86400,
+            max_entries: 1000,
+            retrieve_limit: 10,
+            write_after_reply: false,
+        }
+    }
+}
+
+impl LongTermMemory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn retention_days(mut self, days: u64) -> Self {
+        self.retention_seconds = days.saturating_mul(86400);
+        self
+    }
+    pub fn max_entries(mut self, count: usize) -> Self {
+        self.max_entries = count;
+        self
+    }
+    pub fn retrieve_limit(mut self, count: usize) -> Self {
+        self.retrieve_limit = count;
+        self
+    }
+    pub fn write_after_reply(mut self, enabled: bool) -> Self {
+        self.write_after_reply = enabled;
+        self
+    }
+}

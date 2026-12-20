@@ -337,13 +337,46 @@ async fn dispatch<S: RunStore + 'static>(
     })?
     .map_err(Into::into)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FirstTurn {
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ChatInput {
+    Explicit(ChatRequest),
+    First(FirstTurn),
+}
+
 async fn chat<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
     Path(agent): Path<String>,
     headers: HeaderMap,
-    Json(request): Json<ChatRequest>,
-) -> std::result::Result<Json<DispatchResult>, ApiError> {
-    Ok(Json(dispatch(state, agent, headers, request).await?))
+    Json(request): Json<ChatInput>,
+) -> std::result::Result<Response, ApiError> {
+    use crate::incoming::{chat_summary, new_id};
+    match request {
+        ChatInput::Explicit(request) => {
+            Ok(Json(dispatch(state, agent, headers, request).await?).into_response())
+        }
+        ChatInput::First(first) => {
+            if first.content.trim().is_empty() {
+                return Err(Error("content must not be blank".into()).into());
+            }
+            let event_id = new_id();
+            let thread = new_id();
+            let request = ChatRequest {
+                event_id: event_id.clone(),
+                thread: thread.clone(),
+                conversation: None,
+                content: Value::String(first.content),
+            };
+            let result = dispatch(state, agent, headers, request).await?;
+            Ok(Json(chat_summary(&event_id, &thread, &result)).into_response())
+        }
+    }
 }
 fn after(headers: &HeaderMap) -> u64 {
     headers

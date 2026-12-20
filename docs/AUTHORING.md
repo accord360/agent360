@@ -1,5 +1,16 @@
 # Function-based authoring
 
+Start with the [runnable quickstart](../packages/sdk/examples/quickstart.rs).
+Import `agent360_sdk::prelude::*`. Annotate a function taking named parameters
+with `#[tool(args)]` and attach it with `.tool(echo::register())`. The macro
+generates the request schema. Return a serializable value or SDK Result.
+Use `agent.prompt(text).await?` for a stateless call. To keep recent turns,
+set `.short_term_memory(8)` before build, then retain the same
+`let mut chat = agent.chat()?;` across calls to `chat.prompt(text).await?`.
+Each new chat is isolated. Use a Tokio runtime for either path.
+
+## Advanced authoring
+
 Applications import authoring attributes from `agent360_sdk`. All authoring macro
 implementations, including compatibility function-like macros, live in
 `packages/macros/`. The SDK reexports them; application-layer helpers implement

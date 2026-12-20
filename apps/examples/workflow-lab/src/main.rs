@@ -1,7 +1,7 @@
 //! Separate processes demonstrate saved parallel outputs and approval continuation.
 use agent360_sdk::{
-    Application, ApplicationConfig, Contract, Effect, Error, Graph, GraphTask, Input, Invocation,
-    Node, Result, Transition, TypedTask, VerifiedCaller, tasks::PythonFunction,
+    ApplicationBuilder, Contract, Effect, Error, GraphTask, Input, Invocation, Node, Result,
+    Transition, TypedTask, VerifiedCaller, WorkflowBuilder, tasks::PythonFunction,
 };
 use agent360_storage::SqliteStore;
 use serde_json::{Value, json};
@@ -67,9 +67,6 @@ fn main() -> Result<()> {
         println!("{}",serde_json::to_string_pretty(&json!({"parent":app.inspect_run(&parent,&operator)?,"children":app.child_runs(&parent,&operator,0,128)?,"captures":sink.captures()?})).map_err(|e| Error(e.to_string()))?);
         return Ok(());
     }
-    let mut config = ApplicationConfig::new(store);
-    config.runtime.application = "workflow-lab".into();
-    config.runtime.release = "offline-v1".into();
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("python");
     let python = PythonFunction {
         interpreter: std::env::var("AGENT360_PYTHON")
@@ -120,21 +117,11 @@ fn main() -> Result<()> {
         Transition::End,
     );
     finish.reviewer = Some("local-reviewer".into());
-    config.workflows.push((
-        "quote".into(),
-        Graph {
-            id: "quote".into(),
-            version: "1".into(),
-            start: "start".into(),
-            nodes: [start, price, budget, join, finish]
-                .into_iter()
-                .map(|n| (n.id.clone(), n))
-                .collect(),
-            input: Contract::typed::<u64>(),
-            output: Contract::typed::<Value>(),
-            max_steps: 8,
-        },
-    ));
+    let quote = WorkflowBuilder::new("quote")
+        .contract::<u64, Value>()
+        .steps([start, price, budget, join, finish])
+        .max_steps(8)
+        .build()?;
     let mut count = node(
         "count",
         TypedTask::new(|n: u64| Ok(n + 1)),
@@ -146,38 +133,37 @@ fn main() -> Result<()> {
         },
     );
     count.output = Contract::typed::<u64>();
-    config.workflows.push((
-        "bounded-loop".into(),
-        Graph {
-            id: "bounded-loop".into(),
-            version: "1".into(),
-            start: "count".into(),
-            nodes: BTreeMap::from([("count".into(), count)]),
-            input: Contract::typed::<u64>(),
-            output: Contract::typed::<u64>(),
-            max_steps: 4,
-        },
-    ));
-    let app = Application::from_config(config)?;
+    let counter = WorkflowBuilder::new("bounded-loop")
+        .contract::<u64, u64>()
+        .step(count)
+        .max_steps(4)
+        .build()?;
+    let host = ApplicationBuilder::new("workflow-lab")
+        .release("offline-v1")
+        .storage(Arc::new(store))
+        .workflow(quote)
+        .workflow(counter)
+        .build()?;
+    let app = host.application();
     let caller = VerifiedCaller::new("local-reviewer")?;
     let context = Invocation {
         caller: caller.id().into(),
         ..Invocation::default()
     };
+    let handle = host.run_handle(constants::RUN, caller);
     let run = match mode {
         "run" => app.run_workflow("quote", constants::RUN, json!(30), context)?,
         "resume" => app.resume_workflow(constants::RUN)?,
-        "inspect" => app.graph_run(constants::RUN)?,
+        "inspect" => handle.inspect()?,
         "approve" => {
-            let pending = app.graph_run(constants::RUN)?;
+            let pending = handle.inspect()?;
             let step = pending
                 .steps
                 .iter()
                 .find(|(_, s)| s.approval.as_ref().is_some_and(|a| a.decision.is_none()))
                 .map(|(key, _)| key.clone())
                 .ok_or_else(|| Error("no pending approval".into()))?;
-            app.decide(constants::RUN, &step, &caller, true)?;
-            app.resume_workflow(constants::RUN)?
+            handle.decide(&step, true)?
         }
         "loop" => app.run_workflow("bounded-loop", "loop-1", json!(0), context)?,
         _ => return Err(Error("unknown mode; use help".into())),

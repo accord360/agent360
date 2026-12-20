@@ -2263,3 +2263,82 @@ async fn fanout_api_and_cli_enforce_operator_scope_and_retry_one_child() {
     );
     assert_eq!(sink.captures().unwrap()[0].attempts, 2);
 }
+
+#[tokio::test]
+async fn concise_chat_uses_existing_scoped_dispatch_and_preserves_explicit_retries() {
+    let provider = Arc::new(Provider::default());
+    let app = Arc::new(
+        Application::from_config(config(
+            Arc::new(MemoryRunStore::default()),
+            provider.clone(),
+        ))
+        .unwrap(),
+    );
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let post = |body: Value, auth: &str| {
+        router.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/agents/sales/chat")
+                .header("content-type", "application/json")
+                .header("authorization", auth)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    let payload = json!({"content":"hello"});
+    assert_eq!(post(payload.clone(), "bad").await.unwrap().status(), 401);
+    let auth = "Bearer fixture";
+    for bad in [
+        json!({"content":"hello","event_id":"x"}),
+        json!({"content":"hello","thread":"x"}),
+        json!({"content":"  "}),
+        json!({"content":"hello","caller":"admin"}),
+    ] {
+        assert!(post(bad, auth).await.unwrap().status().is_client_error());
+    }
+    assert!(provider.seen.lock().unwrap().is_empty());
+    async fn read(r: axum::response::Response) -> Value {
+        assert_eq!(r.status(), 200);
+        serde_json::from_slice(&to_bytes(r.into_body(), 1024 * 1024).await.unwrap()).unwrap()
+    }
+    let first = read(post(payload.clone(), auth).await.unwrap()).await;
+    let other = read(post(payload, auth).await.unwrap()).await;
+    for key in ["event_id", "thread", "run_id", "conversation"] {
+        assert!(first[key].as_str().is_some_and(|s| !s.is_empty()));
+        assert_ne!(first[key], other[key]);
+    }
+    assert_eq!(first["status"], "succeeded");
+    assert!(first["content"].as_str().unwrap().contains("hello"));
+    let run = first["run_id"].as_str().unwrap();
+    assert_eq!(
+        app.inspect_run(run, &VerifiedCaller::new("http-caller").unwrap())
+            .unwrap()
+            .status,
+        RunStatus::Succeeded
+    );
+    assert!(
+        app.inspect_run(run, &VerifiedCaller::new("other").unwrap())
+            .is_err()
+    );
+    let follow = json!({"content":"next","thread":first["thread"],"event_id":"next-1"});
+    let reply = read(post(follow.clone(), auth).await.unwrap()).await;
+    assert_eq!(reply["conversation"], first["conversation"]);
+    let again = read(post(follow.clone(), auth).await.unwrap()).await;
+    assert_eq!(reply["run"]["id"], again["run"]["id"]);
+    let mut changed = follow;
+    changed["content"] = json!("changed");
+    assert!(
+        post(changed, auth)
+            .await
+            .unwrap()
+            .status()
+            .is_client_error()
+    );
+    assert_eq!(provider.seen.lock().unwrap().len(), 3);
+}

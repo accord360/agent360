@@ -20,6 +20,12 @@ enum Kind {
 
 #[proc_macro_attribute]
 pub fn tool(args: TokenStream, item: TokenStream) -> TokenStream {
+    if args.to_string() == "args" {
+        let f = parse_macro_input!(item as ItemFn);
+        return named_args(f)
+            .unwrap_or_else(syn::Error::into_compile_error)
+            .into();
+    }
     attribute(Kind::Tool, args, item)
 }
 #[proc_macro_attribute]
@@ -33,6 +39,96 @@ pub fn agent(args: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn workflow(args: TokenStream, item: TokenStream) -> TokenStream {
     attribute(Kind::Workflow, args, item)
+}
+
+fn doc_text(function: &ItemFn) -> String {
+    function
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("doc"))
+        .filter_map(|a| {
+            if let syn::Meta::NameValue(value) = &a.meta
+                && let Expr::Lit(lit) = &value.value
+                && let syn::Lit::Str(text) = &lit.lit
+            {
+                Some(text.value().trim().to_owned())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn named_args(f: ItemFn) -> syn::Result<Tokens> {
+    let sig = &f.sig;
+    if sig.asyncness.is_some()
+        || sig.unsafety.is_some()
+        || sig.abi.is_some()
+        || sig.variadic.is_some()
+        || !sig.generics.params.is_empty()
+        || sig.generics.where_clause.is_some()
+    {
+        return Err(syn::Error::new(
+            sig.span(),
+            "tools require a safe synchronous nongeneric function",
+        ));
+    }
+    let mut names = Vec::new();
+    let mut types = Vec::new();
+    for input in &sig.inputs {
+        let FnArg::Typed(arg) = input else {
+            return Err(syn::Error::new(
+                input.span(),
+                "tool arguments must be named values",
+            ));
+        };
+        let syn::Pat::Ident(pat) = &*arg.pat else {
+            return Err(syn::Error::new(arg.span(), "expected a named argument"));
+        };
+        if pat.by_ref.is_some() || pat.subpat.is_some() || matches!(*arg.ty, Type::Reference(_)) {
+            return Err(syn::Error::new(
+                arg.span(),
+                "expected an owned tool argument",
+            ));
+        }
+        names.push(&pat.ident);
+        types.push(&arg.ty);
+    }
+    let name = &sig.ident;
+    let vis = &f.vis;
+    let key = name.to_string().trim_start_matches("r#").to_owned();
+    let description = doc_text(&f);
+    let call = quote!(super::#name(#(args.#names),*));
+    let (output, body) = match result_type(&sig.output) {
+        Ok(out) => (quote!(#out), quote!(#call)),
+        Err(_) => {
+            let ReturnType::Type(_, ty) = &sig.output else {
+                return Err(syn::Error::new(
+                    sig.span(),
+                    "tool requires an explicit output type",
+                ));
+            };
+            (quote!(#ty), quote!(Ok(#call)))
+        }
+    };
+    Ok(quote! {
+        #f
+        #vis mod #name {
+            #[allow(unused_imports)]
+            use super::*;
+            #[derive(::agent360_sdk::__serde::Deserialize,::agent360_sdk::JsonSchema)]
+            #[serde(crate="::agent360_sdk::__serde",deny_unknown_fields)]
+            #[schemars(crate="::agent360_sdk::schema")]
+            struct Arguments {#(#names:#types),*}
+            pub fn metadata()->::agent360_sdk::ComponentMetadata{
+                ::agent360_sdk::function_authoring::component_metadata::<Arguments,#output>(#key,#description)
+            }
+            pub fn register()->(::std::string::String,::std::sync::Arc<dyn ::agent360_sdk::Tool>){
+                ::agent360_sdk::inferred_tool(#key,#description,|args:Arguments| -> ::agent360_sdk::Result<#output>{#body})
+            }
+        }
+    })
 }
 
 fn attribute(kind: Kind, args: TokenStream, item: TokenStream) -> TokenStream {
@@ -96,22 +192,7 @@ fn expand(
     let name = &signature.ident;
     let visibility = &function.vis;
     let default_name = name.to_string().trim_start_matches("r#").to_owned();
-    let description = function
-        .attrs
-        .iter()
-        .filter(|a| a.path().is_ident("doc"))
-        .filter_map(|a| {
-            if let syn::Meta::NameValue(value) = &a.meta
-                && let Expr::Lit(lit) = &value.value
-                && let syn::Lit::Str(text) = &lit.lit
-            {
-                Some(text.value().trim().to_owned())
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let description = doc_text(&function);
     let mut key = quote!(#default_name);
     let mut description = quote!(#description);
     let mut sdk = quote!(::agent360_sdk);

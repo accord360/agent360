@@ -1,29 +1,13 @@
 //! Credential-free echo application hosted through the public SDK launch API.
-use agent360_providers::EchoProvider;
 use agent360_sdk::{
-    AgentContext, AgentOptions, Application, ApplicationDefinition, Error, IdentityPolicy,
-    JsonSchema, Result, RunApi, RunStatus, VerifiedCaller, settings::SecretString,
+    Application, ApplicationDefinition, Error, IdentityPolicy, RunApi, RunStatus, prelude::*,
+    settings::SecretString,
 };
-use serde::Deserialize;
-use std::sync::Arc;
-
-#[derive(Deserialize, JsonSchema)]
-#[schemars(crate = "agent360_sdk::schema")]
-#[serde(deny_unknown_fields)]
-struct EchoInput {
-    text: String,
-}
 
 /// Return the supplied text.
-#[agent360_sdk::tool]
-fn echo(input: EchoInput) -> Result<String> {
-    Ok(input.text)
-}
-
-/// Use the deterministic echo model and tool.
-#[agent360_sdk::agent(name = "demo")]
-fn demo(input: String, context: &AgentContext<'_>) -> Result<String> {
-    context.complete(&input)
+#[tool(args)]
+fn echo(text: String) -> String {
+    text
 }
 
 fn main() {
@@ -37,15 +21,14 @@ fn run() -> Result<()> {
     agent360_sdk::observability::init_from_env()?;
     let caller = VerifiedCaller::new("echo-demo")?;
     let definition = ApplicationDefinition::new("agent360", |_, config| {
-        config.agents.push(demo::register(AgentOptions {
-            instructions: "Use the echo tool, then report its output.".into(),
-            model: "fixture/echo".into(),
-            provider: Arc::new(EchoProvider),
-            tools: vec![echo::register().1],
-            max_model_calls: 8,
-            model_options: Default::default(),
-            policy: agent360_sdk::AgentPolicy::default(),
-        }));
+        config.agents.push(
+            AgentBuilder::new("demo")
+                .instructions("Use the echo tool, then report its output.")
+                .model(Model::new(EchoProvider, "fixture/echo"))
+                .tool(echo::register())
+                .build()?
+                .registration(),
+        );
         Ok(())
     })
     .with_identity(

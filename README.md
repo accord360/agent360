@@ -1,5 +1,17 @@
 # Agent360
 
+## Run your first agent
+
+```sh
+cargo run --locked -p agent360-sdk --example quickstart
+```
+
+The [offline example](packages/sdk/examples/quickstart.rs) builds an agent,
+attaches a typed tool and awaits one reply. See [the API guide](docs/API.md)
+for model selection, persistent chats, HTTP and terminal commands.
+
+## Project status
+
 A Rust-first agent platform with an owned agent execution, portable runtime direction,
 and a native GPUI Studio direction. This repository is the initial compiling
 scaffold; the complete platform and Phase 1 journey are not implemented yet.

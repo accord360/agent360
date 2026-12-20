@@ -1,5 +1,25 @@
 # Application root
 
+Start with `ApplicationBuilder::new("shop").agent(agent).build()?`.
+For persistent history add `.storage(db.clone())` with an Arc around an opened
+SqliteStore or PostgresStore. Opening the store runs its existing schema checks
+and migrations. The default uses in-memory runs and conversations. Long-term
+memory requires a separate explicit `.memory(db)` binding even for shared storage.
+On the agent use `.long_term_memory(LongTermMemory::new().retention_days(90))`.
+Automatic writes require `.write_after_reply(true)`. Pass a server-verified
+caller and stable thread to `host.chat("support", caller, thread)?`.
+See [SQLite restart and isolation](../packages/sdk/tests/facade.rs).
+
+Use `.surface`, `.trigger` and `.route` for external traffic, and configure
+delivery and notification sinks with the corresponding builder methods.
+Use `.operator` for trusted run administration and `.run_timeout_ms` to change
+the default two-minute deadline. Use `.into_config()?` to attach custom executors.
+Keep transport credentials, signed callback verification, telemetry and scheduling
+in the launcher. The [GTM host](../apps/examples/gtm-agents/src/application.rs)
+shows how to retain the existing bootstrap and attach built agents.
+
+## Registry and launch internals
+
 `agent360_sdk::Application` is the developer-created application registry and
 shared runtime. It differs from the per-agent default `AgentLoop` and the independent
 core `Executor`. Core remains independent of SDK, runtime and transport adapters.

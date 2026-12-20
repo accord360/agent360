@@ -12,6 +12,7 @@ pub use schemars as schema;
 pub use agent360_adapters::bootstrap;
 pub use agent360_adapters::observability;
 pub use agent360_adapters::{CliConfig, RUNS_ROUTE, RunApi, incoming, outgoing, slack};
+pub use agent360_providers::ApiKey;
 pub use agent360_storage::{MemoryRunStore, PostgresStore, SqliteStore};
 pub use bootstrap::{
     ApplicationDefinition, Component, IdentityPolicy, LaunchApp, LaunchConfig, LaunchStore,
@@ -33,3 +34,20 @@ pub use agent360_core::{
 pub use agent360_core::{RunRecord, StepHost, TaskOutcome, VersionedState};
 
 pub use agent360_core::{Notification, NotificationConversation, ResolvedNotification};
+
+mod builder;
+mod host;
+pub use builder::{AgentBuilder, BuiltAgent, Model};
+pub use host::{ApplicationBuilder, Chat, Host, RunHandle, WorkflowBuilder};
+#[doc(hidden)]
+pub use serde as __serde;
+
+/// Common authoring surface. Existing low-level exports remain available at the crate root.
+pub mod prelude {
+    pub use crate::builder::{Anthropic, Bedrock, Gemini, OpenAI};
+    pub use crate::{
+        AgentBuilder, ApplicationBuilder, LongTermMemory, Model, Result, VerifiedCaller,
+        WorkflowBuilder, step, tool, workflow,
+    };
+    pub use agent360_providers::EchoProvider;
+}

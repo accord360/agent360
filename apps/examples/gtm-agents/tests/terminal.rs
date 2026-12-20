@@ -124,3 +124,71 @@ fn gemini_mode_preflights_credentials_and_lists_agents_without_model_calls() {
     assert!(!invalid.status.success());
     assert!(!String::from_utf8_lossy(&invalid.stderr).contains("offline-fixture-key"));
 }
+
+#[test]
+fn grouped_cli_json_and_legacy_commands_share_a_store() {
+    let path = std::env::temp_dir().join(format!("gtm-groups-{}.sqlite", std::process::id()));
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
+            .env_clear()
+            .env("AGENT360_EXAMPLE_MODEL_PROVIDER", "fixture")
+            .env("AGENT360_EXAMPLE_DB", &path)
+            .arg("start-cli")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let json = |args: &[&str]| -> serde_json::Value {
+        let out = run(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    assert_eq!(
+        json(&["agents", "list", "--json"])["agents"],
+        serde_json::json!(["gtm", "hr"])
+    );
+    let text = "Qualify Acme: 12 seats and USD 600 monthly budget.";
+    assert!(
+        json(&["agents", "prompt", "gtm", text, "--json"])["content"]
+            .as_str()
+            .unwrap()
+            .contains("300")
+    );
+    let first = json(&["agents", "chat", "gtm", text, "--json"]);
+    let id = first["run_id"].as_str().unwrap();
+    assert_eq!(
+        json(&["runs", "inspect", id, "--json"]),
+        json(&["inspect", id])
+    );
+    let repeat = json(&[
+        "agents",
+        "chat",
+        "gtm",
+        text,
+        "--event",
+        first["event_id"].as_str().unwrap(),
+        "--thread",
+        first["thread"].as_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(repeat["run_id"], id);
+    assert_eq!(
+        json(&["runs", "children", id, "0", "1", "--json"])["children"],
+        serde_json::json!([])
+    );
+    assert!(run(&["runs", "--help"]).status.success());
+    for args in [
+        &["agents", "chat", "gtm", text, "--event", "orphan"][..],
+        &["runs", "cancel"],
+        &["workflows", "run", "bad"],
+    ] {
+        let out = run(args);
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("usage:"));
+    }
+    std::fs::remove_file(path).unwrap();
+}

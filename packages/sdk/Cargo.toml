@@ -12,9 +12,10 @@ schemars = "1"
 agent360-macros = { version = "0.1.0", path = "../macros" }
 agent360-storage.workspace = true
 
-[lints]
-workspace = true
-
-[dev-dependencies]
+agent360-providers.workspace = true
+tokio = { version = "1", features = ["rt", "time", "macros"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+
+[lints]
+workspace = true

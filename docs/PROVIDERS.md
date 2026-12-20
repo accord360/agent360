@@ -1,5 +1,17 @@
 # Model providers
 
+Use one model binding with `AgentBuilder::model`. Import the SDK prelude.
+For example, `Gemini::from_env()?.model("gemini-3.1-flash-lite")` reads
+GEMINI_API_KEY. OpenAI and Anthropic read OPENAI_API_KEY and ANTHROPIC_API_KEY.
+Bedrock reads AWS_REGION and AWS_BEARER_TOKEN_BEDROCK. Each client also accepts
+an explicit `agent360_sdk::ApiKey` via new (region first for Bedrock).
+Missing credentials fail configuration. Choose `Model::new(EchoProvider, "fixture/echo")`
+with the echo tool for offline use. Pass any custom ModelProvider to Model::new
+or an Arc to Model::shared. Use temperature, max_tokens, thinking or options
+on the binding before attaching it.
+
+## Provider contract
+
 `agent360-core::ModelProvider` is the single object-safe synchronous interface for
 OpenAI, Anthropic, Gemini, Bedrock, the Echo fixture and custom providers. SDK reexports the neutral
 contracts. Concrete adapters live in `agent360-providers`; core has no HTTP,
