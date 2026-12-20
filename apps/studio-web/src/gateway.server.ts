@@ -232,7 +232,7 @@ export async function execute(
             i.name = title(i.id);
             i.caption =
               i.triggerKind === "message"
-                ? "System-managed · User message"
+                ? "Built-in · User message"
                 : i.triggerKind === "cron"
                   ? "Scheduled · UTC"
                   : "Webhook";

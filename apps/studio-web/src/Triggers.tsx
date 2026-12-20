@@ -380,7 +380,7 @@ export function TriggerSettings({
         <pre>{String(c.config.expression)} UTC</pre>
       ) : (
         <p>
-          User messages are system-managed. Configure chat surfaces under
+          User messages are built-in. Configure chat surfaces under
           Agents.
         </p>
       )}

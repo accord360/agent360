@@ -60,6 +60,7 @@
 - [x] 4.31 Offer Create new on Agents, Workflows, Triggers, Triggered Workflows, Steps and Tools. Allow editors to save and reopen scoped inactive local drafts, validate names and references, keep registered counts and runtime unchanged.
 - [x] 4.32 Use shared Accord360 shadcn controls first. Provide search, filters, sort and Settings first on all six collections, current values before editing, scoped review and save actions, separate Graph tab and explicit read-only limits.
 - [x] 4.33 Provide visual input and output schema editing with types on each field and array item, nested objects, required flags and type-specific limits. Preserve advanced JSON and distinguish published agent/step constraints from local workflow/tool proposals.
+- [x] 4.34 Label read-only user message triggers “Built-in” across Studio, preserving punctuation, identifiers and behavior. Verify the list and detail in the local preview.
 
 ## 5. Local sync to code
 
