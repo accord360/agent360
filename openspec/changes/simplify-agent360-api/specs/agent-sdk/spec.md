@@ -1,0 +1,96 @@
+# Spec Delta
+
+## Purpose
+
+Let Rust developers configure one agent and reuse it for direct prompts,
+scoped conversations and hosted applications through a small public interface.
+
+## ADDED Requirements
+
+### Requirement: Minimal standalone agent
+
+The SDK SHALL expose a curated prelude and a fluent path to configure an
+agent with a name, model and instructions and await a text response without
+requiring an application registry, database, network listener or manual policy.
+
+#### Scenario: First offline prompt
+- **WHEN** a developer supplies a deterministic local model and a valid prompt
+- **THEN** the agent returns text with no credentials or durable storage and a later standalone prompt receives no previous conversation history
+
+#### Scenario: Invalid agent configuration
+- **WHEN** the developer omits a model, sets a zero model-call limit or attaches duplicate tool names
+- **THEN** construction fails before model inference or tool execution
+
+### Requirement: Interchangeable model configuration
+
+Developers SHALL configure a model ID, provider and inference options together
+for OpenAI, Anthropic, Gemini, Bedrock and custom providers. Environment lookup
+SHALL be explicit and credentials SHALL remain outside model-visible data.
+
+#### Scenario: Switch providers
+- **WHEN** a developer substitutes another compatible model handle
+- **THEN** instructions, tool definitions and agent policies can be reused unchanged
+
+#### Scenario: Missing configuration
+- **WHEN** explicit environment lookup lacks a required credential
+- **THEN** configuration fails without disclosing secrets or silently selecting another provider
+
+### Requirement: Bounded asynchronous execution
+
+The SDK SHALL support asynchronous calls over existing synchronous providers
+without blocking the async executor. It SHALL preserve call limits, tool
+validation, cancellation and deadline handling.
+
+#### Scenario: Slow provider
+- **WHEN** a synchronous provider waits during a prompt on a single-thread async runtime
+- **THEN** an independent async timer can still run and a cancelled turn cannot start another tool call
+
+### Requirement: Agent-owned conversation memory
+
+Each agent SHALL configure short-term history and long-term memory independently.
+Persistent memory SHALL use host-provided storage and verified caller scope.
+Long-term reads and writes SHALL be disabled by default.
+
+#### Scenario: Short-term chat
+- **WHEN** two independent chats use an agent with a bounded history window
+- **THEN** each sees only its own retained turns and trimming never splits a tool call from its result
+
+#### Scenario: Persistent recall
+- **WHEN** a verified caller resumes a conversation with long-term memory enabled
+- **THEN** recall respects the application, caller, agent, retention and retrieval limits and writes occur only under the configured write policy
+
+#### Scenario: Missing memory prerequisites
+- **WHEN** a caller attempts persistent chat without verified identity or the required memory backend
+- **THEN** the SDK rejects the operation before reading or writing memory
+
+### Requirement: Reusable hosted agents and compatibility
+
+Applications SHALL accept the same built agents, configure shared storage
+and channels, and validate the registry before serving. Existing public
+constructors, macros and explicit registration paths SHALL remain available.
+
+#### Scenario: Host a previously standalone agent
+- **WHEN** the host registers a built agent and enables Slack
+- **THEN** the agent retains its instructions and tools and only receives Slack traffic when its policy permits that surface
+
+#### Scenario: Existing consumer
+- **WHEN** a downstream crate uses existing constructors and registration APIs
+- **THEN** it compiles without source changes and preserves direct and recorded execution semantics
+
+### Requirement: Host configuration and integrations
+
+Developers SHALL configure storage, identity, channels, observability, schedules,
+webhooks and notification delivery through the application declaration.
+Local execution SHALL work without external services or implicit listeners.
+
+#### Scenario: Persist and restart
+- **WHEN** an application configures SQLite or PostgreSQL and reopens the same store
+- **THEN** existing durable runs can be inspected and resumed under their original authorization rules
+
+#### Scenario: Configure a channel and trigger
+- **WHEN** a host enables a channel and binds a trigger to a workflow
+- **THEN** startup validates the target and permissions and rejects unresolved references before accepting work
+
+#### Scenario: Durable notification
+- **WHEN** a scheduled or webhook workflow targets multiple recipients
+- **THEN** the application retains per-recipient delivery identity, bounded concurrency and existing retry and reconciliation behavior
