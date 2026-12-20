@@ -78,8 +78,8 @@ Read [docs/OPENSPEC.md](docs/OPENSPEC.md) for setup and workflow usage. Keep the
 product baseline in docs/PRODUCT.md and general documentation in docs/; use
 openspec/specs/ for accepted capability specifications and openspec/changes/ for
 change artifacts. The `harness-neutral-core`, `application-registry` and `agent-platform-foundation`
-changes cover core/application composition and the implemented platform foundation. Eleven completed capabilities are synced to main specs; the platform foundation
-remains open for unproved live Slack acceptance. Read docs/APPLICATION.md for
+changes cover core/application composition and the implemented platform foundation. These changes are archived.
+See docs/ACCEPTANCE.md for live Slack verification. Read docs/APPLICATION.md for
 the implemented root API and its deferred capabilities.
 Use `openspec status --all --json` to inspect work and
 `openspec validate --all --strict --json --no-interactive` to check artifacts.

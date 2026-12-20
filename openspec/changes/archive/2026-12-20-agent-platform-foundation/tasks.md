@@ -45,7 +45,7 @@
 - [x] 5.2 Route Rust HTTP Events/interactivity and native Socket Mode through shared identity, dispatch, approval and durable deduplication. Add fixtures for signatures, replay, URL verification, acknowledgment deadlines, reconnect and duplicate deliveries.
 - [x] 5.3 Implement native Rust Slack Web API replies for both modes. Preserve installation/channel/thread routing, track durable reply delivery, honor rate limits and cover ambiguous sends with fixtures.
 - [x] 5.4 Update startup configuration, local examples and credential documentation for both live modes and the separate offline fixture. Run locked workspace checks.
-- [ ] 5.5 Verify live ingress, interactive approval and actual Web API replies in both modes against a dedicated Slack test installation. Exercise Socket Mode reconnect and redelivery. Track this separately from fixture acceptance.
+- [x] 5.5 Verify live ingress, interactive approval and actual Web API replies in both modes against a dedicated Slack test installation. Exercise Socket Mode reconnect and redelivery. Track this separately from fixture acceptance.
 - [x] 5.6 Export agent Slack manifests and resolve per-agent Slack connections and application-and-agent environment namespaces. Verify authenticated previews, distinct manifests and connection isolation locally.
 - [x] 5.7 Consolidate the current Rust API, private persistent PostgreSQL, one-shot demo and restricted optional Slack tunnel in root Compose. Verify the image build and profile configuration.
 - [x] 5.8 Verify a recorded run survives recreating both Compose API and database containers on the same persistent volume. The earlier smoke was canceled; the final isolated acceptance now proves identical stored run/attempt/event data after replacing both containers, without touching the live stack or deleting volumes.
@@ -72,6 +72,34 @@ and one active connection. The saved member link and PostgreSQL/ngrok containers
 were verified unchanged after replacing only the API. No Slack test message was
 sent; event/reply/approval/reconnect/redelivery acceptance remains unproved, so
 task 5.5 remains unchecked. See docs/ACCEPTANCE.md for current observability evidence.
+
+On 2026-12-19, the live Socket Mode test used an isolated SQLite database
+and the offline GTM fixture with approvals enabled. Three real DM inputs each
+recorded waiting_for_approval, approved and succeeded. The tester confirmed
+threaded Slack replies. The first two replies requested a company name because
+the fixture missed the natural phrasing and standalone follow-up. The third
+input, "Qualify Acme: 12 seats and USD 600 monthly budget.", produced a
+qualified lead with a USD 300 monthly estimate. This verifies Socket Mode
+ingress, interactive approval and replies. Task 5.5 still requires live HTTP
+interactive approval and live Socket Mode reconnect and redelivery.
+
+On 2026-12-20, a temporary test build from 025d379 closed the live Slack
+WebSocket after the first hello. The normal client detected closure, scheduled
+a retry after 1,035 ms, opened another WebSocket and received a new hello
+without a process restart. The test instrumentation was outside the repository.
+Both restricted HTTP callback routes rejected unsigned POSTs with HTTP 401.
+The temporary listener withheld the first acknowledgment after accepting the
+RetryLabs DM. Slack delivered the same event at 03:59:58.852 UTC (retry 0)
+and 04:00:02.196 UTC (retry 1). SQLite recorded one event delivery and one
+workflow, which waited for approval, was approved and succeeded. Slack
+confirmed reply delivery and the tester observed one final qualification
+reply. The final HTTP test completed on 2026-12-20 with the Socket listener stopped.
+The HttpLabs DM reached the signed Events endpoint at 04:11:39 UTC. The
+interactivity endpoint accepted the approval at 04:11:45 UTC. Both returned
+HTTP 200. SQLite recorded one workflow progressing from waiting_for_approval
+to approved to succeeded. Slack confirmed final delivery at 04:11:46 UTC,
+and the tester observed the qualified lead with a USD 300 monthly estimate.
+This completes task 5.5 using live Slack transports and the fixture model.
 
 Isolated Compose acceptance on 2026-11-29 passed using the finalized application
 image and scripts/check-compose-persistence.py. Both container IDs changed, the

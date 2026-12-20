@@ -286,7 +286,7 @@ gauges and full distributed worker tracing are not implemented.
 The fixture model remains deterministic. Live providers and cooperative run control
 now have initial implementations; see [run control](RUN_CONTROL.md). Model-token
 streaming, forced custom-code interruption, GPUI and managed production execution remain future work.
-See the [active design](../openspec/changes/agent-platform-foundation/design.md)
+See the [archived design](../openspec/changes/archive/2026-12-20-agent-platform-foundation/design.md)
 and [development checks](DEVELOPMENT.md).
 
 ## Scheduled child batches and outbound delivery

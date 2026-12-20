@@ -44,12 +44,8 @@ Local tests cover signatures, replay, challenge, scoped routes, duplicate logica
 events, approval authorization, Socket acknowledgment/reconnect/redelivery,
 outbound rate limits and uncertain-send reconciliation. These are fixtures.
 
-Still unproved: live HTTP interactive approval; live Socket Mode messages,
-interactive approval/replies; live Socket reconnect and redelivery. These require
-user-assisted interaction and a dedicated configured Slack test installation with
-Socket credentials and permission to exercise it. Task 5.5 remains unchecked;
-no fixture result substitutes for it. The later user-requested Socket Mode setup
-and its narrower connection evidence are recorded below.
+The original fixture run left live Slack verification open. See
+[live Slack acceptance](#live-slack-acceptance) for the completed checks.
 
 ## Local observability and Socket readiness
 
@@ -238,3 +234,18 @@ message.im and agent_session_stopped subscriptions. No paid inference, live Stop
 click or synthetic Slack message was performed. Cross-process prompt interruption,
 hard custom-code preemption and vendor-side cancellation/billing remain unproved
 or explicitly outside this implementation; see [RUN_CONTROL.md](RUN_CONTROL.md).
+
+## Live Slack acceptance
+
+On December 19–20, 2026, the dedicated Slack installation received real DMs,
+accepted interactive approvals and delivered threaded Web API replies in both
+Socket Mode and HTTP mode. The GTM fixture supplied deterministic answers.
+
+A temporary build closed the first live WebSocket after hello. The client
+reconnected without restarting. Withholding the first acknowledgment for
+RetryLabs caused Slack to resend the same event about 3.3 seconds later.
+Both attempts produced a single workflow and one final answer.
+
+With the socket listener stopped, the HttpLabs event and approval callback
+both returned HTTP 200. One workflow completed and the tester confirmed the
+threaded result. See the [archived checklist](../openspec/changes/archive/2026-12-20-agent-platform-foundation/tasks.md).

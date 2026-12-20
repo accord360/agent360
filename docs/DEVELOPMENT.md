@@ -129,7 +129,7 @@ are trusted code, not a sandbox. External effects require application-enforced
 idempotency or explicit reconciliation. DB adapters do not prove production
 failover or arbitrary exactly-once side effects. Native Slack HTTP Events,
 Socket Mode and the shared Web API reply client have local protocol coverage.
-The offline example remains credential-free. Live Slack verification is pending.
+The offline example remains credential-free. See [live Slack acceptance](ACCEPTANCE.md#live-slack-acceptance).
 MCP currently accepts a supplied narrow tool adapter, not a full protocol client.
 
 GPUI remains the desktop direction; Studio has no native window or real API client

@@ -75,13 +75,10 @@ openspec validate --all --strict --json --no-interactive
 
 The changes `harness-neutral-core`, `application-registry` and
 `agent-platform-foundation` cover the core paths, application composition and
-implemented graph/dispatch/recovery/startup foundation. The umbrella tasks record
-verified checks and explicit unverified live integrations. Main `openspec/specs/` contains eleven synced completed capabilities. Four
-reconciled changes are archived; platform foundation retains its live Slack
-acceptance task until dedicated interactive/Socket evidence exists. Validation checks the scoped artifacts, not
-conformance of the entire platform to its product design. Use
-`openspec status --change <change-name>` and `openspec validate <change-name> --strict`
-to inspect it. OpenSpec validation checks artifacts; the Rust formatting, Clippy
+implemented graph/dispatch/recovery/startup foundation. These changes are archived.
+The [foundation checklist](../openspec/changes/archive/2026-12-20-agent-platform-foundation/tasks.md)
+records live Slack acceptance. The accepted capabilities are in `openspec/specs/`.
+Use `openspec list` to find active changes. OpenSpec validation checks artifacts; the Rust formatting, Clippy
 and test checks still run separately through `.githooks/pre-commit`.
 
 The project root, schema, generated OpenCode skill files and empty-state commands
