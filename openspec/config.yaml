@@ -6,13 +6,13 @@ context: |
   and docs/DEVELOPMENT.md for the current scaffold and verification commands.
   Keep general documentation in docs/; OpenSpec specs and changes live here.
   Agent360 owns its Rust SDK, public contracts, agent execution and runtime. Do not add
-  Rig or LangChain dependencies. GPUI is the committed native Studio direction.
+  Rig or LangChain dependencies. Studio uses React, TanStack Start, Bun, Tailwind CSS and shared @accord360/ui shadcn components.
   Preserve one portable application model across local, self-hosted and managed
   deployments; managed offerings must not require rewritten agents.
   The repository is an initial scaffold, not a completed Phase 1 release.
   Do not treat roadmap capabilities, run status variants or version constants as
   implemented behavior or settled compatibility guarantees. OpenAI, Anthropic and Gemini now have synchronous adapters with offline protocol coverage;
-  see docs/PROVIDERS.md. Model-token streaming, forced interruption of arbitrary custom code and a GPUI window remain deferred. Root cancellation, deadlines and Slack Stop have initial implementations; see docs/RUN_CONTROL.md. The active foundation implements bounded workflows, scoped
+  see docs/PROVIDERS.md. Model-token streaming, forced interruption of arbitrary custom code and the Studio web UI remain deferred. Root cancellation, deadlines and Slack Stop have initial implementations; see docs/RUN_CONTROL.md. The active foundation implements bounded workflows, scoped
   dispatch/memory, SQL state, approvals, recovery and API/CLI startup; consult
   docs/APPLICATION.md and active change tasks for exact limits and verification. Proposals must distinguish observed behavior from new work.
   Keep licensing, providers, platform support and other open product decisions

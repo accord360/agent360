@@ -78,7 +78,7 @@ propagation, metrics authentication, bounded labels and internal-header spoofing
 SQL adapters and container recreation do not establish production failover or
 arbitrary exactly-once effects. Model providers now have offline protocol coverage
 (see [PROVIDERS.md](PROVIDERS.md)); live provider acceptance remains unverified.
-Model-token streaming, cancellation and GPUI remain deferred. Renamed app/graph records are not silently
+Model-token streaming, cancellation and Studio UI remain deferred. Renamed app/graph records are not silently
 migrated; existing user data and credential values remain preserved.
 
 
@@ -143,7 +143,7 @@ separate final replies. Explicit clearing covers success, failure and approval
 pause, with persisted retry windows for rate-limited cleanup. Legacy persisted
 message-mode records retain their original timestamp. CLI activity uses stderr
 while final output stays on stdout; live web SSE includes explicit active state.
-No web chat or GPUI frontend is claimed.
+No web chat or Studio frontend is claimed.
 
 The workspace suite passed 124 tests with one opt-in PostgreSQL test ignored;
 an additional legacy-record migration regression then passed with the adapter

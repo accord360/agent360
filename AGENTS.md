@@ -4,7 +4,7 @@
 
 Agent360 is a Rust-first platform for authoring, running and inspecting stateful
 agents and workflows. The confirmed direction is an Agent360-owned SDK, agent execution
-and runtime, with native GPUI Studio and portable local/self-hosted/managed
+and runtime, with React web Studio and portable local/self-hosted/managed
 execution. Do not introduce Rig or LangChain dependencies.
 
 Read [docs/PRODUCT.md](docs/PRODUCT.md) for the product baseline and
@@ -16,7 +16,7 @@ This repository is an initial scaffold, not the complete Phase 1 implementation.
 - `apps/examples/echo-agent/`: credential-free echo demo and local integration tests.
 - `apps/examples/`: category directory; gtm-agents/ is a runnable application crate.
 - `packages/adapters/`: incoming API/CLI, outgoing service clients/delivery, shared transport contracts and process startup.
-- `apps/studio/`: connection and view-data library; no GPUI window yet.
+- `apps/studio/`: connection and view-data library; web UI planned with React, TanStack Start, Bun, Tailwind and @accord360/ui.
 - `packages/`: reusable core, application, adapters, macros, SDK, runtime, storage and provider libraries. Packages must not depend on crates in `apps/`.
 - `docs/`: product and development documentation; keep the root README concise.
 - `.githooks/pre-commit`: repository-local formatting, lint and test checks.
@@ -63,7 +63,7 @@ Preserve the requested task scope and update documentation when behavior changes
 The demo currently uses a deterministic fixture provider, typed echo tool and
 in-memory lifecycle storage. OpenAI, Anthropic and Gemini adapters now implement the
 shared model interface with offline coverage; see docs/PROVIDERS.md for limits.
-Model-token streaming, forced interruption of arbitrary custom code and GPUI integration remain deferred. Root-run cancellation, deadlines and Slack Stop have initial implementations; see docs/RUN_CONTROL.md. Workflow, approval, SQLite/PostgreSQL, scoped memory and API startup
+Model-token streaming, forced interruption of arbitrary custom code and Studio UI integration remain deferred. Root-run cancellation, deadlines and Slack Stop have initial implementations; see docs/RUN_CONTROL.md. Workflow, approval, SQLite/PostgreSQL, scoped memory and API startup
 now have initial implementations; see docs/APPLICATION.md for precise limits. Public status
 variants and version constants do not imply implemented workflows or stable
 compatibility guarantees. Document deferred wiring and limitations explicitly;

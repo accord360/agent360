@@ -328,7 +328,7 @@ Each surface renders the same activity contract using its own conventions:
   or JSON remains on stdout. Command completion/failure ends the indicator.
 - **Web/API:** live SSE status includes an `active` boolean. A frontend can show
   a thinking indicator while true and clear it on false, result, error or
-  disconnect. This repository has no web-chat or GPUI frontend; it provides the
+  disconnect. This repository has no web-chat or Studio frontend; it provides the
   client contract rather than claiming a rendered chat interface. Non-streaming
   HTTP responses cannot deliver intermediate status.
 

@@ -4,7 +4,7 @@ Version: 0.1 · November 28, 2026 · Status: proposed product baseline
 
 ## 1. Product definition
 
-Agent360 is a Rust-first platform for developers to build, run, inspect and deploy stateful agents and workflows. It combines a code-first SDK, an Agent360-owned agent execution, durable execution, integrations and a native GPUI developer workbench.
+Agent360 is a Rust-first platform for developers to build, run, inspect and deploy stateful agents and workflows. It combines a code-first SDK, an Agent360-owned agent execution, durable execution, integrations and a browser-based developer workbench.
 
 The same application must run locally, on customer-operated infrastructure and on Agent360-managed infrastructure. Managed offerings operate the core in production and add organizational operations; they must not require developers to rewrite agents.
 
@@ -13,7 +13,7 @@ Interpretation of the deployment requirement: support self-hosting and an Agent3
 ### Confirmed direction
 
 - Rust SDK, agent execution and runtime, with no dependency on Rig or LangChain/LangGraph.
-- GPUI for the desktop Studio application.
+- React, TanStack Start, Bun, Tailwind CSS and shared @accord360/ui shadcn components for Studio.
 - Developers author capabilities in code and keep source in Git.
 - Full coverage of Mastra's capability areas is the product scope baseline, delivered progressively.
 - Agent360 owns public contracts, execution state, events and persistence formats.
@@ -27,7 +27,7 @@ Build once, inspect locally, deploy to an environment you choose, and retain vis
 
 | User | Primary job | Product experience |
 |---|---|---|
-| Application developer | Implement agents, tools and workflows | Rust SDK, CLI, examples and GPUI Studio |
+| Application developer | Implement agents, tools and workflows | Rust SDK, CLI, examples and Studio |
 | Platform engineer | Operate deployments and integrations | Deployment controls, worker operations, connection configuration and diagnostics |
 | Team administrator | Govern access, spend and data | Organizations, roles, policies, budgets and audit records |
 | Reviewer/operator | Inspect failures and approve work | Run inspector, approval inbox and recovery controls |
@@ -64,7 +64,7 @@ Managed customer cloud uses an outbound authenticated worker connection where fe
 flowchart TD
     D["Rust projects and Git"] --> B["Build and release"]
     B --> R["Agent360 runtime deployment"]
-    S["GPUI Studio and CLI"] --> A["Authenticated runtime API"]
+    S["Studio and CLI"] --> A["Authenticated runtime API"]
     C["Slack and other channels"] --> A
     A --> R
     R --> W["Execution workers"]
@@ -82,7 +82,7 @@ The runtime owns durable lifecycle, scheduling, concurrency, storage, recovery a
 
 The managed control plane owns organizations, environment provisioning, build orchestration, release promotion, deployment status, usage accounting and fleet operations. It does not sit in the critical path of every model or tool call.
 
-Studio runs as a separate desktop application. Closing it must not stop a server-side run. Studio connects to local, self-hosted or managed environments through the same versioned API. UI updates consume execution events; they do not directly modify database state.
+Studio runs as a separate web application. Closing it must not stop a server-side run. Studio connects to local, self-hosted or managed environments through the same versioned API. UI updates consume execution events; they do not directly modify database state.
 
 ## 5. Capability scope
 
@@ -204,7 +204,7 @@ Promotion moves a release reference; it does not copy credentials or production 
 
 The customer provisions an execution environment through an agreed bootstrap process and authorizes narrowly scoped management access. Agent360 operates the agreed runtime services; the customer retains defined responsibility for network access, cloud account policies and connected data systems. Upgrades, incident access, metadata export, backups and support obligations are part of the product contract.
 
-## 10. GPUI Studio
+## 10. Studio
 
 Studio is a native developer and operations workbench, independently versioned from runtime deployments within a documented compatibility window.
 
@@ -223,7 +223,7 @@ Studio is a native developer and operations workbench, independently versioned f
 
 Studio caches views but the runtime remains authoritative. Reconnection resumes events from a cursor and fetches a current snapshot if retained events no longer cover the gap. Headless operation must support API/CLI approval handling without Studio.
 
-GPUI is the committed desktop direction. A browser-accessible administrative console or embedded end-user UI is a separate future client decision; this design does not assume GPUI provides a production web interface. End-user channels remain independent of Studio.
+Studio is the browser-based administration console for developers and business analysts. End-user channels remain independent of Studio.
 
 Code stays authoritative. Editable prompts or operational settings must have explicit storage, versioning and override rules. Studio must distinguish source configuration, environment configuration and temporary playground changes to prevent silent drift.
 
@@ -251,7 +251,7 @@ All capability areas remain in scope. Each phase delivers complete user journeys
 
 | Phase | Deliverable | Acceptance evidence |
 |---|---|---|
-| 1 — Local agent execution | Rust SDK, provider, typed tools, streaming, conversation storage, CLI and GPUI playground | Scaffold and run an agent; inspect model/tool traffic; cancel execution; validate malformed tool input |
+| 1 — Local agent execution | Rust SDK, provider, typed tools, streaming, conversation storage, CLI and Studio playground | Scaffold and run an agent; inspect model/tool traffic; cancel execution; validate malformed tool input |
 | 2 — Durable core | Run/step state, workflows, approvals, recovery, worker coordination and second provider | Restart during approval; resume once; reclaim abandoned work safely; handle ambiguous tool effects |
 | 3 — Portable server | Self-host packaging, auth, scoped connections, channels, schedules, signals and subagents | Run the same project locally and remotely; reply to a scheduled message with context; verify tenant isolation |
 | 4 — Managed cloud | Build/release control plane, environments, isolated workers, quotas, usage and backup operations | Deploy/promote/rollback; preserve in-flight release association; restore data; reconcile usage |
@@ -275,7 +275,7 @@ Targets require baseline measurements before numerical commitments.
 ## 14. Decisions to finalize
 
 1. Core license and the boundary between community and commercial packages.
-2. Initial model providers and minimum supported server/desktop platforms.
+2. Initial model providers and minimum supported server/browser platforms.
 3. Dedicated versus pooled Cloud workers, including isolation and cost targets.
 4. Initial sandbox backend and credential storage integrations.
 5. Studio editing scope and whether a web administrative client is needed.
@@ -283,7 +283,7 @@ Targets require baseline measurements before numerical commitments.
 7. Managed customer-cloud ownership and disconnected-operation contract.
 8. Version compatibility, checkpoint migration and adapter conformance policy.
 
-These decisions do not change the agreed product direction: an independent Rust agent execution with one portable application model, native GPUI tooling and self-hosted plus managed delivery.
+These decisions do not change the agreed product direction: an independent Rust agent execution with one portable application model, web Studio tooling and self-hosted plus managed delivery.
 
 ## Reference baseline
 
@@ -294,6 +294,5 @@ Mastra was consulted to identify capability coverage, not as an implementation d
 - [Mastra workflows](https://mastra.ai/docs/workflows/overview)
 - [Mastra durable agents](https://mastra.ai/docs/harness/durable-agents)
 - [Mastra Studio](https://mastra.ai/docs/studio/overview)
-- [GPUI upstream documentation](https://github.com/zed-industries/zed/blob/main/crates/gpui/README.md)
 
 This is a product design, not an implementation or deployment. Detailed API specifications, threat modeling, infrastructure sizing and delivery estimates follow from the approved product baseline.
