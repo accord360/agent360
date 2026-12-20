@@ -9,17 +9,15 @@ implementations that developers can find, test and explicitly register.
 
 ### Requirement: Locate implementations by responsibility and configuration in one place
 
-GTM agents SHALL keep executable agent, workflow-entry, reusable-step, tool and
-integration implementations in responsibility-based modules. One application
-configuration index SHALL show agents, models/providers/tools, agent-owned policies,
-workflow topology, surfaces/connections, triggers/triggered workflows, storage,
-runtime and launch settings. Configuration SHALL not require redundant definition
-wrappers, implicit discovery or scattering policy across a string-keyed map.
+GTM SHALL retain one explicit application composition index linking typed component declarations. Agent modules SHALL own prompt defaults, policy and surface selections. The example SHALL declare Web and Slack directly in src/agents/gtm.rs and Web only in src/agents/hr.rs without separate surface helpers. Workflow modules SHALL own topology and review settings. The index SHALL explicitly compose components with shared transports, storage, triggers and launch settings.
 
 #### Scenario: Add a workflow definition
-
 - **WHEN** an author adds an executable workflow entry under workflows/
-- **THEN** its explicit registration and topology are visible in the central application declaration without placing the handler body there
+- **THEN** the central index references its typed declaration and the workflow module shows the ordered steps and approvals
+
+#### Scenario: Find enabled channels
+- **WHEN** a developer opens agents/gtm.rs
+- **THEN** the declared Web and Slack bindings are visible there while connection setup remains shared
 
 ### Requirement: Explicit typed application composition
 
@@ -101,3 +99,10 @@ and hosted chat examples SHALL include authenticated HTTP requests and responses
 #### Scenario: Follow a legacy guide
 - **WHEN** an existing user invokes the prior demo, approval or recovery commands
 - **THEN** the documented behavior remains available and the migration guide identifies the recommended equivalent
+
+### Requirement: Inspectable GTM showcase
+The GTM example SHALL register executable local examples for chat, webhook and cron dispatch, routing, parallel branches, ordered iteration, nested workflows, approvals and failures without requiring outbound communication for fixture tests.
+
+#### Scenario: Inspect and execute the showcase
+- **WHEN** a developer inspects registered examples and exercises the local fixtures
+- **THEN** Studio exposes their actual graph and bindings and can inspect recorded runs and traces without initiating external delivery
