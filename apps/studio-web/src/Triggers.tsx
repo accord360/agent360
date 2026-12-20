@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Button,
   NativeSelect,
   NativeSelectOption,
   TextField,
 } from "@accord360/ui";
-import { initial, summary, validate, type Plan } from "./triggerPlans";
+import { initial, summary, timeZoneOptions, validate, type Plan } from "./triggerPlans";
 import type { Item, Detail } from "./api";
 export type Entry = {
   kind: "webhook" | "cron";
@@ -68,10 +68,15 @@ export function TriggerEditor({
 }) {
   const [name, setName] = useState(entry.name);
   const [p, set] = useState<Plan>(
-    () => entry.plan ?? initial(entry.kind, entry.value),
+    () => {
+      const plan = entry.plan ?? initial(entry.kind, entry.value);
+      return plan.kind === "cron" && !plan.zone ? { ...plan, zone: "UTC" } : plan;
+    },
   );
   const [error, setError] = useState("");
   const [review, setReview] = useState("");
+  const zone = p.kind === "cron" ? p.zone : "";
+  const zones = useMemo(() => timeZoneOptions(zone), [zone]);
   function update(field: string, value: string) {
     setError("");
     setReview("");
@@ -302,14 +307,12 @@ export function TriggerEditor({
           )}
           {(["daily", "weekly", "monthly"].includes(p.mode) ||
             (p.mode === "interval" && p.first === "at")) && (
-            <label>
-              Time zone
-              <TextField
-                value={p.zone}
-                placeholder="Asia/Kolkata"
-                onChange={(e) => update("zone", e.target.value)}
-              />
-            </label>
+            <>
+              {select("Time zone", "zone", zones.values.map((id) => [id, id]))}
+              {zones.limited && (
+                <small>This browser cannot list additional time zones.</small>
+              )}
+            </>
           )}
           <strong>{summary(p)}</strong>
           <small>

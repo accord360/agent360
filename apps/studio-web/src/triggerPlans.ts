@@ -156,3 +156,21 @@ export function summary(p: Plan) {
       );
   }
 }
+
+function supportedZones(): string[] {
+  try {
+    return Intl.supportedValuesOf("timeZone");
+  } catch {
+    return [];
+  }
+}
+
+export function timeZoneOptions(current: string, supported = supportedZones()) {
+  const zones = new Set(supported);
+  if (current) zones.add(current);
+  zones.delete("UTC");
+  return {
+    values: ["UTC", ...Array.from(zones).sort()],
+    limited: supported.length === 0,
+  };
+}

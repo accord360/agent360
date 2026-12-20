@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   initial,
   summary,
+  timeZoneOptions,
   validate,
   type SchedulePlan,
   type WebhookPlan,
@@ -75,4 +76,22 @@ test("elapsed intervals use a first run distinct from a completion delay", () =>
   ).toBeTruthy();
   expect(validate({ ...p, first: "at", anchor: "2028-02-29T12:00" })).toBe("");
   expect(summary({ ...p, mode: "delay" })).toContain("each completion");
+});
+
+test("schedule zones default to UTC and preserve saved aliases", () => {
+  const plan = initial("cron") as SchedulePlan;
+  expect(plan.zone).toBe("UTC");
+  const offered = ["Europe/Paris", "UTC", "America/New_York", "Europe/Paris"];
+  expect(timeZoneOptions(plan.zone, offered).values).toEqual([
+    "UTC", "America/New_York", "Europe/Paris",
+  ]);
+  expect(timeZoneOptions("US/Eastern", offered).values).toContain("US/Eastern");
+  expect(timeZoneOptions("US/Eastern", [])).toEqual({
+    values: ["UTC", "US/Eastern"],
+    limited: true,
+  });
+  expect(timeZoneOptions("UTC", []).values).toEqual(["UTC"]);
+  expect(timeZoneOptions("bad/zone", offered).values).toContain("bad/zone");
+  expect(validate({ ...plan, zone: "bad/zone" })).toContain("valid IANA");
+  expect(validate({ ...plan, zone: "America/New_York" })).toBe("");
 });
