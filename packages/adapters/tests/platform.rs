@@ -305,7 +305,7 @@ impl http::IdentityVerifier for Identity {
             edit: false,
             preview: false,
             publish: false,
-            components: None,
+            components: headers.contains_key("x-limited").then(Default::default),
         })
     }
     fn verify(&self, headers: &HeaderMap) -> Result<VerifiedCaller> {
@@ -2762,4 +2762,144 @@ fn expired_trigger_keeps_its_trace_and_cancelled_outcome() {
                 && s.operation == telemetry::DISPATCH
                 && s.outcome == telemetry::CANCELLED)
     );
+}
+
+#[tokio::test]
+async fn sdk_discovery_stream_and_inert_preview() {
+    use agent360_application::messaging::{Content, Kind, MessagingTask, Mode, Reply};
+    let mut cfg = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    let graph = &mut cfg.workflows[0].1;
+    graph.output = Contract::typed::<Reply>();
+    graph.nodes.insert(
+        "answer".into(),
+        MessagingTask {
+            delivery_input: false,
+            keyed_child: None,
+            kind: Kind::Reply,
+            mode: Mode::Auto,
+            sink: String::new(),
+            max: 1,
+            producer: Some(|_, emit| {
+                emit(Content::text("Acme "))?;
+                emit(Content::text("14"))
+            }),
+        }
+        .node("answer".into()),
+    );
+    let app = Arc::new(Application::from_config(cfg).unwrap());
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    for limited in [false, true] {
+        let mut req = Request::builder()
+            .uri("/v1/admin/components")
+            .header("authorization", "Bearer fixture");
+        if limited {
+            req = req.header("x-limited", "yes");
+        }
+        let response = router
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let data: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1000000).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            data["builtins"].as_array().unwrap().len(),
+            if limited { 0 } else { 3 }
+        );
+        if !limited {
+            assert_eq!(
+                data["builtins"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|d| d["id"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["sdk.reply", "sdk.notify", "sdk.notify-group"]
+            );
+        }
+        assert_eq!(
+            data["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["origin"] == "sdk")
+                .count(),
+            if limited { 0 } else { 1 }
+        );
+    }
+    let post = |path: &str, data: Value, cursor: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("authorization", "Bearer fixture")
+            .header("content-type", "application/json")
+            .header("x-agent360-content-after", cursor)
+            .body(Body::from(data.to_string()))
+            .unwrap()
+    };
+    let preview = router
+        .clone()
+        .oneshot(post("/v1/admin/message-preview", json!("Acme"), "0"))
+        .await
+        .unwrap();
+    let data: Value =
+        serde_json::from_slice(&to_bytes(preview.into_body(), 1000000).await.unwrap()).unwrap();
+    assert_eq!(data["web"]["root"]["text"], "Acme");
+    assert_eq!(data["slack"]["blocks"][0]["type"], "section");
+    for cursor in ["0", "1", "2"] {
+        let response = router
+            .clone()
+            .oneshot(post(
+                "/v1/agents/sales/chat/stream",
+                json!({"event_id":"sdk","thread":"origin","content":"hello"}),
+                cursor,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body = String::from_utf8(
+            to_bytes(response.into_body(), 1000000)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert_eq!(
+            body.matches("event: reply\n").count(),
+            2 - cursor.parse::<usize>().unwrap(),
+            "{body}"
+        );
+        for event in body.split("\n\n") {
+            let Some(data) = event.lines().find_map(|line| line.strip_prefix("data: ")) else {
+                continue;
+            };
+            if event.contains("event: reply") {
+                let frame: Value = serde_json::from_str(data).unwrap();
+                let content = &frame["content"];
+                assert!(content["a2ui"].is_array());
+                assert!(matches!(
+                    content["text"].as_str(),
+                    Some("Acme " | "Acme 14")
+                ));
+            } else if event.contains("event: result") {
+                let result: Value = serde_json::from_str(data).unwrap();
+                let pair = &result["run"]["output"]["content"];
+                assert_eq!(pair["text"], "Acme 14");
+                assert!(pair["a2ui"].is_array());
+                assert_eq!(result["messages"][1]["content"]["a2ui"], pair["a2ui"]);
+                assert_eq!(result["messages"][1]["content"]["text"], pair["text"]);
+            }
+        }
+        assert!(body.contains("event: result"));
+    }
 }

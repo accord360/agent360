@@ -66,14 +66,14 @@
     "step/[\"lead-intake\",\"sales-review\"]": [
       "src/workflows/pipeline.rs"
     ],
-    "step/[\"gtm-flow\",\"answer\"]": [
-      "src/workflows/steps/answer.rs"
+    "step/[\"gtm-flow\",\"generate-response\"]": [
+      "src/workflows/steps/generate_response.rs"
     ],
     "step/[\"gtm-flow\",\"gtm-flow\"]": [
       "src/workflows/gtm.rs"
     ],
-    "step/[\"hr-flow\",\"answer\"]": [
-      "src/workflows/steps/answer.rs"
+    "step/[\"hr-flow\",\"generate-response\"]": [
+      "src/workflows/steps/generate_response.rs"
     ],
     "step/[\"hr-flow\",\"hr-flow\"]": [
       "src/workflows/hr.rs"
@@ -82,9 +82,6 @@
       "src/notifications.rs"
     ],
     "step/[\"notification-batch\",\"fan-out\"]": [
-      "src/notifications.rs"
-    ],
-    "step/[\"notification-batch\",\"prepare\"]": [
       "src/notifications.rs"
     ],
     "workflow/notification-delivery": [

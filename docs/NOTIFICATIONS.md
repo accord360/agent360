@@ -15,15 +15,12 @@ request to `/v1/webhooks/notification-test`:
   "payload": {
     "items": [
       {
-        "key": "existing-thread",
+        "key": "first-recipient",
         "input": {
           "recipient": "canonical-user-id",
           "content": {
             "text": "Notification test: reply in this thread to continue.",
-            "conversation": {
-              "kind": "existing",
-              "conversation_id": "owned-conversation-id"
-            }
+            "conversation": { "kind": "new" }
           }
         }
       },
@@ -62,18 +59,14 @@ includes `conversation_id`, `thread_ref`, channel and message timestamp. Failed
 children use the existing explicit retry controls; uncertain sends require
 operator reconciliation, not a blind retry.
 
-## Existing and new conversations
+## New private conversations
 
-An existing destination requires a canonical conversation owned by that recipient,
-addressed to the configured agent and mapped unambiguously to that surface. Slack
-currently supports verified bot DM threads; arbitrary public channels or raw
-channel overrides are not accepted by this test path.
+Reply continues the verified originating conversation. Notify and Notify Group reject existing destinations, channel overrides and duplicate recipients. For a daily sales digest, resolve the authorized Sales roster before constructing the batch. Only selected users get a message. Each gets a separate root. Use Notify for a single recipient.
 
 A new destination allocates a stable canonical conversation identity before the
 send. Slack receives a new bot DM root message; it opens the DM if necessary or
 reuses the existing DM channel. This starts a new message thread, not a second DM
-channel for the same user/bot. Existing destinations include their `thread_ts`;
-new destinations omit it. This uses the installation's existing `chat:write`
+channel for the same user/bot. New destinations omit `thread_ts`. This uses the installation's existing `chat:write`
 scope: [Slack chat.postMessage documentation](https://docs.slack.dev/reference/methods/chat.postMessage/).
 No additional `im:write` scope or manifest change is required for this path.
 
@@ -108,3 +101,6 @@ provider-independent exactly-once external effects, automatic audience discovery
 production schedules and business digest generation remain outside this change.
 Cron multi-recipient behavior and contextual replies are tested with local fixtures;
 a live multi-user acceptance run requires separately confirmed linked recipients.
+
+
+The GTM example uses `notify_keyed_group` for notification-batch and `notify_delivery` for notification-delivery. The webhook retains the keyed input contract, with 2–16 distinct authorized users. Each child sends one message containing `text`, `a2ui` and a converted `ui` view to the transport. Read each result from `children[i].content`. A direct Notify result exposes `content` and `outcome`. Previous release runs retain their original graph and receipt keys.

@@ -26,7 +26,7 @@ impl SlackWebDelivery {
         if target.installation != self.team || target.surface != self.surface {
             return Err(Error("notification installation mismatch".into()));
         }
-        let mut payload = formatted_reply(&json!(target.text));
+        let mut payload = formatted_reply(request.content.get("ui").unwrap_or(&json!(target.text)));
         let existing: Option<(String, String, String)> = target
             .thread_ref
             .as_deref()

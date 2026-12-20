@@ -235,7 +235,10 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                                 result.run.id,
                                 result.run.status,
                                 arguments[3],
-                                summary["content"].as_str().unwrap_or_default()
+                                summary["content"]["text"]
+                                    .as_str()
+                                    .or_else(|| summary["content"].as_str())
+                                    .unwrap_or_default()
                             );
                         }
                     } else {

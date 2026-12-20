@@ -81,7 +81,7 @@ struct FunctionTask<I, O> {
     handler: StepHandler<I, O>,
     references: Vec<ComponentCall>,
 }
-impl<I: DeserializeOwned, O: Serialize> GraphTask for FunctionTask<I, O> {
+impl<I: DeserializeOwned + 'static, O: Serialize + 'static> GraphTask for FunctionTask<I, O> {
     fn boundary_types(&self) -> (Option<&str>, Option<&str>) {
         (
             Some(std::any::type_name::<I>()),

@@ -53,6 +53,7 @@ pub struct Node {
     pub effect: Effect,
     pub reviewer: Option<String>,
 }
+#[derive(Clone)]
 pub struct Graph {
     pub id: String,
     pub version: String,

@@ -6,6 +6,7 @@ import { schemaIssue } from "../schemaRules";
 import { RegisteredSettings } from "../RegisteredSettings";
 import { RegistryButton, Textarea, Checkbox } from "@accord360/ui";
 import { TriggerSettings } from "../Triggers";
+import { BuiltinDetail } from "../BuiltinSteps";
 import { stepLibrary } from "../stepLibrary";
 import { AgentModel } from "../AgentSettings";
 import { ComponentTest } from "../ComponentTest";
@@ -75,7 +76,7 @@ const groups = [
   },
   { title: "Triggers", icon: Zap, kinds: ["trigger"] },
   { title: "Triggered Workflows", icon: Radio, kinds: ["route"] },
-  { title: "Steps", icon: GitBranch, kinds: ["step"] },
+  { title: "Steps", icon: GitBranch, kinds: ["step", "builtin"] },
   {
     title: "Tools",
     icon: Settings2,
@@ -237,7 +238,9 @@ function Studio() {
       ? key.replace(/^agent\//, "prompt/")
       : "";
     const [current, text] = await Promise.all([
-      key ? read(route?.destination ?? key) : undefined,
+      key && !key.startsWith("builtin/")
+        ? read(route?.destination ?? key)
+        : undefined,
       cat.prompts.includes(promptKey) ? read(promptKey) : undefined,
     ]);
     if (n !== sequence.current) return;
@@ -479,6 +482,7 @@ function Studio() {
         category(key) >= 0 && components.some((item) => item.key === key),
     ) ?? [];
   const steps = stepLibrary(components);
+  const builtin = steps.find((i) => i.key === selected)?.builtin;
   const items = (i: number) =>
     groups[i].title === "Steps"
       ? steps
@@ -576,6 +580,7 @@ function Studio() {
       href: address(group, "", search),
       go: () => navigate(group, "", search),
     });
+    if (builtin) path.push({ label: builtin.name });
     if (selected && c) {
       path.push(
         {
@@ -778,6 +783,13 @@ function Studio() {
                     category(key) === group ? search : "",
                   )
                 }
+              />
+            ) : builtin ? (
+              <BuiltinDetail
+                key={selected}
+                definition={builtin}
+                catalog={components}
+                select={(key) => navigate(category(key), key, search)}
               />
             ) : c && detail ? (
               <section className="panel editor">

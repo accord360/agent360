@@ -59,7 +59,10 @@ function Card({ data: { step, start, kind } }: NodeProps<CardNode>) {
           {step.mode === "end" ? " · End" : ""}
           {step.approval ? " · Review" : ""}
         </small>
-        <strong title={step.id}>{title(step.entry?.name ?? step.id)}</strong>
+        <strong title={step.id}>
+          {step.builtin && "Built-in · "}
+          {title(step.entry?.name ?? step.id)}
+        </strong>
       </div>
       <Handle type="source" position={Position.Bottom} />
     </div>

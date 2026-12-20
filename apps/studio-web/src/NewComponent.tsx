@@ -118,7 +118,18 @@ export function NewComponent({
     }
   }
   const choices = (type: string) =>
-    type === "step" ? stepLibrary(items) : items.filter((i) => i.kind === type);
+    type === "step"
+      ? stepLibrary(items)
+          .filter((i) => !i.builtin || i.builtin.available)
+          .map((i) =>
+            i.builtin
+              ? {
+                  ...i,
+                  name: i.builtin.name + " · Built-in · v" + i.builtin.version,
+                }
+              : i,
+          )
+      : items.filter((i) => i.kind === type);
   const options = (type: string) => [
     ...choices(type),
     ...(type === "trigger"

@@ -55,6 +55,8 @@ pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
         .route("/v1/admin/runs/{id}/events", get(history_stream::<S>))
         .route("/v1/admin/component-test", post(test_component::<S>))
         .route("/v1/admin/step-test", post(test_step::<S>))
+        .route("/v1/admin/message-preview", post(message_preview::<S>))
+        .route("/v1/admin/message-action", post(playground_action::<S>))
         .route("/v1/admin/playground", post(playground::<S>))
         .route("/v1/admin/capabilities", get(capabilities::<S>))
         .route("/v1/admin/application", get(application::<S>))
@@ -186,7 +188,7 @@ async fn list<S: RunStore + 'static>(
                     && let Some(step) = graph.nodes.get(&node)
                     && let Some(id) = step.task.definition_id()
                 {
-                    item["definition"] = json!(id);
+                    item["definition"] = json!(id); if agent360_application::messaging::builtin(step).is_some(){item["origin"]=json!("sdk");}
                     item["version"] = json!(step.version);
                 }
                 if d.kind == "agent" {
@@ -202,7 +204,7 @@ async fn list<S: RunStore + 'static>(
             .skip(page.offset.unwrap_or(0))
             .take(page.limit.unwrap_or(100).clamp(1, 200))
             .collect::<Vec<_>>();
-        Ok(json!({"generation":s.generation,"total":total,"components":components}))
+        Ok(json!({"generation":s.generation,"total":total,"components":components,"builtins":if a.components.is_none(){state.app.messaging_definitions()}else{vec![]}}))
     })
     .await
 }
@@ -409,7 +411,7 @@ async fn detail<S: RunStore + 'static>(
                 let targets: Vec<_> = descriptor.references.iter().filter(|r| a.permits(r)).collect();
                 let (mode, edges, merge) = transitions(&node.next, visible);
                 let iteration=if let agent360_application::Transition::ForEach(plan)=&node.next{Some(json!({"items":plan.items,"concurrency":plan.concurrency,"collect_errors":plan.collect_errors}))}else{None};
-                nodes.push(json!({"iteration":iteration,"id":node.id,"key":step,"targets":targets,"mode":mode,"edges":edges,"join":merge,"approval":node.reviewer.is_some()}));
+                nodes.push(json!({"builtin":agent360_application::messaging::builtin(node).is_some(),"iteration":iteration,"id":node.id,"key":step,"targets":targets,"mode":mode,"edges":edges,"join":merge,"approval":node.reviewer.is_some()}));
             }
             let mut entries=vec![];
             for (key,route) in &s.components{
@@ -787,6 +789,42 @@ struct Turn {
     thread: String,
     event: String,
 }
+
+async fn message_preview<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+    Json(content): Json<agent360_application::messaging::Content>,
+) -> Reply {
+    use agent360_application::messaging::{ReactWeb, Slack, preview};
+    let a = access(&state, &headers)?;
+    if a.components.is_some() {
+        return Err(forbidden());
+    }
+    query(move || {
+        Ok(json!({"web":preview(&content,&ReactWeb)?,"slack":preview(&content,&Slack).ok()}))
+    })
+    .await
+}
+async fn playground_action<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+    Json(action): Json<super::MessageAction>,
+) -> Reply {
+    let a = access(&state, &headers)?;
+    if !a.execute || a.components.is_some() {
+        return Err(forbidden());
+    }
+    query(move || {
+        state.app.message_action(
+            &a.caller,
+            &state.settings.web_surface,
+            &action.thread,
+            &action.token,
+        )?;
+        Ok(json!({"accepted":true}))
+    })
+    .await
+}
 async fn playground<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
     headers: HeaderMap,
@@ -819,7 +857,7 @@ async fn playground<S: RunStore + 'static>(
             &a.caller,
             None,
         )?;
-        Ok(json!({"id":result.run.id,"content":result.run.output,"status":result.run.status}))
+        Ok(json!({"id":result.run.id,"content":if result.run.context.explicit_reply{result.messages.iter().find(|m|m.author!=a.caller.id()).map(|m|m.content.clone())}else{result.run.output},"status":result.run.status}))
     })
     .await
 }

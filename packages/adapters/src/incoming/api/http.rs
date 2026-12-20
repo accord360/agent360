@@ -225,6 +225,7 @@ fn router_with_connections<S: RunStore + 'static>(
         );
     if web.is_some() {
         routes = routes
+            .route("/v1/chat/actions", post(message_action::<S>))
             .route(constants::CHAT_ROUTE, post(chat::<S>))
             .route(constants::CHAT_STREAM_ROUTE, post(chat_stream::<S>));
     }
@@ -386,6 +387,35 @@ async fn chat<S: RunStore + 'static>(
         }
     }
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MessageAction {
+    thread: String,
+    token: String,
+}
+async fn message_action<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+    Json(action): Json<MessageAction>,
+) -> std::result::Result<StatusCode, ApiError> {
+    let caller = state
+        .identity
+        .verify(&headers)
+        .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
+    crate::observability::spawn_blocking(move || {
+        state.app.message_action(
+            &caller,
+            &state.settings.web_surface,
+            &action.thread,
+            &action.token,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, Error("message action denied".into())))?;
+    Ok(StatusCode::NO_CONTENT)
+}
 fn after(headers: &HeaderMap) -> u64 {
     headers
         .get("last-event-id")
@@ -424,6 +454,39 @@ struct LiveStream<S> {
     cursor: u64,
     finished: bool,
     announced_run: bool,
+    content_cursor: usize,
+}
+impl<S: RunStore + 'static> LiveStream<S> {
+    async fn content(&mut self, run: &agent360_application::GraphRun) -> bool {
+        if !run.context.content_stream {
+            return true;
+        }
+        let app = self.app.clone();
+        let caller = self.caller.clone();
+        let id = run.id.clone();
+        let cursor = self.content_cursor;
+        match crate::observability::spawn_blocking(move || app.message_frames(&caller, &id, cursor))
+            .await
+        {
+            Ok(Ok(frames)) => {
+                for frame in frames {
+                    self.content_cursor += 1;
+                    self.queue
+                        .push_back(Event::default().event("reply").data(frame.to_string()));
+                }
+                true
+            }
+            _ => {
+                self.queue.push_back(
+                    Event::default()
+                        .event("reply_interrupted")
+                        .data("unavailable"),
+                );
+                self.finished = true;
+                false
+            }
+        }
+    }
 }
 async fn chat_stream<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
@@ -451,7 +514,7 @@ async fn chat_stream<S: RunStore + 'static>(
     let identity = caller.clone();
     let (observer, progress) = super::progress::channel();
     let task = crate::observability::spawn_blocking(move || {
-        app.dispatch_with_progress(incoming, &identity, trace.as_deref(), observer)
+        app.dispatch_stream(incoming, &identity, trace.as_deref(), Some(observer))
     });
     let events = futures_util::stream::unfold(
         LiveStream {
@@ -464,6 +527,10 @@ async fn chat_stream<S: RunStore + 'static>(
             cursor: after(&headers),
             finished: false,
             announced_run: false,
+            content_cursor: headers
+                .get("x-agent360-content-after")
+                .and_then(|s| s.to_str().ok()?.parse().ok())
+                .unwrap_or(0),
         },
         |mut state| async move {
             loop {
@@ -482,6 +549,9 @@ async fn chat_stream<S: RunStore + 'static>(
                         .await;
                 match inspected.unwrap_or_else(|_| Err(Error("inspection worker failed".into()))) {
                     Ok(Some(run)) => {
+                        if !state.content(&run).await {
+                            continue;
+                        }
                         if !state.announced_run {
                             state.announced_run = true;
                             state.queue.push_back(Event::default().event("run").data(json!({"run_id":run.id,"deadline_unix_ms":run.context.deadline_unix_ms}).to_string()));
@@ -513,6 +583,18 @@ async fn chat_stream<S: RunStore + 'static>(
                     state.progress.drain(&mut state.queue);
                     match result {
                         Ok(Ok(result)) => {
+                            if !state.content(&result.run).await {
+                                continue;
+                            }
+                            if state.content_cursor > 0
+                                && result.run.status != agent360_core::RunStatus::Succeeded
+                            {
+                                state.queue.push_back(
+                                    Event::default()
+                                        .event("reply_interrupted")
+                                        .data("incomplete"),
+                                );
+                            }
                             for e in result
                                 .run
                                 .events
@@ -1386,6 +1468,21 @@ async fn accept_slack_action<S: RunStore + 'static>(
                 .as_array()
                 .and_then(|a| a.first())
                 .ok_or_else(|| Error("Slack action missing".into()))?;
+            if action["action_id"] == "agent360_view" {
+                let channel = payload["channel"]["id"]
+                    .as_str()
+                    .ok_or_else(|| Error("missing channel".into()))?;
+                let thread = payload["message"]["thread_ts"]
+                    .as_str()
+                    .or_else(|| payload["message"]["ts"].as_str())
+                    .ok_or_else(|| Error("missing thread".into()))?;
+                return app.message_action(
+                    &caller,
+                    &surface,
+                    &json!([team, channel, thread]).to_string(),
+                    action["value"].as_str().unwrap_or_default(),
+                );
+            }
             let allow = match action["action_id"].as_str() {
                 Some(constants::APPROVE_ACTION) => true,
                 Some(constants::DENY_ACTION) => false,

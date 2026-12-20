@@ -24,6 +24,15 @@ type Span = {
   duration_seconds: number;
 };
 type Trace = Run & {
+  messaging?: {
+    audience: string;
+    input?: string;
+    format?: string;
+    requested?: string;
+    effective?: string;
+    reason?: string;
+    children?: string[];
+  };
   trace_id: string | null;
   spans: Span[];
   steps?: Record<
@@ -361,6 +370,23 @@ export function Runs({
                   {trace.release} · Generation{" "}
                   {trace.generation ?? "unversioned"}
                 </small>
+                {trace.messaging && (
+                  <p>
+                    {[
+                      trace.messaging.audience,
+                      trace.messaging.input,
+                      trace.messaging.format,
+                      trace.messaging.requested,
+                      trace.messaging.effective,
+                      trace.messaging.reason,
+                      ...(trace.messaging.children ?? []).map(
+                        (status, i) => "#" + (i + 1) + " " + status,
+                      ),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                )}
                 {trace.parent && (
                   <Button onClick={() => visit(trace.parent)}>
                     Parent run {trace.parent}

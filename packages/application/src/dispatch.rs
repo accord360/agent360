@@ -180,6 +180,8 @@ pub struct MemoryEntry {
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     #[serde(default)]
+    shared_reply: Option<bool>,
+    #[serde(default)]
     trace: Option<telemetry::TraceContext>,
     #[serde(default)]
     generation: Option<i64>,
@@ -280,6 +282,9 @@ impl<S: RunStore> Application<'_, S> {
         Ok(())
     }
     fn triggered_workflow_identity(&self, workflow: &TriggeredWorkflow) -> Result<String> {
+        self.triggered_identity_at(workflow, &self.settings.release)
+    }
+    fn triggered_identity_at(&self, workflow: &TriggeredWorkflow, release: &str) -> Result<String> {
         let store = self
             .runtime
             .store()
@@ -289,10 +294,10 @@ impl<S: RunStore> Application<'_, S> {
             &self.settings.application,
             &workflow.trigger,
             &workflow.target,
-            &self.settings.release,
+            release,
         ))
         .map_err(|e| Error(e.to_string()))?;
-        let definition = json!({"application":self.settings.application,"trigger":workflow.trigger,"target":workflow.target,"workflow":workflow.workflow,"workflow_version":self.workflow(&workflow.workflow)?.version,"release":self.settings.release,"trigger_config":self.triggers.get(&workflow.trigger).ok_or_else(|| Error("trigger not found".into()))?});
+        let definition = json!({"application":self.settings.application,"trigger":workflow.trigger,"target":workflow.target,"workflow":workflow.workflow,"workflow_version":self.workflow_at(&workflow.workflow,release,workflow.target.is_some())?.version,"release":release,"trigger_config":self.triggers.get(&workflow.trigger).ok_or_else(|| Error("trigger not found".into()))?});
         for _ in 0..16 {
             if let Some(saved) = store.load("triggered_workflows", &key)? {
                 if saved.value["definition"] != definition {
@@ -536,7 +541,7 @@ impl<S: RunStore> Application<'_, S> {
         caller: &VerifiedCaller,
         trusted_traceparent: Option<&str>,
     ) -> Result<DispatchResult> {
-        self.dispatch_mode(event, caller, trusted_traceparent, false, None)
+        self.dispatch_mode(event, caller, trusted_traceparent, false, None, false)
     }
     pub fn dispatch_with_progress(
         &self,
@@ -545,7 +550,23 @@ impl<S: RunStore> Application<'_, S> {
         trusted_traceparent: Option<&str>,
         progress: std::sync::Arc<dyn agent360_core::ProgressSink>,
     ) -> Result<DispatchResult> {
-        self.dispatch_mode(event, caller, trusted_traceparent, false, Some(progress))
+        self.dispatch_mode(
+            event,
+            caller,
+            trusted_traceparent,
+            false,
+            Some(progress),
+            false,
+        )
+    }
+    pub fn dispatch_stream(
+        &self,
+        event: IncomingEvent,
+        caller: &VerifiedCaller,
+        trace: Option<&str>,
+        progress: Option<std::sync::Arc<dyn agent360_core::ProgressSink>>,
+    ) -> Result<DispatchResult> {
+        self.dispatch_mode(event, caller, trace, false, progress, true)
     }
     /// Durably accept a delivery without executing task code, suitable for fast transport ACK.
     pub fn enqueue_event(
@@ -554,7 +575,7 @@ impl<S: RunStore> Application<'_, S> {
         caller: &VerifiedCaller,
         trusted_traceparent: Option<&str>,
     ) -> Result<DispatchResult> {
-        self.dispatch_mode(event, caller, trusted_traceparent, true, None)
+        self.dispatch_mode(event, caller, trusted_traceparent, true, None, false)
     }
     fn dispatch_mode(
         &self,
@@ -563,6 +584,7 @@ impl<S: RunStore> Application<'_, S> {
         trusted_traceparent: Option<&str>,
         enqueue_only: bool,
         progress: Option<std::sync::Arc<dyn agent360_core::ProgressSink>>,
+        content_stream: bool,
     ) -> Result<DispatchResult> {
         self.validate()?;
         if event.event_id.trim().is_empty() {
@@ -693,10 +715,24 @@ impl<S: RunStore> Application<'_, S> {
             let mut context = Invocation::default();
             self.pin(&mut context)?;
             let candidate = Receipt {
+                shared_reply: match (&target, &event.surface, &event.thread) {
+                    (Some(agent), Some(surface), Some(thread)) => Some(
+                        self.shared_policy
+                            .is_some_and(|p| p(agent, surface, thread, caller.id())),
+                    ),
+                    _ => None,
+                },
                 trace: Some(telemetry::TraceContext::fresh()),
                 generation: context.config_generation,
                 workflow: triggered_workflow.workflow.clone(),
-                workflow_version: self.workflow(&triggered_workflow.workflow)?.version.clone(),
+                workflow_version: self
+                    .workflow_at(
+                        &triggered_workflow.workflow,
+                        &self.settings.release,
+                        conversation.is_some(),
+                    )?
+                    .version
+                    .clone(),
                 release: self.settings.release.clone(),
                 run_id: telemetry::TraceContext::fresh().trace_id,
                 conversation: conversation.clone(),
@@ -721,11 +757,15 @@ impl<S: RunStore> Application<'_, S> {
                 }
             }
         };
+        let graph = self.workflow_at(
+            &triggered_workflow.workflow,
+            &receipt.release,
+            conversation.is_some(),
+        )?;
         if receipt.payload != event.payload
             || receipt.conversation != conversation
             || receipt.workflow != triggered_workflow.workflow
-            || receipt.workflow_version != self.workflow(&triggered_workflow.workflow)?.version
-            || receipt.release != self.settings.release
+            || receipt.workflow_version != graph.version
         {
             return Err(Error(
                 "duplicate event changed payload or conversation".into(),
@@ -765,9 +805,27 @@ impl<S: RunStore> Application<'_, S> {
         );
         let _context = signal.enter_context();
         let canonical_user = self.ensure_user(caller)?;
+
+        let reply = crate::messaging::reply_kind(graph);
+        let messaging = graph
+            .nodes
+            .values()
+            .any(|n| crate::messaging::builtin(n).is_some());
+        if messaging && conversation.is_some() && reply.is_none() {
+            return Err(Error(
+                "notifications cannot serve as implicit chat answers".into(),
+            ));
+        }
         let context = Invocation {
+            explicit_reply: reply.is_some(),
+            shared_reply: reply.is_some() && receipt.shared_reply.unwrap_or(false),
+            reply_surface: reply.and(event.surface.clone()),
+            reply_thread: reply.and(event.thread.clone()),
+            content_stream: content_stream && reply.is_some(),
             config_generation: receipt.generation,
-            triggered_workflow_id: Some(self.triggered_workflow_identity(triggered_workflow)?),
+            triggered_workflow_id: Some(
+                self.triggered_identity_at(triggered_workflow, &receipt.release)?,
+            ),
             trigger_event_id: Some(event.event_id.clone()),
             progress,
             user_id: Some(canonical_user.user_id.clone()),
@@ -779,6 +837,9 @@ impl<S: RunStore> Application<'_, S> {
             run_id: receipt.run_id.clone(),
             ..Invocation::default()
         };
+        if reply.is_some() {
+            self.verify_origin(&context, context.shared_reply)?;
+        }
         if let (Some(id), Some(target)) = (&conversation, &target) {
             self.append_message(
                 caller,
@@ -795,18 +856,20 @@ impl<S: RunStore> Application<'_, S> {
             )?;
         }
         let run = if enqueue_only {
-            self.enqueue_workflow(
+            self.enqueue_workflow_at(
                 &triggered_workflow.workflow,
                 &receipt.run_id,
                 receipt.input,
                 context,
+                &receipt.release,
             )?
         } else {
-            self.run_workflow(
+            self.run_workflow_at(
                 &triggered_workflow.workflow,
                 &receipt.run_id,
                 receipt.input,
                 context,
+                &receipt.release,
             )?
         };
         let messages = if let Some(id) = &conversation {
@@ -825,7 +888,7 @@ impl<S: RunStore> Application<'_, S> {
                         id: format!("{}/result", run.id),
                         target: target.clone(),
                         author: target.clone(),
-                        content: run.output.clone().unwrap_or(Value::Null),
+                        content: self.presentation(&run)?,
                         run_id: run.id.clone(),
                         parent_step: None,
                         author_user: None,
@@ -1038,6 +1101,9 @@ impl<S: RunStore> Application<'_, S> {
         context: &Invocation,
     ) -> Result<String> {
         let policy = self.policy(key).cloned().unwrap_or_default();
+        if context.shared_reply {
+            return Ok(input.to_owned());
+        }
         let mut selected = input.to_owned();
         if !context.caller.is_empty() {
             let caller = VerifiedCaller::new(context.caller.clone())?;
@@ -1066,6 +1132,16 @@ impl<S: RunStore> Application<'_, S> {
                     .take(policy.short_term_messages)
                     .collect();
                 history.reverse();
+                // Avoid including controls, tokens or a duplicate UI tree in the agent prompt.
+                for item in &mut history {
+                    if let ConversationHistory::Message { message } = item
+                        && message.author == key
+                        && message.content["a2ui"].is_array()
+                        && message.content["text"].is_string()
+                    {
+                        message.content = message.content["text"].clone();
+                    }
+                }
             }
             let memory = if policy.long_term.is_some() {
                 self.recall(&caller, key, now())?
@@ -1231,7 +1307,7 @@ impl<S: RunStore> Application<'_, S> {
         }
         if let Some(id) = &context.conversation {
             let caller = VerifiedCaller::new(context.caller.clone())?;
-            if matches!(policy.strategy, AgentStrategy::DefaultLoop) {
+            if !context.explicit_reply && matches!(policy.strategy, AgentStrategy::DefaultLoop) {
                 self.append_message(
                     &caller,
                     id,
@@ -1249,10 +1325,11 @@ impl<S: RunStore> Application<'_, S> {
                     },
                 )?;
             }
-            if policy
-                .long_term
-                .as_ref()
-                .is_some_and(|p| p.write_after_reply)
+            if !context.shared_reply
+                && policy
+                    .long_term
+                    .as_ref()
+                    .is_some_and(|p| p.write_after_reply)
             {
                 self.remember(
                     &caller,

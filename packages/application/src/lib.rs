@@ -2,6 +2,7 @@
 //! Custom executor authors can depend on agent360-core without this crate.
 pub use agent360_core::{Error, Executor, ModelProvider, Result, Tool, ToolDefinition, TypedTool};
 mod agent_schema;
+pub mod messaging;
 mod model_loop;
 mod step_schema;
 mod studio_test;

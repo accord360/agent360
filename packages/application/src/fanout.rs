@@ -90,6 +90,25 @@ impl<S: RunStore> Application<'_, S> {
         }
         Ok(run)
     }
+    pub(crate) fn messaging_child_statuses(
+        &self,
+        parent: &str,
+        step: &str,
+        caller: &VerifiedCaller,
+    ) -> Result<Vec<RunStatus>> {
+        self.inspect_run(parent, caller)?;
+        let mut statuses = Vec::new();
+        for plan in self
+            .plans()?
+            .into_iter()
+            .filter(|p| p.parent == parent && p.step == step)
+        {
+            for item in plan.items {
+                statuses.push(self.child_outcome(item)?.status);
+            }
+        }
+        Ok(statuses)
+    }
     pub fn child_runs(
         &self,
         parent: &str,
@@ -155,7 +174,8 @@ impl<S: RunStore> Application<'_, S> {
         if input.items.len() > options.max_children {
             return Err(Error("fan-out batch limit exceeded".into()));
         }
-        let graph = self.workflow(workflow)?;
+        let release = self.execution_release(&context.run_id, context)?;
+        let graph = self.workflow_at(workflow, &release, false)?;
         let mut keys = BTreeSet::new();
         for item in &input.items {
             if item.key.trim().is_empty() || !keys.insert(&item.key) {
@@ -171,7 +191,7 @@ impl<S: RunStore> Application<'_, S> {
             step: context.step_id.clone(),
             workflow: workflow.into(),
             version: graph.version.clone(),
-            release: self.settings.release.clone(),
+            release,
             options: options.clone(),
             context: context.clone(),
             items: input
@@ -242,8 +262,10 @@ impl<S: RunStore> Application<'_, S> {
         })
     }
     fn materialize(&self, plan: &Plan) -> Result<()> {
-        if plan.release != self.settings.release
-            || self.workflow(&plan.workflow)?.version != plan.version
+        if self
+            .workflow_at(&plan.workflow, &plan.release, false)?
+            .version
+            != plan.version
         {
             return Err(Error("fan-out release/workflow mismatch".into()));
         }
@@ -255,7 +277,13 @@ impl<S: RunStore> Application<'_, S> {
             let mut context = plan.context.clone();
             context.parent_run = Some(plan.parent.clone());
             context.parent_step = Some(plan.step.clone());
-            self.enqueue_workflow(&plan.workflow, &item.id, item.input.clone(), context)?;
+            self.enqueue_workflow_at(
+                &plan.workflow,
+                &item.id,
+                item.input.clone(),
+                context,
+                &plan.release,
+            )?;
         }
         Ok(())
     }

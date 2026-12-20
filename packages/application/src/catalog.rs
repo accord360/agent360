@@ -899,11 +899,82 @@ impl<S: RunStore> Application<'_, S> {
             .and_then(|v| serde_json::from_value(v.value).ok());
         Ok((
             trace,
-            json!({"id":id,"parent":run.context.parent_run,"workflow":run.workflow,"status":run.status,"events":run.events,"generation":run.context.config_generation,"release":run.release}),
+            json!({"messaging":self.workflow_at(&run.workflow,&run.release,run.context.explicit_reply).ok().and_then(|graph|messaging_summary(&run,graph,|step|self.messaging_child_statuses(id,step,caller).ok())),"id":id,"parent":run.context.parent_run,"workflow":run.workflow,"status":run.status,"events":run.events,"generation":run.context.config_generation,"release":run.release}),
         ))
     }
 }
 
+fn messaging_summary(
+    run: &crate::GraphRun,
+    graph: &crate::Graph,
+    statuses: impl FnOnce(&str) -> Option<Vec<agent360_core::RunStatus>>,
+) -> Option<Value> {
+    use crate::messaging::{Kind, Reply, builtin};
+    let (key, step, task) = run
+        .steps
+        .iter()
+        .filter_map(|(id, s)| Some((id, s, builtin(graph.nodes.get(&s.node)?)?)))
+        .max_by_key(|(_, s, _)| s.order)?;
+    let requested_format = |value: &Value| {
+        if value.is_string() {
+            "text"
+        } else {
+            "A2UI 1.0"
+        }
+    };
+    if task.kind.reply() {
+        let reply = step
+            .output
+            .clone()
+            .and_then(|v| serde_json::from_value::<Reply>(v).ok());
+        let mode = reply
+            .as_ref()
+            .map(|r| r.effective.as_str())
+            .unwrap_or(match run.status {
+                agent360_core::RunStatus::Failed | agent360_core::RunStatus::Cancelled => {
+                    "interrupted"
+                }
+                _ => "pending",
+            });
+        return Some(json!({
+        "audience":if run.context.shared_reply{"Shared thread"}else{"Private origin"},
+        "input":if task.producer.is_some(){"producer"}else{requested_format(&step.input)},
+        "format":"A2UI 1.0 + plain text","requested":task.mode,"effective":mode,
+        "reason":reply.and_then(|r|r.reason)
+        }));
+    }
+    let group = task.kind == Kind::NotifyGroup;
+    let children = if group { statuses(key) } else { None };
+    let input = if group {
+        let items = step
+            .input
+            .as_array()
+            .or_else(|| step.input["items"].as_array())?;
+        if items
+            .iter()
+            .all(|n| n["content"].is_string() || n["input"]["content"]["text"].is_string())
+        {
+            "text"
+        } else if items
+            .iter()
+            .all(|n| n["content"].is_object() || n["input"]["content"]["ui"].is_object())
+        {
+            "A2UI 1.0"
+        } else {
+            "mixed"
+        }
+    } else {
+        if task.delivery_input && step.input["content"]["text"].is_string() {
+            "text"
+        } else {
+            requested_format(&step.input["content"])
+        }
+    };
+    Some(
+        json!({"audience":if group{"Separate recipients"}else{"One recipient"},"children":children,
+ "input":input,"format":"A2UI 1.0 + plain text","requested":"final_only","effective":"final"}),
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;

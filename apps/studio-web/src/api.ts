@@ -6,7 +6,20 @@ import {
   deleteCookie,
   setResponseHeader,
 } from "@tanstack/react-start/server";
+export type Builtin = {
+  available: boolean;
+  id: string;
+  name: string;
+  version: string;
+  audience: string;
+  input: string;
+  output: string;
+  modes: string[];
+  reason?: string;
+};
 export type Item = {
+  origin?: string;
+  builtin?: Builtin;
   destination?: string;
   triggerKind?: string;
   path?: string;
@@ -89,6 +102,8 @@ export type Command = {
     | "run-events"
     | "trace"
     | "runs"
+    | "message-preview"
+    | "message-action"
     | "playground"
     | "connect"
     | "disconnect"

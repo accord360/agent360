@@ -52,6 +52,16 @@ pub trait StateStore: Send + Sync {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Invocation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_surface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_thread: Option<String>,
+    #[serde(default)]
+    pub explicit_reply: bool,
+    #[serde(default)]
+    pub shared_reply: bool,
+    #[serde(default)]
+    pub content_stream: bool,
     /// Ephemeral limits scoped to the currently executing graph node.
     #[serde(skip)]
     pub step_parameters: std::collections::BTreeMap<String, u64>,
@@ -156,6 +166,15 @@ pub enum TaskOutcome {
     Failed { error: String, output: Value },
 }
 pub trait StepHost: Send + Sync {
+    fn reply_capability(&self, _: &Invocation, _: bool) -> Result<bool> {
+        Err(Error("no reply origin".into()))
+    }
+    fn reply_frame(&self, _: &Invocation, _: bool, _: Value) -> Result<()> {
+        Err(Error("no content stream".into()))
+    }
+    fn finish_reply(&self, _: &Invocation, _: bool, _: Value) -> Result<Value> {
+        Err(Error("no reply origin".into()))
+    }
     fn step_parameters(
         &self,
         _workflow: &str,
@@ -185,7 +204,7 @@ pub trait StepHost: Send + Sync {
 }
 /// Explicitly trusted pure handler with no host, credentials, or invocation context.
 pub type IsolatedHandler = fn(Value) -> Result<Value>;
-pub trait GraphTask: Send + Sync {
+pub trait GraphTask: Send + Sync + std::any::Any {
     /// Public integer settings. Each declared value is both the default and the upper bound.
     fn parameter_limits(&self) -> std::collections::BTreeMap<String, u64> {
         Default::default()
@@ -229,8 +248,11 @@ impl<I: DeserializeOwned, O: Serialize, F: Fn(I) -> Result<O> + Send + Sync> Typ
         }
     }
 }
-impl<I: DeserializeOwned, O: Serialize, F: Fn(I) -> Result<O> + Send + Sync> GraphTask
-    for TypedTask<I, O, F>
+impl<
+    I: DeserializeOwned + 'static,
+    O: Serialize + 'static,
+    F: Fn(I) -> Result<O> + Send + Sync + 'static,
+> GraphTask for TypedTask<I, O, F>
 {
     fn boundary_types(&self) -> (Option<&str>, Option<&str>) {
         (

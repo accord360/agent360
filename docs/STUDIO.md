@@ -401,3 +401,17 @@ Only add trusted origins. Each switch requires the destination's own Studio
 token. The browser remembers the connection name. Named connections cannot
 sync source, including loopback tunnels. Managed discovery requires v1
 capabilities with managed, authoring and deployment support.
+
+## Built-in messaging steps
+
+Search Steps for Built-in or Stream Reply. Open a definition to inspect versioned uses and availability. Use the text or A2UI JSON preview to compare Web and Slack without dispatching a run. Preview controls are inert. Workflow plans reference the selected SDK definition. Register executable workflows through the SDK.
+
+| Surface | Reply | Notify and Notify Group |
+| --- | --- | --- |
+| Web | Private or authorized shared conversation, final or negotiated stream | Requires a configured transport |
+| Slack | Verified DM or approved shared thread, final | New private roots for linked recipients |
+
+React chat uses shadcn/ui and responsive Tailwind CSS. Slack uses Block Kit with a text summary. Progress events do not stream reply content. Run inspection shows reply mode and audience or ordered child statuses without addresses or action tokens. Check individual outcomes before retrying a partial batch.
+
+
+GTM and HR share **Generate Response** for generation and **Reply** for chat delivery. The active Steps list groups SDK placements under their built-in definitions. Historical runs retain their original step names. Inspect a completed reply’s `content.text` and `content.a2ui` for two representations of the same answer.

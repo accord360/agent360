@@ -13,6 +13,6 @@ fn new_id() -> String {
 /// Keep the concise response identical for HTTP and grouped CLI chat.
 fn chat_summary(event: &str, thread: &str, result: &DispatchResult) -> Value {
     json!({"event_id":event,"thread":thread,"conversation":result.conversation,
-        "run_id":result.run.id,"status":result.run.status,"content":result.run.output})
+        "run_id":result.run.id,"status":result.run.status,"content":agent360_application::messaging::reply_content(&result.run)})
 }
 mod cli_groups;

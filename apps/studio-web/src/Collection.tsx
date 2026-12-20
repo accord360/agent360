@@ -1,3 +1,4 @@
+import { BuiltinIcon, BuiltinBadge } from "./BuiltinSteps";
 import { NativeSelect, NativeSelectOption } from "@accord360/ui";
 import { RegistryButton } from "@accord360/ui";
 import { NewComponent } from "./NewComponent";
@@ -123,6 +124,7 @@ export function Collection({
       return catalog.some((r) => r.destination === i.key)
         ? "Triggered"
         : "No trigger";
+    if (i.builtin) return "Built-in";
     if (i.kind === "step")
       return i.definition ? "Named definition" : "Workflow step";
     if (i.kind === "trigger" || i.kind === "route")
@@ -146,7 +148,14 @@ export function Collection({
   const results = items.filter(
     (i) =>
       (!active || facet(i) === active) &&
-      [label(i.id), i.name, i.caption, i.kind]
+      [
+        label(i.id),
+        i.name,
+        i.caption,
+        i.kind,
+        i.builtin ? "Built-in" : "",
+        i.builtin?.modes.includes("auto") ? "Stream Reply" : "",
+      ]
         .join(" ")
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
@@ -257,9 +266,20 @@ export function Collection({
                 select(i.key);
               }}
             >
-              <KindIcon kind={i.kind} fallback={Icon} />
+              {i.builtin ? (
+                <BuiltinIcon definition={i.builtin} />
+              ) : (
+                <KindIcon kind={i.kind} fallback={Icon} />
+              )}
               <span className="component-name">
-                {i.name || label(i.id)}
+                {i.builtin ? (
+                  <span className="step-name">
+                    {i.name}
+                    <BuiltinBadge />
+                  </span>
+                ) : (
+                  i.name || label(i.id)
+                )}
                 <small>{i.caption ?? (i.name ? i.id : i.kind)}</small>
               </span>
               <ChevronRight size={16} />

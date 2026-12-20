@@ -31,6 +31,7 @@ fn positional_checkpoint_resumes_with_named_agent_step() -> Result<()> {
     let owner = VerifiedCaller::new(DEMO_OWNER)?;
     let original = {
         let mut config = open()?;
+        super::use_previous_release(&mut config);
         let options = |input, next, reviewer, references| StepOptions {
             version: "1".into(),
             input,

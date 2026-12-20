@@ -175,6 +175,12 @@ export async function execute(
             (Number.isSafeInteger(input.base) ? input.base : 0),
         );
         break;
+      case "message-preview":
+        result = await call(input.action, input.config?.content);
+        break;
+      case "message-action":
+        result = await call(input.action, input.config);
+        break;
       case "playground":
         result = await call("playground", input.config);
         break;
@@ -207,12 +213,21 @@ export async function execute(
         const app = await call("application");
         app.server = url.origin;
         const components: Item[] = [];
+        const builtins: Item[] = [];
         for (;;) {
           const page = await call(
             "components?limit=200&offset=" + components.length,
           );
           if (page.generation !== app.generation)
             throw new Response(null, { status: 409 });
+          if (!components.length)
+            for (const builtin of page.builtins ?? [])
+              builtins.push({
+                kind: "builtin",
+                id: builtin.id,
+                key: "builtin/" + builtin.id,
+                builtin,
+              });
           components.push(...page.components);
           if (components.length >= page.total || !page.components.length) break;
         }
@@ -264,7 +279,7 @@ export async function execute(
                   "route",
                 ].includes(i.kind),
             )
-            .concat(routes),
+            .concat(routes, builtins),
         };
         break;
       }

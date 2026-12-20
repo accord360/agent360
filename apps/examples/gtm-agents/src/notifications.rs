@@ -39,8 +39,45 @@ pub(crate) fn register(config: &mut LaunchConfig) -> Result<()> {
         sink.into(),
         NotificationRoute::new(GTM, SLACK).allow_sender(DEMO_OWNER),
     ));
+    use agent360_sdk::{
+        WorkflowBuilder,
+        messaging::{notify_delivery, notify_keyed_group},
+    };
     config.workflows.push((
         "notification-delivery".into(),
+        WorkflowBuilder::new("notification-delivery")
+            .version("2")
+            .then(notify_delivery("send", sink))
+            .build()?,
+    ));
+    config.workflows.push((
+        "notification-batch".into(),
+        WorkflowBuilder::new("notification-batch")
+            .version("2")
+            .then(notify_keyed_group(
+                "fan-out",
+                sink,
+                "notification-delivery",
+                16,
+            ))
+            .build()?,
+    ));
+    config
+        .triggers
+        .push(("notification-test".into(), Trigger::Webhook));
+    config.triggered_workflows.push(TriggeredWorkflow {
+        trigger: "notification-test".into(),
+        target: None,
+        workflow: "notification-batch".into(),
+        translate: Ok,
+    });
+    Ok(())
+}
+
+pub(crate) fn retain_previous(config: &mut LaunchConfig, release: &str) {
+    let sink = "slack-notifications";
+    config.recovery.push((
+        release.into(),
         graph(
             "notification-delivery",
             vec![node(
@@ -51,8 +88,8 @@ pub(crate) fn register(config: &mut LaunchConfig) -> Result<()> {
             Contract::typed::<DeliveryInput>(),
         ),
     ));
-    config.workflows.push((
-        "notification-batch".into(),
+    config.recovery.push((
+        release.into(),
         graph(
             "notification-batch",
             vec![
@@ -76,14 +113,4 @@ pub(crate) fn register(config: &mut LaunchConfig) -> Result<()> {
             Contract::typed::<FanOutInput>(),
         ),
     ));
-    config
-        .triggers
-        .push(("notification-test".into(), Trigger::Webhook));
-    config.triggered_workflows.push(TriggeredWorkflow {
-        trigger: "notification-test".into(),
-        target: None,
-        workflow: "notification-batch".into(),
-        translate: Ok,
-    });
-    Ok(())
 }

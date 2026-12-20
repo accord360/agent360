@@ -67,11 +67,11 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
     let saved = invoke(&["start-cli", "inspect", "terminal-1"]);
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved["workflow"], "gtm-flow");
-    assert_eq!(saved["release"], "gtm-agents-demo-v1");
-    let step = &saved["steps"]["main/1:answer"];
-    assert_eq!(step["node"], "answer");
+    assert_eq!(saved["release"], "gtm-agents-demo-v2");
+    let step = &saved["steps"]["main/1:generate-response"];
+    assert_eq!(step["node"], "generate-response");
     let attempt = &step["attempt_history"][0];
-    assert_eq!(attempt["step"], "main/1:answer");
+    assert_eq!(attempt["step"], "main/1:generate-response");
     assert_eq!(
         attempt["input"],
         "Qualify Acme: 30 seats and USD 1200 monthly budget."
@@ -159,6 +159,16 @@ fn grouped_cli_json_and_legacy_commands_share_a_store() {
             .contains("300")
     );
     let first = json(&["agents", "chat", "gtm", text, "--json"]);
+    assert!(first["content"]["text"].as_str().unwrap().contains("300"));
+    assert!(first["content"]["a2ui"].is_array());
+    let hr = run(&["agents", "chat", "hr", "Leave policy?"]);
+    assert!(hr.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&hr.stdout)
+            .matches("Offline HR: Leave policy?")
+            .count(),
+        1
+    );
     let id = first["run_id"].as_str().unwrap();
     assert_eq!(
         json(&["runs", "inspect", id, "--json"]),

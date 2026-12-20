@@ -79,6 +79,11 @@ pub struct ApplicationConfig<'a, S> {
     pub runtime: RuntimeSettings,
     pub agents: Vec<AgentRegistration<'a>>,
     pub workflows: Vec<(String, Graph)>,
+    /// Explicit compiled definitions for checkpoints and receipts of a prior release.
+    pub recovery: Vec<(String, Graph)>,
+    /// Optional non-chat entry points for workflows that also serve CLI or webhooks.
+    pub generation_only: Vec<Graph>,
+    pub private_reply_policy: Option<crate::messaging::SharedPolicy>,
     pub tools: Vec<(String, Arc<dyn Tool>)>,
     pub providers: Vec<(String, Arc<dyn ModelProvider>)>,
     pub notification_sinks: Vec<(String, crate::NotificationRoute)>,
@@ -98,6 +103,9 @@ impl<'a, S> ApplicationConfig<'a, S> {
             runtime: RuntimeSettings::default(),
             agents: vec![],
             workflows: vec![],
+            recovery: vec![],
+            generation_only: vec![],
+            private_reply_policy: None,
             tools: vec![],
             providers: vec![],
             mcp_servers: vec![],
@@ -205,6 +213,35 @@ impl<'a, S: RunStore> Application<'a, S> {
         for (key, value) in config.workflows {
             app.register_workflow(key, value)?;
         }
+        app.private_policy = config.private_reply_policy;
+        for (release, graph) in config.recovery {
+            if release.trim().is_empty()
+                || release == app.settings.release
+                || !app.workflows.contains_key(&graph.id)
+                || app
+                    .recovery
+                    .insert((release, graph.id.clone()), graph)
+                    .is_some()
+            {
+                return Err(Error("invalid recovery workflow registration".into()));
+            }
+        }
+        for graph in config.generation_only {
+            let active = app.workflow(&graph.id)?;
+            if crate::messaging::reply_kind(active).is_none()
+                || graph
+                    .nodes
+                    .values()
+                    .any(|n| crate::messaging::builtin(n).is_some())
+                || graph.version == active.version
+                || app
+                    .generation_only
+                    .insert(graph.id.clone(), graph)
+                    .is_some()
+            {
+                return Err(Error("invalid non-chat entry point".into()));
+            }
+        }
         for (key, surface) in config.surfaces {
             app.register_surface(key, surface)?;
         }
@@ -219,6 +256,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         for (key, route) in config.notification_sinks {
             app.register_notification_sink(key, route)?;
         }
+        app.install_delivery_children()?;
         app.validate()?;
         app.reconcile_catalog()?;
         app.persist_triggered_workflows()?;
@@ -272,6 +310,7 @@ impl<'a, S: RunStore> Application<'a, S> {
     }
     pub fn register_workflow(&mut self, key: impl Into<String>, graph: Graph) -> Result<()> {
         graph.validate()?;
+        crate::messaging::validate(&graph)?;
         let key = key.into();
         if graph.id != key {
             return Err(Error("workflow key must match stable graph ID".into()));
@@ -287,6 +326,46 @@ impl<'a, S: RunStore> Application<'a, S> {
             .map(Arc::as_ref)
             .ok_or_else(|| Error("workflow not found".into()))
     }
+    pub(crate) fn workflow_at(&self, key: &str, release: &str, chat: bool) -> Result<&Graph> {
+        if release != self.settings.release {
+            return self
+                .recovery
+                .get(&(release.into(), key.into()))
+                .ok_or_else(|| {
+                    Error("incompatible workflow/release/input/caller for resume".into())
+                });
+        }
+        if !chat && let Some(graph) = self.generation_only.get(key) {
+            return Ok(graph);
+        }
+        self.workflow(key)
+    }
+    /// Only persisted checkpoints and their children can select a retired release.
+    pub(crate) fn execution_release(&self, id: &str, context: &Invocation) -> Result<String> {
+        if !self.recovery.is_empty() {
+            let store = self
+                .runtime
+                .store()
+                .state_store()
+                .ok_or_else(|| Error("checkpoint capability unavailable".into()))?;
+            if let Some(saved) =
+                store.load(&format!("execution:{}", self.settings.application), id)?
+            {
+                return saved.value["release"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| Error("invalid checkpoint release".into()));
+            }
+            if let Some(parent) = &context.parent_run {
+                let run = self.graph_run(parent)?;
+                if run.context.caller != context.caller {
+                    return Err(Error("parent caller mismatch".into()));
+                }
+                return Ok(run.release);
+            }
+        }
+        Ok(self.settings.release.clone())
+    }
     pub fn tool(&self, key: &str) -> Result<&dyn Tool> {
         self.tools
             .get(key)
@@ -300,9 +379,37 @@ impl<'a, S: RunStore> Application<'a, S> {
             {
                 return Err(Error("invalid runtime settings".into()));
             }
-            for graph in self.workflows.values() {
+            for graph in self
+                .workflows
+                .values()
+                .map(Arc::as_ref)
+                .chain(self.recovery.values())
+                .chain(self.generation_only.values())
+            {
+                crate::messaging::validate(graph)?;
                 graph.validate()?;
                 for node in graph.nodes.values() {
+                    if let Some(task) = crate::messaging::builtin(node)
+                        && let Some(child) = &task.keyed_child
+                    {
+                        let graph = self.workflow(child)?;
+                        if graph.nodes.len() != 1
+                            || !graph
+                                .nodes
+                                .values()
+                                .next()
+                                .and_then(crate::messaging::builtin)
+                                .is_some_and(|t| {
+                                    t.kind == crate::messaging::Kind::Notify
+                                        && t.delivery_input
+                                        && t.sink == task.sink
+                                })
+                        {
+                            return Err(Error(
+                                "expected matching SDK Notify child workflow".into(),
+                            ));
+                        }
+                    }
                     for call in node.task.references() {
                         self.validate_call(&call)?;
                     }
@@ -354,7 +461,18 @@ impl<'a, S: RunStore> Application<'a, S> {
         key: &str,
         id: &str,
         input: Value,
+        context: Invocation,
+    ) -> Result<GraphRun> {
+        let release = self.execution_release(id, &context)?;
+        self.run_workflow_at(key, id, input, context, &release)
+    }
+    pub(crate) fn run_workflow_at(
+        &self,
+        key: &str,
+        id: &str,
+        input: Value,
         mut context: Invocation,
+        release: &str,
     ) -> Result<GraphRun> {
         self.validate()?;
         self.prepare_control(id, &mut context)?;
@@ -373,7 +491,10 @@ impl<'a, S: RunStore> Application<'a, S> {
             .state_store()
             .ok_or_else(|| Error("store does not support workflow checkpoints".into()))?;
         let root = context.control_root.clone().unwrap_or_else(|| id.into());
-        let workflow = self.workflow(key)?;
+        let workflow = self.workflow_at(key, release, context.explicit_reply)?;
+        if context.explicit_reply && crate::messaging::reply_kind(workflow).is_some() {
+            self.verify_origin(&context, context.shared_reply)?;
+        }
         {
             let mut controls = self
                 .controls
@@ -385,15 +506,7 @@ impl<'a, S: RunStore> Application<'a, S> {
             entry.1 += 1;
             context.control = Some(entry.0.clone());
         }
-        let result = run_graph(
-            workflow,
-            store,
-            self,
-            &self.settings.release,
-            id,
-            input,
-            context,
-        );
+        let result = run_graph(workflow, store, self, release, id, input, context);
         let mut controls = self
             .controls
             .lock()
@@ -422,14 +535,30 @@ impl<'a, S: RunStore> Application<'a, S> {
         context.workflow_stack.push(key.into());
         context.application = self.settings.application.clone();
         context.durable = false;
-        agent360_runtime::graph::execute_graph(self.workflow(key)?, self, input, context)
+        agent360_runtime::graph::execute_graph(
+            self.workflow_at(key, &self.settings.release, context.explicit_reply)?,
+            self,
+            input,
+            context,
+        )
     }
     pub fn enqueue_workflow(
         &self,
         key: &str,
         id: &str,
         input: Value,
+        context: Invocation,
+    ) -> Result<GraphRun> {
+        let release = self.execution_release(id, &context)?;
+        self.enqueue_workflow_at(key, id, input, context, &release)
+    }
+    pub(crate) fn enqueue_workflow_at(
+        &self,
+        key: &str,
+        id: &str,
+        input: Value,
         mut context: Invocation,
+        release: &str,
     ) -> Result<GraphRun> {
         self.validate()?;
         self.prepare_control(id, &mut context)?;
@@ -448,9 +577,9 @@ impl<'a, S: RunStore> Application<'a, S> {
             .state_store()
             .ok_or_else(|| Error("checkpoint capability unavailable".into()))?;
         agent360_runtime::graph::enqueue_graph(
-            self.workflow(key)?,
+            self.workflow_at(key, release, context.explicit_reply)?,
             store,
-            &self.settings.release,
+            release,
             id,
             input,
             context,
@@ -528,7 +657,11 @@ impl<'a, S: RunStore> Application<'a, S> {
         }
         let user = self.ensure_user(operator)?;
         let run = self.graph_run(id)?;
-        if run.release != self.settings.release {
+        if self
+            .workflow_at(&run.workflow, &run.release, run.context.explicit_reply)?
+            .version
+            != run.version
+        {
             return Err(Error("reconciliation release mismatch".into()));
         }
         let store = self
@@ -546,7 +679,7 @@ impl<'a, S: RunStore> Application<'a, S> {
             )?;
         }
         agent360_runtime::graph::reconcile(
-            self.workflow(&run.workflow)?,
+            self.workflow_at(&run.workflow, &run.release, run.context.explicit_reply)?,
             store,
             agent360_runtime::graph::ReconcileAction {
                 application: &self.settings.application,
@@ -583,6 +716,16 @@ impl<'a, S: RunStore> Application<'a, S> {
     }
 }
 impl<S: RunStore> StepHost for Application<'_, S> {
+    fn reply_capability(&self, ctx: &Invocation, shared: bool) -> Result<bool> {
+        self.verify_origin(ctx, shared)
+    }
+    fn reply_frame(&self, ctx: &Invocation, shared: bool, frame: Value) -> Result<()> {
+        self.push_frame(ctx, shared, frame)
+    }
+    fn finish_reply(&self, ctx: &Invocation, shared: bool, view: Value) -> Result<Value> {
+        self.render_reply(ctx, shared, view)
+    }
+
     fn step_parameters(
         &self,
         workflow: &str,

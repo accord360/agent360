@@ -185,6 +185,26 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
         ..RuntimeSettings::default()
     };
 
+    let previous = config.runtime.release.clone();
+    config.runtime.release = format!("{}-v2", previous.trim_end_matches("-v1"));
+    fn private_slack(agent: &str, surface: &str, thread: &str, _: &str) -> bool {
+        agent == GTM
+            && surface == SLACK
+            && serde_json::from_str::<[String; 3]>(thread)
+                .is_ok_and(|[_, channel, _]| channel.starts_with('D'))
+    }
+    config.private_reply_policy = Some(if live {
+        private_slack
+    } else {
+        |agent, surface, thread, user| {
+            private_slack(agent, surface, thread, user)
+                || (agent == GTM
+                    && surface == SLACK
+                    && serde_json::from_str::<[String; 3]>(thread).is_ok_and(
+                        |[team, channel, _]| team == FIXTURE_WORKSPACE && channel == "demo-channel",
+                    ))
+        }
+    });
     // Tools and providers are shared by the registry and agent definitions.
     let qualification = tools::qualify_lead::tool();
     let (gtm_provider, hr_provider, gtm_model, hr_model, model_options): (
@@ -237,6 +257,17 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
         calls.min(defaults.hr),
     )?;
     workflows::pipeline::register(config, require_approval);
+    config.recovery.push((
+        previous.clone(),
+        workflows::gtm::previous(&gtm, require_approval)?,
+    ));
+    config
+        .recovery
+        .push((previous.clone(), workflows::hr::previous(&hr)?));
+    config
+        .generation_only
+        .push(workflows::gtm::generate(&gtm, require_approval)?);
+    config.generation_only.push(workflows::hr::generate(&hr)?);
     let sales = workflows::gtm::build(&gtm, require_approval)?;
     let people = workflows::hr::build(&hr)?;
     gtm.on_message(config, sales)?;
@@ -265,13 +296,30 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
     });
     workflows::showcase::register(config);
     crate::notifications::register(config)?;
+    crate::notifications::retain_previous(config, &previous);
+    // Unchanged workflows may also have in-flight runs under the previous release.
+    for (id, graph) in &config.workflows {
+        if !config.recovery.iter().any(|(_, old)| old.id == *id) {
+            config.recovery.push((previous.clone(), graph.clone()));
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
+fn use_previous_release(config: &mut LaunchConfig) {
+    config.runtime.release = config.recovery[0].0.clone();
+    config.workflows = config
+        .recovery
+        .drain(..)
+        .map(|(_, graph)| (graph.id.clone(), graph))
+        .collect();
+    config.generation_only.clear();
+}
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::constants::{ANSWER_STEP, DEMO_OWNER, GTM_FLOW, GTM_WEBHOOK, HR_FLOW};
+    use crate::constants::{DEMO_OWNER, GTM_FLOW, GTM_WEBHOOK, HR_FLOW};
     use agent360_sdk::MemoryRunStore;
     use agent360_sdk::StorageServices;
     use agent360_sdk::{Application, ApplicationConfig, Trigger};
@@ -484,6 +532,13 @@ mod tests {
         keys.extend(app.surface_keys().map(|id| format!("surface/{id}")));
         keys.extend(app.trigger_keys().map(|id| format!("trigger/{id}")));
         let catalog = app.snapshot(None)?.components;
+        assert_eq!(app.messaging_definitions().len(), 3);
+        for flow in [GTM_FLOW, HR_FLOW] {
+            for node in ["generate-response", "reply"] {
+                assert!(catalog.contains_key(&format!("step/{}", json!([flow, node]))));
+            }
+            assert!(!catalog.contains_key(&format!("step/{}", json!([flow, "answer"]))));
+        }
         for key in keys {
             assert!(catalog.contains_key(&key), "{key}");
         }
@@ -528,10 +583,37 @@ mod tests {
     }
 
     #[test]
+    fn legacy_gtm_hr_history_reopens_without_sdk_placements() -> Result<()> {
+        let store = Arc::new(MemoryRunStore::default());
+        let caller = VerifiedCaller::new(DEMO_OWNER)?;
+        for agent in [GTM, "hr"] {
+            let event = agent360_sdk::IncomingEvent {
+                trigger: USER_MESSAGE.into(),
+                event_id: format!("old-{agent}"),
+                target: Some(agent.into()),
+                surface: Some(WEB.into()),
+                thread: Some("thread".into()),
+                conversation: None,
+                payload: json!("Hello"),
+            };
+            let mut old = configuration(store.clone(), false)?;
+            use_previous_release(&mut old);
+            let first = Application::from_config(old)?.dispatch(event.clone(), &caller, None)?;
+            let reopened = Application::from_config(configuration(store.clone(), false)?)?;
+            let again = reopened.dispatch(event, &caller, None)?;
+            assert_eq!(again.run.id, first.run.id);
+            assert!(!again.run.context.explicit_reply);
+            assert_eq!(again.messages.len(), first.messages.len());
+            assert_eq!(again.run.output, first.run.output);
+        }
+        Ok(())
+    }
+    #[test]
     fn simultaneous_gtm_replies_stay_on_the_originating_thread() -> Result<()> {
         let app =
             Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
         let caller = VerifiedCaller::new(DEMO_OWNER)?;
+        connections::slack::bind_fixture(&app, &caller)?;
         let send = |surface: &str, thread: &str, id: &str, company: &str| {
             app.dispatch(
                 agent360_sdk::IncomingEvent {
@@ -539,7 +621,11 @@ mod tests {
                     event_id: id.into(),
                     target: Some(GTM.into()),
                     surface: Some(surface.into()),
-                    thread: Some(thread.into()),
+                    thread: Some(if surface == SLACK {
+                        json!([FIXTURE_WORKSPACE, "D1", thread]).to_string()
+                    } else {
+                        thread.into()
+                    }),
                     conversation: None,
                     payload: json!(format!(
                         "Qualify {company}: 30 seats and USD 1200 monthly budget."
@@ -564,7 +650,7 @@ mod tests {
                 .filter(|m| m.author == GTM)
                 .collect();
             assert_eq!(replies.len(), 1);
-            let reply = replies[0].content.as_str().unwrap();
+            let reply = replies[0].content["text"].as_str().unwrap();
             assert!(reply.contains(own) && !reply.contains(other), "{reply}");
         }
         assert_eq!(
@@ -579,6 +665,137 @@ mod tests {
     }
 
     #[test]
+    fn keyed_webhook_resumes_on_original_release() -> Result<()> {
+        use agent360_sdk::{DeliveryOutcome, DeliveryReceipt, DeliveryRequest, DeliverySink};
+        use std::sync::Mutex;
+        #[derive(Default)]
+        struct Sink(Mutex<Vec<DeliveryRequest>>);
+        impl DeliverySink for Sink {
+            fn send(&self, r: &DeliveryRequest, _: &Invocation) -> Result<DeliveryOutcome> {
+                let mut sends = self.0.lock().unwrap();
+                sends.push(r.clone());
+                let id = sends.len().to_string();
+                let thread = json!([
+                    FIXTURE_WORKSPACE,
+                    format!("D{}", r.content["external_user"]),
+                    id
+                ])
+                .to_string();
+                Ok(DeliveryOutcome::Delivered {
+                    receipt: DeliveryReceipt {
+                        id,
+                        metadata: json!({"thread_ref":thread}),
+                    },
+                })
+            }
+        }
+        for previous in [false, true] {
+            let store = Arc::new(MemoryRunStore::default());
+            let mut config = configuration(store.clone(), false)?;
+            if previous {
+                use_previous_release(&mut config);
+            }
+            let mut app = Application::from_config(config)?;
+            let sink = Arc::new(Sink::default());
+            app.bind_notification_transport(GTM, SLACK, FIXTURE_WORKSPACE, sink.clone())?;
+            let caller = VerifiedCaller::new(DEMO_OWNER)?;
+            let mut items = vec![];
+            for name in ["alice", "bob"] {
+                let recipient = app
+                    .bind_surface_user(&VerifiedCaller::new(name)?, SLACK, FIXTURE_WORKSPACE, name)?
+                    .user_id;
+                items.push(json!({"key":name,"input":{"recipient":recipient,"content":{"conversation":{"kind":"new"},"text":name}}}));
+            }
+            let event = agent360_sdk::IncomingEvent {
+                trigger: "notification-test".into(),
+                event_id: "batch".into(),
+                target: None,
+                surface: None,
+                thread: None,
+                conversation: None,
+                payload: json!({"items":items}),
+            };
+            let first = app.dispatch(event.clone(), &caller, None)?;
+            assert_eq!(first.run.status, RunStatus::Paused, "{:?}", first.run);
+            drop(app);
+            let mut reopened = Application::from_config(configuration(store, false)?)?;
+            reopened.bind_notification_transport(GTM, SLACK, FIXTURE_WORKSPACE, sink.clone())?;
+            reopened.resume_pending()?;
+            for _ in 0..2 {
+                let run = reopened.dispatch(event.clone(), &caller, None)?.run;
+                assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run);
+                assert_eq!(run.version, if previous { "1" } else { "2" });
+                if !previous {
+                    let result = run.output.unwrap();
+                    for i in 0..2 {
+                        let child = &result["children"][i];
+                        assert_eq!(child["content"]["text"], child["key"]);
+                        assert!(child["content"]["a2ui"].is_array());
+                    }
+                }
+            }
+            assert_eq!(sink.0.lock().unwrap().len(), 2);
+        }
+        Ok(())
+    }
+    #[test]
+    fn reviewed_chat_survives_upgrade_and_delivers_once() -> Result<()> {
+        for previous in [false, true] {
+            let store = Arc::new(MemoryRunStore::default());
+            let mut config = configuration(store.clone(), true)?;
+            if previous {
+                use_previous_release(&mut config);
+            }
+            let caller = VerifiedCaller::new(DEMO_OWNER)?;
+            let event = agent360_sdk::IncomingEvent {
+                trigger: USER_MESSAGE.into(),
+                event_id: "review".into(),
+                target: Some(GTM.into()),
+                surface: Some(WEB.into()),
+                thread: Some("review".into()),
+                conversation: None,
+                payload: json!("Hello"),
+            };
+            let waiting =
+                Application::from_config(config)?.dispatch(event.clone(), &caller, None)?;
+            assert_eq!(waiting.run.status, RunStatus::WaitingForApproval);
+            assert_eq!(waiting.messages.len(), 1);
+            let app = Application::from_config(configuration(store, true)?)?;
+            app.decide(
+                &waiting.run.id,
+                if previous {
+                    "main/1:answer"
+                } else {
+                    "main/1:generate-response"
+                },
+                &caller,
+                true,
+            )?;
+            app.resume_workflow(&waiting.run.id)?;
+            for _ in 0..2 {
+                let turn = app.dispatch(event.clone(), &caller, None)?;
+                assert_eq!(turn.messages.len(), 2);
+                assert_eq!(turn.run.status, RunStatus::Succeeded);
+                if previous {
+                    assert!(!turn.run.steps.contains_key("main/2:reply"));
+                } else {
+                    let content =
+                        &turn.run.steps["main/2:reply"].output.as_ref().unwrap()["content"];
+                    assert_eq!(
+                        content["text"],
+                        turn.run.steps["main/1:generate-response"]
+                            .output
+                            .clone()
+                            .unwrap()
+                    );
+                    assert_eq!(content["a2ui"], turn.messages[1].content["a2ui"]);
+                    assert!(content["a2ui"].is_array());
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn graphs_keep_their_answer_step_and_review_policy() -> Result<()> {
         let store = Arc::new(MemoryRunStore::default());
         let app = Application::from_config(configuration(store, true)?)?;
@@ -589,11 +806,11 @@ mod tests {
             Invocation::default(),
         )?;
         assert_eq!(gtm.status, RunStatus::WaitingForApproval);
-        assert_eq!(gtm.release, "gtm-agents-demo-approval-v1");
-        assert_eq!(gtm.version, "2");
-        let step_key = "main/1:answer";
+        assert_eq!(gtm.release, "gtm-agents-demo-approval-v2");
+        assert_eq!(gtm.version, "3-generation");
+        let step_key = "main/1:generate-response";
         let step = &app.graph_run("gtm-review")?.steps[step_key];
-        assert_eq!(step.node, ANSWER_STEP);
+        assert_eq!(step.node, "generate-response");
         assert_eq!(step.version, "1");
         assert_eq!(step.approval.as_ref().unwrap().reviewer, DEMO_OWNER);
 
@@ -608,7 +825,7 @@ mod tests {
             hr.output,
             Some(json!("Offline HR: What is the leave policy?"))
         );
-        assert_eq!(hr.steps[step_key].node, ANSWER_STEP);
+        assert_eq!(hr.steps[step_key].node, "generate-response");
         assert_eq!(hr.steps[step_key].version, step.version);
         assert!(hr.steps[step_key].approval.is_none());
         Ok(())
@@ -640,7 +857,7 @@ mod tests {
                 .iter()
                 .find(|m| m.author == GTM)
                 .unwrap()
-                .content
+                .content["text"]
                 .as_str()
                 .unwrap()
                 .to_owned()

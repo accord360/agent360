@@ -30,7 +30,7 @@ target/debug/gtm-agents start-cli agents chat gtm "Qualify Acme: 12 seats and US
 The first response has this shape with generated identifiers and abbreviated content.
 
 ```json
-{"event_id":"…","thread":"…","conversation":"…","run_id":"…","status":"succeeded","content":"Offline GTM qualification: …"}
+{"event_id":"…","thread":"…","conversation":"…","run_id":"…","status":"succeeded","content":{"text":"Offline GTM qualification: …","a2ui":[{"createSurface":"…"}]}}
 ```
 
 Expect USD 300 per month. Repeat the last command to replay the same run.
@@ -135,7 +135,7 @@ to the host. To change review policy, follow the workflow module.
 | [agents/gtm.rs](src/agents/gtm.rs), [agents/hr.rs](src/agents/hr.rs) | Handlers, instructions, model bindings, limits and surfaces |
 | [workflows/gtm.rs](src/workflows/gtm.rs), [workflows/hr.rs](src/workflows/hr.rs) | Typed validation, sequencing and approval |
 | [workflows/pipeline.rs](src/workflows/pipeline.rs) | Lead routing, agent review and parallel demo preparation |
-| [workflows/steps/answer.rs](src/workflows/steps/answer.rs) | Shared named agent call |
+| [workflows/steps/generate_response.rs](src/workflows/steps/generate_response.rs) | Shared named agent call |
 | [tools/](src/tools/) | Lead qualification and schemas |
 | [connections/](src/connections/) | Shared transports. GTM declares Web and Slack inline and HR declares Web only in their respective agent files. |
 | [notifications.rs](src/notifications.rs) | Outbound routing |
@@ -152,17 +152,19 @@ Use `.then(...)` for a sequence of compatible typed steps. Choose the effect
 explicitly for each step. An agent's `.on_message(...)` derives the route and
 surface policy from the same declaration. The webhook remains independent.
 
-Both workflows now validate their input in an executable entry step, then call
-the shared answer step. Their graph version is **2**; the answer checkpoint is
-`main/1:answer`. Version-1 saved workflows are not automatically migrated. The
-answer node retains its explicit reviewer and version, and approval continuation
-does not replay the completed validation entry.
+Chat graph version 3 validates the input and calls **Generate Response** at
+`main/1:generate-response`. The GTM approval gate stays on that step.
+SDK **Reply** at `main/2:reply` delivers the approved response once. HR uses
+the same Reply without review. The CLI prints the text by default. JSON clients
+receive both `content.text` and `content.a2ui`. Direct workflow invocations
+and unaddressed webhooks use version `3-generation` and return a string.
+Previous release checkpoints retain graph version 2 and `main/1:answer`.
 
 ## Renamed application state
 
 The example now uses application `gtm-agents-demo`, agent `gtm`, workflow `gtm-flow`,
-and fixture releases `gtm-agents-demo-v1` / `gtm-agents-demo-approval-v1`. Gemini
-mode uses `gtm-agents-gemini-v1` / `gtm-agents-gemini-approval-v1`. Its Slack settings use the
+and fixture releases `gtm-agents-demo-v2` / `gtm-agents-demo-approval-v2`. Gemini
+mode uses `gtm-agents-gemini-v2` / `gtm-agents-gemini-approval-v2`. Its Slack settings use the
 `AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_` prefix; Compose port/mode settings use
 `AGENT360_GTM_AGENTS_*`, and approval uses `AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL`.
 Existing Sales and singular GTM application state, saved runs, identity links and credentials are
@@ -507,10 +509,10 @@ Schema version 2 exposes `users.user_id`,
 
 ### Notification webhook and follow-up conversations
 
-The authenticated `/v1/webhooks/notification-test` route prepares a bounded batch
+The authenticated `/v1/webhooks/notification-test` route uses SDK Notify Group to prepare a bounded keyed batch
 and runs independent delivery children through the configured Slack installation.
-Recipients must be verified canonical users. Destinations can be existing owned
-conversations or new DM message threads; users can reply in either thread with
+Recipients must be verified canonical users. Each selected user receives a new
+private DM thread. Users can reply in their thread with
 notification context retained. The demo owner is explicitly authorized to send.
 See [NOTIFICATIONS.md](../../../docs/NOTIFICATIONS.md) for payloads, authorization,
 receipts, retry and cron fixture coverage. No recurring notification schedule is enabled.

@@ -14,10 +14,59 @@ use std::{
 mod notifications;
 mod progress;
 
+fn safe_block(block: &Value) -> bool {
+    let plain = |v: &Value, max: usize| {
+        v["type"] == "plain_text"
+            && v["text"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && s.chars().count() <= max)
+    };
+    match block["type"].as_str() {
+        Some("section") => {
+            block.as_object().is_some_and(|v| v.len() == 2) && plain(&block["text"], 3000)
+        }
+        Some("actions") => {
+            block.as_object().is_some_and(|v| v.len() == 2)
+                && block["elements"].as_array().is_some_and(|v| {
+                    v.len() == 1 && {
+                        let b = &v[0];
+                        b["type"] == "button"
+                            && b["action_id"] == "agent360_view"
+                            && b.as_object().is_some_and(|o| o.len() == 4)
+                            && plain(&b["text"], 75)
+                            && b["value"].as_str().is_some_and(|s| {
+                                s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit())
+                            })
+                    }
+                })
+        }
+        _ => false,
+    }
+}
 /// Slack's legacy `mrkdwn` is not standard Markdown. Let Slack translate LLM
 /// Markdown into native rich-text blocks; keep the complete text as an accessible
 /// notification fallback. Oversized replies retain the existing plain-text path.
 fn formatted_reply(content: &Value) -> Value {
+    let content =
+        if content["a2ui"].is_array() && content["text"].is_string() && content.get("ui").is_some()
+        {
+            &content["ui"]
+        } else {
+            content
+        };
+    if let (Some(text), Some(blocks)) = (
+        content.get("text").and_then(Value::as_str),
+        content.get("blocks").and_then(Value::as_array),
+    ) && !text.contains(['<', '>', '@'])
+        && text.len() <= 3000
+        && blocks.len() <= 50
+        && blocks.iter().all(safe_block)
+    {
+        return json!({"text":text,"blocks":blocks,"mrkdwn":false,"parse":"none","link_names":false,"unfurl_links":false,"unfurl_media":false});
+    }
+    if content["degraded"] == true {
+        return json!({"text":content["fallback"],"blocks":[],"mrkdwn":false,"parse":"none","link_names":false,"unfurl_links":false,"unfurl_media":false});
+    }
     let text = content
         .as_str()
         .map(str::to_owned)

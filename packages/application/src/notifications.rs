@@ -150,7 +150,7 @@ impl<S: RunStore> Application<'_, S> {
                     &DeliveryRequest {
                         idempotency_key: format!("preflight:{}", item.key),
                         recipient: delivery.recipient,
-                        content: encode(target)?,
+                        content: self.notification_view(&delivery.content, &target, false)?,
                     },
                     context,
                 )?;
@@ -170,7 +170,15 @@ impl<S: RunStore> Application<'_, S> {
             .installation
             .as_ref()
             .ok_or_else(|| Error("notification transport is not bound".into()))?;
-        let content: Notification = decode(input.content.clone())?;
+        self.check_binding(&route.agent, &route.surface)?;
+        let mut body = input.content.clone();
+        if let Some(map) = body.as_object_mut()
+            && let Some(ui) = map.remove("ui")
+            && map.insert("text".into(), ui["fallback"].clone()).is_some()
+        {
+            return Err(Error("conflicting message formats".into()));
+        }
+        let content: Notification = decode(body)?;
         if content.text.trim().is_empty() || content.text.chars().count() > 12000 {
             return Err(Error(
                 "notification text must be 1..=12000 characters".into(),
@@ -287,7 +295,7 @@ impl<S: RunStore> Application<'_, S> {
                 &scope,
                 &request.idempotency_key,
                 None,
-                json!({"request":request,"target":candidate}),
+                json!({"request":request,"target":self.notification_view(&request.content,&candidate,true)?}),
             )?;
         }
         let saved = store
@@ -308,7 +316,7 @@ impl<S: RunStore> Application<'_, S> {
             return Err(Error("notification recipient binding changed".into()));
         }
         Ok(DeliveryRequest {
-            content: encode(target)?,
+            content: saved.value["target"].clone(),
             ..request.clone()
         })
     }
@@ -420,7 +428,15 @@ impl<S: RunStore> Application<'_, S> {
                 id: request.idempotency_key.clone(),
                 target: target.agent.clone(),
                 author: target.agent,
-                content: json!(target.text),
+                content: if let Some(frames) = request.content.get("a2ui") {
+                    json!({"a2ui":frames,"text":target.text,"ui":request.content["ui"]})
+                } else {
+                    request
+                        .content
+                        .get("ui")
+                        .cloned()
+                        .unwrap_or_else(|| json!(target.text))
+                },
                 run_id: context.run_id.clone(),
                 parent_step: Some(context.step_id.clone()),
                 author_user: None,

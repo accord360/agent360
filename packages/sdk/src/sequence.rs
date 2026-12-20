@@ -25,6 +25,11 @@ impl<I, O> TypedStep<I, O> {
     }
     /// Share a library identity across workflows without merging their bindings.
     pub fn definition(mut self, id: impl Into<String>) -> Self {
+        if agent360_application::messaging::builtin(&self.node).is_some() {
+            // Built-ins have fixed identity. Reject attempts to hide them behind project definitions during assembly.
+            self.node.version.clear();
+            return self;
+        }
         self.node.task = Arc::new(StepDefinition {
             id: id.into(),
             task: self.node.task,
@@ -264,5 +269,40 @@ impl GraphTask for StepDefinition {
         context: &Invocation,
     ) -> Result<TaskOutcome> {
         self.task.execute(input, host, context)
+    }
+}
+use agent360_application::messaging::{Content, MessagingTask, Mode, Producer, Reply};
+impl<I, O> TypedStep<I, O> {
+    pub(crate) fn messaging(task: MessagingTask, id: String) -> Self {
+        Self {
+            node: task.node(id),
+            signature: PhantomData,
+        }
+    }
+}
+impl TypedStep<Content, Reply> {
+    pub fn text(self) -> TypedStep<String, Reply> {
+        TypedStep {
+            node: self.node,
+            signature: PhantomData,
+        }
+    }
+    pub fn producer(self, producer: Producer) -> TypedStep<String, Reply> {
+        let mut step = self.text();
+        step.configure_message(|task| task.producer = Some(producer));
+        step
+    }
+}
+impl<I> TypedStep<I, Reply> {
+    fn configure_message(&mut self, f: impl FnOnce(&mut MessagingTask)) {
+        if let Some(task) = Arc::get_mut(&mut self.node.task)
+            .and_then(|t| (t as &mut dyn std::any::Any).downcast_mut::<MessagingTask>())
+        {
+            f(task);
+        }
+    }
+    pub fn mode(mut self, mode: Mode) -> Self {
+        self.configure_message(|task| task.mode = mode);
+        self
     }
 }

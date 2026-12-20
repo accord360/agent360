@@ -615,3 +615,107 @@ async fn running_api_recovers_webhook_children_without_enabling_cron() {
     worker.abort();
     let _ = worker.await;
 }
+
+#[test]
+fn sdk_proactive_webhook_and_cron_use_verified_bindings() -> Result<()> {
+    use agent360_application::messaging::{
+        Content, Destination, Kind, MessagingTask, Mode, Notice,
+    };
+    fn notices(_: Value) -> Result<Value> {
+        Ok(json!(["alice", "bob"].map(|p| Notice::new(
+            Destination::new_conversation(format!("user-{p}")),
+            Content::text("Daily Sales digest")
+        ))))
+    }
+    let store = Arc::new(MemoryRunStore::default());
+    seed(store.as_ref());
+    let mut cfg = config(store, Arc::new(Provider::default()));
+    for (id, kind, input) in [
+        ("batch", Kind::NotifyGroup, Contract::typed::<Vec<Notice>>()),
+        ("delivery", Kind::Notify, Contract::typed::<Notice>()),
+    ] {
+        let node = MessagingTask {
+            delivery_input: false,
+            keyed_child: None,
+            kind,
+            sink: "notify".into(),
+            max: if kind == Kind::Notify { 1 } else { 2 },
+            mode: Mode::Auto,
+            producer: None,
+        }
+        .node("notify".into());
+        let output = node.output.clone();
+        let mut workflow = graph(id, vec![node], input);
+        workflow.output = output;
+        cfg.workflows.iter_mut().find(|(k, _)| k == id).unwrap().1 = workflow;
+    }
+    cfg.triggered_workflows
+        .iter_mut()
+        .find(|r| r.trigger == "daily")
+        .unwrap()
+        .translate = notices;
+    cfg.triggered_workflows
+        .iter_mut()
+        .find(|r| r.trigger == "hook")
+        .unwrap()
+        .workflow = "delivery".into();
+    let mut app = Application::from_config(cfg)?;
+    link(&app);
+    let transport = Arc::new(Transport::default());
+    let plain = json!(Notice::new(
+        Destination::new_conversation("user-alice"),
+        Content::text("hello")
+    ));
+    assert_eq!(
+        hook(&app, "unbound", plain.clone(), "operator").run.status,
+        RunStatus::Failed
+    );
+    app.bind_notification_transport("gtm", "slack", "TTEST", transport.clone())?;
+    assert_eq!(
+        hook(&app, "denied", plain.clone(), "bob").run.status,
+        RunStatus::Failed
+    );
+    let hello = hook(&app, "hello", plain, "operator").run;
+    assert_eq!(hello.status, RunStatus::Succeeded);
+    let pair = &hello.output.as_ref().unwrap()["content"];
+    assert_eq!(pair["text"], "hello");
+    assert!(pair["a2ui"].is_array());
+    let (target, receipt) = transport.0.lock().unwrap().values().next().unwrap().clone();
+    for user in ["user-alice", "user-bob"] {
+        let existing = json!({"destination":{"recipient":user,"conversation":{"kind":"existing","conversation_id":receipt.metadata["conversation_id"]}},"content":"follow up"});
+        assert_eq!(
+            hook(&app, user, existing, "operator").run.status,
+            RunStatus::Failed
+        );
+    }
+    assert_eq!(transport.0.lock().unwrap().len(), 1);
+    assert_eq!(target.content["text"], pair["text"]);
+    assert_eq!(target.content["a2ui"], pair["a2ui"]);
+    assert_eq!(target.content["ui"]["blocks"][0]["text"]["text"], "hello");
+    let batch = app.tick(0)?.remove(0).run;
+    app.resume_pending()?;
+    assert_eq!(app.graph_run(&batch.id)?.status, RunStatus::Succeeded);
+    assert!(app.tick(0)?.is_empty());
+    let deliveries = transport.0.lock().unwrap();
+    assert_eq!(deliveries.len(), 3);
+    let mut sales = vec![];
+    let mut conversations = std::collections::BTreeSet::new();
+    for (request, receipt) in deliveries.values() {
+        let target: ResolvedNotification = serde_json::from_value(request.content.clone()).unwrap();
+        assert!(target.thread_ref.is_none());
+        assert!(conversations.insert(target.conversation_id));
+        assert!(
+            receipt.metadata["thread_ref"]
+                .as_str()
+                .unwrap()
+                .contains("DU")
+        );
+        if target.text == "Daily Sales digest" {
+            sales.push(target.principal);
+        }
+    }
+    sales.sort();
+    assert_eq!(sales, ["alice", "bob"]); // Carol is also linked but outside Sales.
+
+    Ok(())
+}

@@ -9,16 +9,21 @@ pub(crate) fn hr(input: String, context: &AgentContext<'_>) -> Result<String> {
 pub(crate) struct HrFixture;
 impl ModelProvider for HrFixture {
     fn complete(&self, request: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
+        let prompt = request
+            .messages
+            .last()
+            .map(|m| m.text_content())
+            .unwrap_or_default();
+        // The chat adapter wraps the current turn in private history and memory.
+        // Never echo the full context into an offline answer.
+        let context = serde_json::from_str::<serde_json::Value>(&prompt).ok();
+        let question = context
+            .as_ref()
+            .and_then(|v| v["current"].as_str())
+            .unwrap_or(&prompt);
         Ok(ModelResponse::text(
             "fixture",
-            format!(
-                "Offline HR: {}",
-                request
-                    .messages
-                    .last()
-                    .map(|m| m.text_content())
-                    .unwrap_or_default()
-            ),
+            format!("Offline HR: {question}"),
         ))
     }
 }

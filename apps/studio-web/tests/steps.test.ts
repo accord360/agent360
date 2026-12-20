@@ -24,3 +24,41 @@ test("only explicit definition versions group, preserving node-specific usage", 
   expect(usages([b], b.id)).toEqual([b]);
   expect(stepLibrary(list)[0].caption).toContain("a · b");
 });
+
+test("SDK identity includes origin and version and supports old catalogs", () => {
+  const sdk = { ...registration("a", "Reply", "sdk.reply"), origin: "sdk" };
+  const local = registration("b", "Reply", "sdk.reply");
+  const def = {
+    kind: "builtin",
+    key: "builtin/sdk.reply",
+    id: "sdk.reply",
+    builtin: {
+      id: "sdk.reply",
+      version: "1",
+      available: true,
+      name: "Reply",
+      audience: "Private",
+      input: "Content",
+      output: "Reply",
+      modes: ["auto"],
+    },
+  };
+  expect(stepLibrary([sdk, local, def]).map((i) => i.key)).toEqual([
+    local.key,
+    def.key,
+  ]);
+  const flows = ["gtm-flow", "hr-flow"];
+  const rows = stepLibrary([
+    def,
+    ...flows.flatMap((flow) => [
+      { ...registration(flow, "reply", "sdk.reply"), origin: "sdk" },
+      registration(flow, "generate-response", "Generate Response"),
+    ]),
+  ]);
+  expect(rows.map((r) => r.name)).toEqual(["Generate Response", "Reply"]);
+  for (const row of rows) expect(row.caption).toContain("gtm-flow · hr-flow");
+  expect(stepLibrary([def, def])).toHaveLength(1);
+  expect(usages([sdk, local], sdk.id)).toEqual([sdk]);
+  expect(stepLibrary([sdk])).toHaveLength(1);
+  expect(stepLibrary([{ ...sdk, version: "2" }, def])).toHaveLength(2);
+});

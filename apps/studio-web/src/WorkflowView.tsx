@@ -5,6 +5,7 @@ import type { Item, Rights } from "./api";
 import { Button } from "@accord360/ui";
 type GraphEntry = Omit<Entry, "kind"> & { kind: Entry["kind"] | "message" };
 export type Step = {
+  builtin?: boolean;
   entry?: GraphEntry;
   id: string;
   key: string;

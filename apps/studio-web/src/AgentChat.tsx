@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Textarea } from "@accord360/ui";
 import { Plus, ArrowUp, MessageSquare, Bot } from "lucide-react";
+import { Presentation } from "./ReactChat";
 import { api } from "./api";
 
-type Turn = { text: string; event: string; answer?: string; error?: string };
+type Turn = {
+  text: string;
+  event: string;
+  answer?: React.ReactNode;
+  error?: string;
+};
 type Reply = { id: string; content: unknown; status: string };
 export function AgentChat({
   agent,
@@ -40,11 +46,21 @@ export function AgentChat({
         config: { agent, thread, event: turn.event, text: turn.text },
       });
       const answer =
-        typeof reply.content === "string"
-          ? reply.content
-          : reply.content == null
-            ? "Run status: " + reply.status
-            : JSON.stringify(reply.content, null, 2);
+        typeof reply.content === "string" ? (
+          reply.content
+        ) : reply.content == null ? (
+          "Run status: " + reply.status
+        ) : (
+          <Presentation
+            value={reply.content}
+            onAction={async (token) => {
+              await api({
+                action: "message-action",
+                config: { token, thread },
+              });
+            }}
+          />
+        );
       setMessages([...previous, { ...turn, error: undefined, answer }]);
     } catch (error) {
       setMessages([

@@ -1,0 +1,1 @@
+Official [A2UI](https://github.com/google/A2UI/tree/1ff5fdafe9b0d2d8ea310ef5e7ebc7742e12bd9d) 1.0 schemas from specification/v1_0/json and catalogs/basic/v1. Apache-2.0. Validate locally without remote resolution.

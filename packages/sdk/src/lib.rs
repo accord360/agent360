@@ -23,6 +23,7 @@ extern crate self as agent360_sdk;
 pub use agent360_macros::{agent, agent_registration, step, tool, typed_tool, workflow};
 
 pub mod authoring;
+pub mod messaging;
 
 pub use agent360_adapters::incoming::{api, cli};
 

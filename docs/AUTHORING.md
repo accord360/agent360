@@ -96,7 +96,7 @@ validator. Schema derives must be supplied on user-defined types.
 
 ```rust,ignore
 #[agent360_sdk::step]
-fn answer(input: String, context: &agent360_sdk::StepContext<'_>)
+fn reply(input: String, context: &agent360_sdk::StepContext<'_>)
     -> agent360_sdk::Result<String>
 {
     context.call(0, input)
@@ -251,3 +251,51 @@ execution. Keep handler errors safe for downstream consumption.
 The [GTM batch example](../apps/examples/gtm-agents/src/workflows/pipeline.rs)
 uses the existing follow-up workflow once per review. It has no external
 trigger or message delivery. Its 66-step budget allows up to 64 reviews.
+
+## SDK messaging
+
+Use a terminal Reply to continue a verified DM or authorized shared thread. The host sets shared visibility with `set_shared_reply_policy` and verifies private Slack routes with `set_private_reply_policy`. Notify starts one new private conversation. Notify Group preflights a batch of 2–16 distinct users before starting independent deliveries. Bind the notification route and authorize the initiating service account first. A webhook or scheduled job can supply Notice values without a reply thread.
+
+```rust
+use agent360_sdk::{WorkflowBuilder, messaging::{
+    reply, notify, notify_group, Mode, Content, Destination, Notice,
+}};
+
+let private = WorkflowBuilder::new("private-reply")
+    .then(reply("respond").mode(Mode::Auto))
+    .build()?;
+let shared = WorkflowBuilder::new("channel-reply")
+    .then(reply("respond").mode(Mode::FinalOnly))
+    .build()?;
+let single = WorkflowBuilder::new("reminder")
+    .then(notify("send", "slack-notifications"))
+    .build()?;
+let batch = WorkflowBuilder::new("reminders")
+    .then(notify_group("send", "slack-notifications", 16))
+    .build()?;
+
+
+app.set_surface_converter("web", agent360_sdk::messaging::ReactWeb)?;
+app.set_surface_converter("slack", agent360_sdk::messaging::Slack)?;
+```
+
+Use .text() for a preceding String step or .producer(callback) for complete A2UI frames or literal text deltas. Auto streams only with an incremental producer, client and converter. StreamRequired fails closed. FinalOnly buffers the result. Resume an authenticated stream with X-Agent360-Content-After set to the last received reply sequence. Reconcile interrupted runs against stored frames and delivery receipts before retrying. A disconnected client can reconnect without starting another turn.
+
+Content::text normalizes to A2UI 1.0. Content::a2ui_v1 accepts an ordered message list and an accessible summary. The offline Basic Catalog profile supports Text, Row, Column, Card and event Button with local data bindings. Limit a surface to 64 nodes, 64 frames and 3000 bytes per text field. Register event handlers separately. A summary can replace unsupported content only with explicit allow_text_fallback and no required controls.
+
+Implement SurfaceConverter::convert on Validated to consume messages(), summary() or tree(). A wrapper can call ReactWeb.convert(input) and customize its return value. Register the wrapper on the desired surface. The consumer owns styling and delivery. No model or delivery credentials enter the converter. See packages/sdk/tests/messaging.rs for executable examples.
+
+The SDK ships the React consumer in packages/sdk/ui/ReactChat.tsx and as messaging::REACT_CHAT_TSX. Copy it into your Tailwind source tree and map RegistryCard, CardContent and RegistryButton to your local shadcn/ui exports. Pass the converted tree as value. Provide onAction(token) to submit the opaque reference through the authenticated thread. Omit onAction for inert previews. Studio uses the same component.
+
+
+### Read one message in either format
+
+Reply returns `Reply.content`. Notify returns `NotificationResult.content` alongside `outcome`. Notify Group returns `NotificationReport.children` with each keyed recipient’s own `content` and delivery status. Each content object contains both `text` and `a2ui`. Display one representation. A surface can also use the stored converted `ui` view.
+
+```rust
+let reply: Reply = serde_json::from_value(run.output.clone().unwrap())?;
+println!("{}", reply.content.text);
+let messages = &reply.content.a2ui;
+```
+
+For Stream Reply, apply each ordered `content.a2ui` operation once and replace the text snapshot with `content.text`. Text producers emit deltas. Rich producers supply a complete, independently readable `Card.fallback` for the current state on every update, for example “Acme · 12 seats” followed by “Acme · 14 seats”. The SDK checks structure and bounds. Authors ensure the summary accurately reflects the rich state. Completion contains the full ordered A2UI sequence and last text snapshot. Reconcile by run and sequence to avoid a second message.
