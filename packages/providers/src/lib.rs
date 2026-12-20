@@ -1,16 +1,25 @@
 //! Native synchronous model adapters plus a credential-free deterministic fixture.
 pub mod anthropic;
+pub mod bedrock;
 mod common;
+mod custom;
+pub use custom::provider_fn;
 pub mod gemini;
 pub mod openai;
 mod reasoning;
 mod transport;
 pub use anthropic::AnthropicProvider;
+pub use bedrock::BedrockProvider;
 pub use gemini::GeminiProvider;
 pub use openai::OpenAiProvider;
 pub use transport::{ApiKey, TransportConfig};
 
-use agent360_core::{Error, ModelProvider, ModelRequest, ModelResponse, Role};
+use agent360_core::Error;
+pub use agent360_core::{
+    ContentBlock, FinishReason, GenerationOptions, Message, ModelProvider, ModelRequest,
+    ModelResponse, ModelResult, ProviderDescriptor, ProviderError, ProviderErrorKind, Role,
+    TokenUsage, ToolChoice, ToolDefinition,
+};
 
 pub struct EchoProvider;
 impl ModelProvider for EchoProvider {

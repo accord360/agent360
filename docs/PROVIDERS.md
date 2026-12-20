@@ -1,7 +1,7 @@
 # Model providers
 
 `agent360-core::ModelProvider` is the single object-safe synchronous interface for
-Echo, OpenAI, Anthropic, Gemini and custom providers. SDK reexports the neutral
+OpenAI, Anthropic, Gemini, Bedrock, the Echo fixture and custom providers. SDK reexports the neutral
 contracts. Concrete adapters live in `agent360-providers`; core has no HTTP,
 credentials or vendor dependencies. Applications register them through the existing
 provider/agent APIs without branching on vendor protocol.
@@ -52,12 +52,76 @@ existing provider/model selection and use default generation options; callers
 needing per-step inference overrides can invoke a configured agent or use a
 custom task calling the same provider interface.
 
+## Bedrock
+
+Pass a Bedrock API key and a commercial AWS region to the constructor.
+Choose a model that supports [Bedrock Runtime Chat Completions](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html)
+in that region. The model ID passes through unchanged. This adapter uses bearer
+authentication. IAM credential discovery, SigV4 and Converse are outside its scope.
+
+```rust,ignore
+use agent360_providers::{ApiKey, BedrockProvider};
+let key = ApiKey::new(std::env::var("AWS_BEARER_TOKEN_BEDROCK")?)?;
+let provider = BedrockProvider::new("us-east-1", key)?;
+```
+
+## Add a custom provider
+
+For a bearer-authenticated Chat Completions service, configure the API root.
+Agent360 appends `chat/completions`. Use a trusted URL from host configuration,
+a unique static ID and a key issued for that URL. For example, an application
+can register [OpenRouter](https://openrouter.ai/docs/quickstart) directly.
+
+```rust,ignore
+use agent360_providers::{ApiKey, OpenAiProvider, TransportConfig};
+use std::sync::Arc;
+
+let provider = OpenAiProvider::compatible(
+    "openrouter",
+    ApiKey::new(std::env::var("OPENROUTER_API_KEY")?)?,
+    TransportConfig::new("https://openrouter.ai/api/v1/"),
+)?;
+app.register_provider("openrouter", Arc::new(provider))?;
+```
+
+For [Vercel AI Gateway](https://vercel.com/docs/ai-gateway), use
+`vercel-ai-gateway`, `AI_GATEWAY_API_KEY` and `https://ai-gateway.vercel.sh/v1/`.
+These are application examples. Bedrock and compatible endpoints share text,
+function tools, usage and error handling. They send `max_completion_tokens` when
+a limit is set and reject explicit thinking and reasoning controls. Check model
+support for each option. Test fixtures do not verify live gateway behavior.
+
+For a different protocol, wrap an existing synchronous client in `provider_fn`.
+Here the application supplies a client that accepts the full message history.
+
+```rust,ignore
+use agent360_providers::*;
+let provider = provider_fn(
+    ProviderDescriptor { id: "internal", ..Default::default() },
+    move |request| {
+        let text = client.generate(&request.model, &request.messages)
+            .map_err(|_| ProviderError::new("internal", ProviderErrorKind::Transport))?;
+        Ok(ModelResponse::text(&request.model, text))
+    },
+)?;
+app.register_agent("helper", agent, &provider, vec![])?;
+```
+
+The callback defaults to text. Set `tool_calls: true` to accept tool definitions
+and return structured calls. List supported generation options in `options`.
+The wrapper validates inputs and outputs, rejects undeclared options and checks
+cancellation before and after the callback. The client owns in-flight cancellation,
+timeouts and credential handling. Keep raw client errors out of model responses.
+Implement `ModelProvider` directly for custom extensions or per-model reasoning
+capabilities. No central provider list or runtime modification is required.
+
 ## Supported APIs and common options
 
 | Adapter | Protocol | Authentication | Default API root |
 | --- | --- | --- | --- |
 | OpenAiProvider | Chat Completions | Bearer key | `https://api.openai.com/v1/` |
 | AnthropicProvider | Messages, explicit `2023-06-01` header | `x-api-key` | `https://api.anthropic.com/v1/` |
+| BedrockProvider | Bedrock Runtime Chat Completions | Bedrock bearer key | `https://bedrock-runtime.{region}.amazonaws.com/openai/v1/` |
 | GeminiProvider | Developer API generateContent, `v1beta` | `x-goog-api-key` header | `https://generativelanguage.googleapis.com/v1beta/` |
 
 Anthropic's `with_config` accepts a version header; changing it requires retesting
@@ -202,7 +266,7 @@ but no real keys or vendor service. Workspace tests cover the migrated callers
 and credential-free examples. No paid live call or vendor conformance claim is
 part of this implementation.
 
-Deferred: Responses and Interactions APIs, Azure/Vertex/Bedrock, OAuth, streaming,
+Deferred: Responses and Interactions APIs, Azure/Vertex, Bedrock Converse and SigV4, OAuth, streaming,
 async model traits, guaranteed remote request cancellation, embeddings, multimodal, built-in hosted tools,
 automatic retry/fallback, model catalog discovery, billing and cross-version live
 run migration. The complete Phase 1 experience remains unfinished.

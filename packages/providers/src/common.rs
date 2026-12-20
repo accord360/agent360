@@ -10,6 +10,13 @@ pub(crate) const OPTIONS: &[&str] = &[
     "reasoning_effort",
     "thinking",
 ];
+pub(crate) const CHAT_OPTIONS: &[&str] = &[
+    "max_output_tokens",
+    "temperature",
+    "top_p",
+    "stop_sequences",
+    "tool_choice",
+];
 pub(crate) const OPENAI_OPTIONS: &[&str] = &[
     "max_output_tokens",
     "temperature",

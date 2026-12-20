@@ -22,8 +22,9 @@ cargo run -p agent360-gtm-agents --bin gtm-agents --locked
 
 The demo uses a deterministic provider, typed echo tool and in-memory run storage.
 Typed graphs, SQLite/PostgreSQL recovery, approvals and local API/CLI startup are
-implemented as an initial foundation. [OpenAI, Anthropic and Gemini adapters](docs/PROVIDERS.md)
-implement the shared model interface with offline protocol coverage. Model-token
+implemented as an initial foundation. [OpenAI, Anthropic, Gemini and Bedrock adapters](docs/PROVIDERS.md)
+implement the shared model interface with offline protocol coverage.
+[Add a custom provider](docs/PROVIDERS.md#add-a-custom-provider) with an endpoint or a Rust callback. Model-token
 streaming and GPUI wiring remain deferred.
 Register named default agents and custom executors in the SDK
 [application root](docs/APPLICATION.md), author components with

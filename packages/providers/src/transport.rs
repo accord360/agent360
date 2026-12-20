@@ -25,10 +25,10 @@ impl ApiKey {
     pub(crate) fn header(&self) -> HeaderValue {
         self.0.clone()
     }
-    pub(crate) fn bearer(&self) -> ModelResult<HeaderValue> {
+    pub(crate) fn bearer(&self, provider: &str) -> ModelResult<HeaderValue> {
         let mut value =
             HeaderValue::from_bytes([b"Bearer ", self.0.as_bytes()].concat().as_slice())
-                .map_err(|_| ProviderError::new("openai", Kind::InvalidConfiguration))?;
+                .map_err(|_| ProviderError::new(provider, Kind::InvalidConfiguration))?;
         value.set_sensitive(true);
         Ok(value)
     }

@@ -118,6 +118,7 @@ fn read_request(stream: &mut TcpStream) -> (String, Value) {
 fn provider(kind: &str, config: TransportConfig) -> Box<dyn ModelProvider> {
     let key = ApiKey::new("offline-secret").unwrap();
     match kind {
+        "bedrock" => Box::new(BedrockProvider::with_config(key, config).unwrap()),
         "openai" => Box::new(OpenAiProvider::with_config(key, config).unwrap()),
         "anthropic" => Box::new(AnthropicProvider::with_config(key, config, "2023-06-01").unwrap()),
         "gemini" => Box::new(GeminiProvider::with_config(key, config).unwrap()),
@@ -137,7 +138,7 @@ fn request() -> ModelRequest {
 }
 fn answer(kind: &str) -> Value {
     match kind {
-        "openai" => {
+        "openai" | "bedrock" => {
             json!({"id":"r1","model":"test-model","choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}})
         }
         "anthropic" => {
@@ -152,7 +153,7 @@ fn answer(kind: &str) -> Value {
 fn calls(kind: &str) -> Value {
     let args = json!({"text":"hello"});
     match kind {
-        "openai" => {
+        "openai" | "bedrock" => {
             json!({"model":"test-model","choices":[{"message":{"role":"assistant","content":"working","tool_calls":[{"id":"a","type":"function","function":{"name":"echo","arguments":args.to_string()}},{"id":"b","type":"function","function":{"name":"echo","arguments":args.to_string()}}]},"finish_reason":"tool_calls"}]})
         }
         "anthropic" => {
@@ -172,7 +173,7 @@ fn count_calls(r: &ModelResponse) -> usize {
 }
 #[test]
 fn native_text_and_correlated_multi_call_roundtrips_share_one_contract() {
-    for kind in ["openai", "anthropic", "gemini"] {
+    for kind in ["openai", "anthropic", "gemini", "bedrock"] {
         let server = Server::new(vec![(200, calls(kind)), (200, answer(kind))]);
         let p = provider(kind, server.config.clone());
         let mut r = request();
@@ -207,7 +208,7 @@ fn native_text_and_correlated_multi_call_roundtrips_share_one_contract() {
         );
         let wire = &seen[0].body;
         match kind {
-            "openai" => {
+            "openai" | "bedrock" => {
                 assert!(seen[0].head.starts_with("POST /v1/chat/completions "));
                 assert!(
                     seen[0]
@@ -292,11 +293,11 @@ fn native_text_and_correlated_multi_call_roundtrips_share_one_contract() {
 
 #[test]
 fn malformed_unsupported_and_unsuccessful_turns_never_become_calls() {
-    for kind in ["openai", "anthropic", "gemini"] {
+    for kind in ["openai", "anthropic", "gemini", "bedrock"] {
         let mut variants = vec![json!({})];
         let mut v = calls(kind);
         match kind {
-            "openai" => v["choices"][0]["message"]["tool_calls"][1]["id"] = json!("a"),
+            "openai" | "bedrock" => v["choices"][0]["message"]["tool_calls"][1]["id"] = json!("a"),
             "anthropic" => v["content"][3]["id"] = json!("a"),
             "gemini" => {
                 v["candidates"][0]["content"]["parts"][2]["functionCall"]["id"] = json!("a")
@@ -306,7 +307,7 @@ fn malformed_unsupported_and_unsuccessful_turns_never_become_calls() {
         variants.push(v);
         let mut v = calls(kind);
         match kind {
-            "openai" => {
+            "openai" | "bedrock" => {
                 v["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = json!("[]")
             }
             "anthropic" => v["content"][2]["input"] = json!([]),
@@ -318,7 +319,7 @@ fn malformed_unsupported_and_unsuccessful_turns_never_become_calls() {
         variants.push(v);
         let mut v = calls(kind);
         match kind {
-            "openai" => {
+            "openai" | "bedrock" => {
                 v["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
                     json!("{broken")
             }
@@ -331,7 +332,7 @@ fn malformed_unsupported_and_unsuccessful_turns_never_become_calls() {
         variants.push(v);
         let mut v = calls(kind);
         match kind {
-            "openai" => v["choices"][0]["finish_reason"] = json!("length"),
+            "openai" | "bedrock" => v["choices"][0]["finish_reason"] = json!("length"),
             "anthropic" => v["stop_reason"] = json!("max_tokens"),
             "gemini" => v["candidates"][0]["finishReason"] = json!("MAX_TOKENS"),
             _ => panic!(),
@@ -339,7 +340,7 @@ fn malformed_unsupported_and_unsuccessful_turns_never_become_calls() {
         variants.push(v);
         let mut v = answer(kind);
         match kind {
-            "openai" => v["choices"][0]["message"]["refusal"] = json!("refused"),
+            "openai" | "bedrock" => v["choices"][0]["message"]["refusal"] = json!("refused"),
             "anthropic" => v["stop_reason"] = json!("refusal"),
             "gemini" => v["promptFeedback"] = json!({"blockReason":"SAFETY"}),
             _ => panic!(),
@@ -347,7 +348,7 @@ fn malformed_unsupported_and_unsuccessful_turns_never_become_calls() {
         variants.push(v);
         let mut v = answer(kind);
         match kind {
-            "openai" => v["choices"][0]["message"]["content"] = json!(""),
+            "openai" | "bedrock" => v["choices"][0]["message"]["content"] = json!(""),
             "anthropic" => v["content"] = json!([]),
             "gemini" => v["candidates"][0]["content"]["parts"] = json!([]),
             _ => panic!(),
@@ -355,7 +356,7 @@ fn malformed_unsupported_and_unsuccessful_turns_never_become_calls() {
         variants.push(v);
         if kind != "anthropic" {
             let mut v = answer(kind);
-            let key = if kind == "openai" {
+            let key = if matches!(kind, "openai" | "bedrock") {
                 "choices"
             } else {
                 "candidates"
@@ -375,7 +376,7 @@ fn malformed_unsupported_and_unsuccessful_turns_never_become_calls() {
 
 #[test]
 fn transport_failures_are_safe_bounded_and_not_retried() {
-    for kind in ["openai", "anthropic", "gemini"] {
+    for kind in ["openai", "anthropic", "gemini", "bedrock"] {
         for (status, expected) in [
             (400, ProviderErrorKind::InvalidRequest),
             (401, ProviderErrorKind::Authentication),
@@ -452,7 +453,7 @@ fn transport_failures_are_safe_bounded_and_not_retried() {
 
 #[test]
 fn invalid_extensions_history_options_and_foreign_context_fail_before_http() {
-    for kind in ["openai", "anthropic", "gemini"] {
+    for kind in ["openai", "anthropic", "gemini", "bedrock"] {
         let mut config = TransportConfig::new("http://127.0.0.1:1/");
         config.allow_loopback_http = true;
         let p = provider(kind, config);
@@ -637,7 +638,7 @@ struct EchoInput {
 }
 #[test]
 fn registered_agents_use_each_native_adapter_without_vendor_branches() {
-    for kind in ["openai", "anthropic", "gemini"] {
+    for kind in ["openai", "anthropic", "gemini", "bedrock"] {
         let server = Server::new(vec![(200, calls(kind)), (200, answer(kind))]);
         let p = provider(kind, server.config.clone());
         let invoked = AtomicUsize::new(0);
@@ -805,7 +806,7 @@ fn echo_fixture_keeps_credentials_optional_and_uses_the_same_trait() {
 #[test]
 fn direct_model_tasks_preserve_the_normalized_envelope_for_all_adapters() {
     use agent360_core::StepHost;
-    for kind in ["openai", "anthropic", "gemini"] {
+    for kind in ["openai", "anthropic", "gemini", "bedrock"] {
         let server = Server::new(vec![(200, answer(kind))]);
         let p = provider(kind, server.config.clone());
         let mut app =
@@ -1016,4 +1017,237 @@ fn cancelled_tool_batch_retains_first_exchange_and_skips_later_calls() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(report.tools.len(), 1);
     assert_eq!(report.tools[0].result, Some(json!("effect completed")));
+}
+
+#[test]
+fn custom_chat_endpoint_preserves_identity_and_tool_history() {
+    let server = Server::new(vec![
+        (200, calls("openai")),
+        (200, answer("openai")),
+        (401, json!({"error":"offline-secret"})),
+    ]);
+    let mut config = server.config.clone();
+    config.base_url.push_str("gateway");
+    let p = OpenAiProvider::compatible(
+        "team-gateway",
+        ApiKey::new("offline-secret").unwrap(),
+        config,
+    )
+    .unwrap();
+    assert_eq!(p.descriptor().id, "team-gateway");
+    assert!(!p.descriptor().options.contains(&"reasoning_effort"));
+    let mut r = request();
+    r.model = "vendor/model".into();
+    r.options.reasoning_effort = Some(ReasoningEffort::High);
+    assert_eq!(
+        p.complete(&r).unwrap_err().kind,
+        ProviderErrorKind::UnsupportedFeature
+    );
+    r.options.reasoning_effort = None;
+    let response = p.complete(&r).unwrap();
+    assert_eq!(count_calls(&response), 2);
+    r.messages.push(response.assistant_message());
+    for id in ["a", "b"] {
+        r.messages
+            .push(Message::tool_result(id, "echo", json!({"ok":true})));
+    }
+    assert_eq!(p.complete(&r).unwrap().final_text().unwrap(), "done");
+    let e = p.complete(&r).unwrap_err();
+    assert_eq!(e.provider, "team-gateway");
+    assert_eq!(e.status, Some(401));
+    assert!(!format!("{e:?}").contains("offline-secret"));
+    let seen = server.finish();
+    assert_eq!(seen.len(), 3);
+    assert!(
+        seen[0]
+            .head
+            .starts_with("POST /v1/gateway/chat/completions ")
+    );
+    assert!(
+        seen[0]
+            .head
+            .to_lowercase()
+            .contains("authorization: bearer offline-secret")
+    );
+    assert_eq!(seen[0].body["model"], "vendor/model");
+    assert!(seen[0].body.get("n").is_none());
+    assert_eq!(seen[1].body["messages"][4]["tool_call_id"], "b");
+}
+
+#[test]
+fn bedrock_and_custom_endpoint_validation() {
+    let key = || ApiKey::new("offline-secret").unwrap();
+    assert_eq!(
+        BedrockProvider::new("us-east-1", key())
+            .unwrap()
+            .descriptor()
+            .id,
+        "bedrock"
+    );
+    for region in [
+        "",
+        "us-east-1.evil/path",
+        "user@host",
+        "us-east-1?query",
+        "-",
+        "us-east-1:80",
+    ] {
+        assert!(BedrockProvider::new(region, key()).is_err());
+    }
+    for id in [
+        "",
+        "openai",
+        "anthropic",
+        "gemini",
+        "bedrock",
+        "echo",
+        "bad id",
+    ] {
+        assert!(
+            OpenAiProvider::compatible(id, key(), TransportConfig::new("https://example.test/v1"))
+                .is_err()
+        );
+    }
+    assert!(
+        OpenAiProvider::compatible(
+            "team",
+            key(),
+            TransportConfig::new("http://example.test/v1")
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn callback_registers_with_the_application_and_validates_both_directions() {
+    let descriptor = ProviderDescriptor {
+        id: "internal",
+        ..Default::default()
+    };
+    let calls = AtomicUsize::new(0);
+    let p = provider_fn(descriptor.clone(), |r| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ModelResponse::text(&r.model, "hello from custom"))
+    })
+    .unwrap();
+    let mut app =
+        agent360_application::Application::new(agent360_storage::MemoryRunStore::default());
+    app.register_agent(
+        "custom",
+        agent360_application::Agent::new("custom", "Be useful", "internal-v1"),
+        &p,
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(app.invoke("custom", "hello").unwrap(), "hello from custom");
+    let mut r = request();
+    assert_eq!(
+        p.complete(&r).unwrap_err().kind,
+        ProviderErrorKind::UnsupportedFeature
+    );
+    r.tools.clear();
+    r.options.temperature = Some(0.5);
+    assert_eq!(p.complete(&r).unwrap_err().parameter, Some("temperature"));
+    r.options = Default::default();
+    let invalid = provider_fn(descriptor, |_| Ok(ModelResponse::text("", "bad"))).unwrap();
+    assert_eq!(
+        invalid.complete(&r).unwrap_err().kind,
+        ProviderErrorKind::MalformedResponse
+    );
+    let control = ExecutionControl::default();
+    control.cancel();
+    r.control = Some(control);
+    let err = p.complete(&r).unwrap_err();
+    assert_eq!(err.kind, ProviderErrorKind::Cancelled);
+    assert_eq!(err.provider, "internal");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn bedrock_runtime_uses_bearer_chat_completions_and_preserves_model_ids() {
+    let server = Server::new(vec![(200, answer("openai")), (200, json!({"choices":[]}))]);
+    let mut config = server.config.clone();
+    config.base_url = config.base_url.replace("/v1/", "/openai/v1/");
+    let p = BedrockProvider::with_config(ApiKey::new("offline-secret").unwrap(), config).unwrap();
+    let r = ModelRequest::new(
+        "openai.gpt-oss-120b-1:0",
+        vec![Message::text(Role::User, "hello")],
+    );
+    assert_eq!(p.complete(&r).unwrap().final_text().unwrap(), "done");
+    let error = p.complete(&r).unwrap_err();
+    assert_eq!(error.kind, ProviderErrorKind::MalformedResponse);
+    assert_eq!(error.provider, "bedrock");
+    let seen = server.finish();
+    assert!(
+        seen[0]
+            .head
+            .starts_with("POST /openai/v1/chat/completions ")
+    );
+    assert!(
+        seen[0]
+            .head
+            .to_lowercase()
+            .contains("authorization: bearer offline-secret")
+    );
+    assert_eq!(seen[0].body["model"], r.model);
+    assert!(seen[0].body.get("n").is_none());
+}
+
+#[test]
+fn callback_rejects_empty_and_reserved_provider_ids() {
+    for id in ["", "echo", "openai", "anthropic", "gemini", "bedrock"] {
+        let result = provider_fn(
+            ProviderDescriptor {
+                id,
+                ..Default::default()
+            },
+            |_| panic!("registration must not call the client"),
+        );
+        assert_eq!(
+            result.err().unwrap().kind,
+            ProviderErrorKind::InvalidConfiguration,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn text_only_callback_cannot_return_tool_calls() {
+    let provider = provider_fn(ProviderDescriptor::default(), |r| {
+        Ok(ModelResponse::tool_call(
+            &r.model,
+            "call-1",
+            "echo",
+            json!({"text":"hello"}),
+        ))
+    })
+    .unwrap();
+    let request = ModelRequest::new("test-model", vec![Message::text(Role::User, "hello")]);
+    assert_eq!(
+        provider.complete(&request).unwrap_err().kind,
+        ProviderErrorKind::UnsupportedFeature
+    );
+}
+
+#[test]
+fn callback_discards_result_when_deadline_expires_during_execution() {
+    let invoked = AtomicUsize::new(0);
+    let provider = provider_fn(ProviderDescriptor::default(), |r| {
+        invoked.fetch_add(1, Ordering::SeqCst);
+        let control = r.control.as_ref().unwrap();
+        let start = Instant::now();
+        while control.check().is_ok() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(ModelResponse::text(&r.model, "late result"))
+    })
+    .unwrap();
+    let mut request = ModelRequest::new("test-model", vec![Message::text(Role::User, "hello")]);
+    request.control = Some(ExecutionControl::new(Some(unix_time_ms() + 100)));
+    assert_eq!(
+        provider.complete(&request).unwrap_err().kind,
+        ProviderErrorKind::DeadlineExceeded
+    );
+    assert_eq!(invoked.load(Ordering::SeqCst), 1);
 }

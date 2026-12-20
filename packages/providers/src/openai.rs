@@ -5,6 +5,7 @@ use reqwest::header::{AUTHORIZATION, HeaderMap};
 use serde_json::{Value, json};
 
 pub struct OpenAiProvider {
+    id: &'static str,
     transport: Transport,
     key: ApiKey,
 }
@@ -13,8 +14,24 @@ impl OpenAiProvider {
         Self::with_config(key, TransportConfig::new("https://api.openai.com/v1/"))
     }
     pub fn with_config(key: ApiKey, config: TransportConfig) -> ModelResult<Self> {
+        Self::build("openai", key, config)
+    }
+
+    /// Bearer-authenticated Chat Completions at a custom API root, including its version.
+    /// The caller owns the endpoint and must supply credentials intended for that host.
+    pub fn compatible(id: &'static str, key: ApiKey, config: TransportConfig) -> ModelResult<Self> {
+        crate::custom::check_id(id)?;
+        Self::build(id, key, config)
+    }
+
+    pub(crate) fn build(
+        id: &'static str,
+        key: ApiKey,
+        config: TransportConfig,
+    ) -> ModelResult<Self> {
         Ok(Self {
-            transport: Transport::new("openai", config)?,
+            id,
+            transport: Transport::new(id, config)?,
             key,
         })
     }
@@ -22,21 +39,26 @@ impl OpenAiProvider {
 impl ModelProvider for OpenAiProvider {
     fn descriptor(&self) -> ProviderDescriptor {
         ProviderDescriptor {
-            id: "openai",
+            id: self.id,
             text: true,
             tool_calls: true,
-            options: OPENAI_OPTIONS,
+            options: if self.id == "openai" {
+                OPENAI_OPTIONS
+            } else {
+                CHAT_OPTIONS
+            },
         }
     }
     fn reasoning_capabilities(&self, model: &str) -> ReasoningCapabilities {
-        reasoning::capabilities("openai", model)
+        reasoning::capabilities(self.id, model)
     }
     fn complete(&self, r: &ModelRequest) -> ModelResult<ModelResponse> {
-        validate(r, "openai")?;
+        let p = self.id;
+        validate(r, p)?;
         let mut messages = vec![];
         for m in &r.messages {
             if m.continuation.is_some() {
-                return Err(error("openai", ProviderErrorKind::UnsupportedFeature));
+                return Err(error(p, ProviderErrorKind::UnsupportedFeature));
             }
             if m.role == Role::Tool {
                 for b in &m.content {
@@ -55,7 +77,7 @@ impl ModelProvider for OpenAiProvider {
                 match b {
                     ContentBlock::Text { text:t }=>text.push_str(t),
                     ContentBlock::ToolCall { id,name,arguments }=>calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}})),
-                    _=>return Err(error("openai",ProviderErrorKind::InvalidRequest)),
+                    _=>return Err(error(p,ProviderErrorKind::InvalidRequest)),
                 }
             }
             let role = match m.role {
@@ -70,14 +92,14 @@ impl ModelProvider for OpenAiProvider {
             }
             messages.push(wire);
         }
-        let mut body = json!({"model":r.model,"messages":messages,"stream":false,"n":1});
+        let mut body = json!({"model":r.model,"messages":messages,"stream":false});
         let o = &r.options;
         if let Some(n) = o.max_output_tokens {
             body["max_completion_tokens"] = json!(n);
         }
         if let Some(n) = o.temperature {
             if n > 2.0 {
-                return Err(error("openai", ProviderErrorKind::InvalidRequest));
+                return Err(error(p, ProviderErrorKind::InvalidRequest));
             }
             body["temperature"] = json!(n);
         }
@@ -86,7 +108,7 @@ impl ModelProvider for OpenAiProvider {
         }
         if !o.stop_sequences.is_empty() {
             if o.stop_sequences.len() > 4 {
-                return Err(error("openai", ProviderErrorKind::InvalidRequest));
+                return Err(error(p, ProviderErrorKind::InvalidRequest));
             }
             body["stop"] = json!(o.stop_sequences);
         }
@@ -99,19 +121,23 @@ impl ModelProvider for OpenAiProvider {
                 ToolChoice::Named(n) => json!({"type":"function","function":{"name":n}}),
             };
         }
-        reasoning::apply("openai", r, &mut body)?;
+        if p == "openai" {
+            body["n"] = json!(1);
+            reasoning::apply(p, r, &mut body)?;
+        } else if o.reasoning_effort.is_some() || o.thinking.is_some() {
+            return Err(error(p, ProviderErrorKind::UnsupportedFeature));
+        }
         let mut headers = HeaderMap::new();
-        headers.insert(AUTHORIZATION, self.key.bearer()?);
-        decode(&self.transport.post(
-            &["chat", "completions"],
-            headers,
-            &body,
-            r.control.as_ref(),
-        )?)
+        headers.insert(AUTHORIZATION, self.key.bearer(p)?);
+        decode(
+            p,
+            &self
+                .transport
+                .post(&["chat", "completions"], headers, &body, r.control.as_ref())?,
+        )
     }
 }
-fn decode(v: &Value) -> ModelResult<ModelResponse> {
-    let p = "openai";
+fn decode(p: &str, v: &Value) -> ModelResult<ModelResponse> {
     let choices = array(v, "choices", p)?;
     if choices.len() != 1 {
         return Err(error(p, ProviderErrorKind::MalformedResponse));
