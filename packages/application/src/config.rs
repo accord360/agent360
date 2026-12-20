@@ -72,6 +72,8 @@ pub struct ApplicationConfig<'a, S> {
     pub workflows: Vec<(String, Graph)>,
     pub tools: Vec<(String, Arc<dyn Tool>)>,
     pub providers: Vec<(String, Arc<dyn ModelProvider>)>,
+    pub notification_sinks: Vec<(String, crate::NotificationRoute)>,
+    pub delivery_sinks: Vec<(String, Arc<dyn agent360_core::DeliverySink>)>,
     pub mcp_servers: Vec<(String, Arc<dyn McpServer>)>,
     pub executors: Vec<(String, Box<dyn Executor + 'a>)>,
     pub surfaces: Vec<(String, crate::ChatSurface)>,
@@ -90,6 +92,8 @@ impl<'a, S> ApplicationConfig<'a, S> {
             tools: vec![],
             providers: vec![],
             mcp_servers: vec![],
+            delivery_sinks: vec![],
+            notification_sinks: vec![],
             executors: vec![],
             surfaces: vec![],
             triggers: vec![],
@@ -173,6 +177,9 @@ impl<'a, S: RunStore> Application<'a, S> {
         for (key, value) in config.providers {
             app.register_provider(key, value)?;
         }
+        for (key, value) in config.delivery_sinks {
+            app.register_delivery_sink(key, value)?;
+        }
         for (key, value) in config.mcp_servers {
             app.register_mcp_server(key, value)?;
         }
@@ -190,7 +197,11 @@ impl<'a, S: RunStore> Application<'a, S> {
         }
         app.conversations = config.conversation_store;
         app.memory = config.memory_store;
+        for (key, route) in config.notification_sinks {
+            app.register_notification_sink(key, route)?;
+        }
         app.validate()?;
+        app.persist_triggered_workflows()?;
         Ok(app)
     }
     pub fn configure(&mut self, settings: RuntimeSettings) -> Result<()> {
@@ -270,7 +281,7 @@ impl<'a, S: RunStore> Application<'a, S> {
             Ok(())
         })
     }
-    fn validate_call(&self, call: &ComponentCall) -> Result<()> {
+    pub(crate) fn validate_call(&self, call: &ComponentCall) -> Result<()> {
         let valid = match call {
             ComponentCall::Agent { key } => self
                 .components()
@@ -278,6 +289,13 @@ impl<'a, S: RunStore> Application<'a, S> {
                 .any(|c| c.key == key && c.kind == ComponentKind::Agent),
             ComponentCall::Tool { key } => self.tools.contains_key(key),
             ComponentCall::Workflow { key } => self.workflows.contains_key(key),
+            ComponentCall::FanOut { workflow, options } => {
+                options.validate().is_ok() && self.workflows.contains_key(workflow)
+            }
+            ComponentCall::Delivery { sink } => self.delivery_sinks.contains_key(sink),
+            ComponentCall::NotificationBatch { sink } => {
+                self.notification_routes.contains_key(sink)
+            }
             ComponentCall::Model { provider, .. } => self.providers.contains_key(provider),
             ComponentCall::Delegate { parent, target } => {
                 self.get(parent).is_ok()
@@ -436,37 +454,15 @@ impl<'a, S: RunStore> Application<'a, S> {
             .store()
             .state_store()
             .ok_or_else(|| Error("checkpoint capability unavailable".into()))?;
-        let mut results = vec![];
+        self.recover_notification_history()?;
+        let mut results = self.recover_fanouts()?;
         for (id, state) in store.list(&format!("execution:{}", self.settings.application))? {
             let run: GraphRun =
                 serde_json::from_value(state.value).map_err(|e| Error(e.to_string()))?;
-            if matches!(
-                run.status,
-                agent360_core::RunStatus::Queued | agent360_core::RunStatus::Running
-            ) || (run.status == agent360_core::RunStatus::WaitingForApproval
-                && self.stop_pending(&run)?)
-                || (run.status == agent360_core::RunStatus::WaitingForApproval
-                    && run.steps.values().any(|step| {
-                        step.pending_child.as_ref().is_some_and(|id| {
-                            self.graph_run(id).is_ok_and(|child| {
-                                matches!(
-                                    child.status,
-                                    agent360_core::RunStatus::Succeeded
-                                        | agent360_core::RunStatus::Cancelled
-                                )
-                            })
-                        })
-                    }))
-                || (run.status == agent360_core::RunStatus::WaitingForApproval
-                    && run.steps.values().any(|step| {
-                        step.output.is_none()
-                            && step.pending_child.is_none()
-                            && step
-                                .approval
-                                .as_ref()
-                                .is_some_and(|approval| approval.decision.is_some())
-                    }))
-            {
+            if self.root_active(&run)? || self.is_fanout_child(&run)? {
+                continue;
+            }
+            if self.ready_for_recovery(&run)? {
                 results.push(self.resume_workflow(&id)?);
             }
             if results.len() >= crate::constants::MAX_RECOVERY_BATCH {
@@ -516,7 +512,7 @@ impl<'a, S: RunStore> Application<'a, S> {
                 application: &self.settings.application,
                 run_id: id,
                 step,
-                operator: &user.id,
+                operator: &user.user_id,
                 expected_action,
                 output,
             },
@@ -541,7 +537,7 @@ impl<'a, S: RunStore> Application<'a, S> {
             id,
             step,
             verified_reviewer.id(),
-            Some(&user.id),
+            Some(&user.user_id),
             allow,
         )
     }
@@ -558,7 +554,10 @@ impl<S: RunStore> StepHost for Application<'_, S> {
         let operation = match target {
             ComponentCall::Agent { .. } => telemetry::AGENT,
             ComponentCall::Tool { .. } | ComponentCall::Mcp { .. } => telemetry::TOOL,
-            ComponentCall::Workflow { .. } => telemetry::SUBWORKFLOW,
+            ComponentCall::Workflow { .. } | ComponentCall::FanOut { .. } => telemetry::SUBWORKFLOW,
+            ComponentCall::Delivery { .. } | ComponentCall::NotificationBatch { .. } => {
+                telemetry::TOOL
+            }
             ComponentCall::Model { .. } => telemetry::MODEL,
             ComponentCall::Delegate { .. } => telemetry::DELEGATION,
             ComponentCall::Remember { .. } => telemetry::MEMORY,
@@ -573,6 +572,18 @@ impl<S: RunStore> StepHost for Application<'_, S> {
         execution_context.trace = Some(signal.context());
         let context = &execution_context;
         let result = match target {
+            ComponentCall::NotificationBatch { sink } => {
+                return observed_task(
+                    &mut signal,
+                    self.prepare_notifications(sink, input, context),
+                );
+            }
+            ComponentCall::FanOut { workflow, options } => {
+                return observed_task(&mut signal, self.fan_out(workflow, options, input, context));
+            }
+            ComponentCall::Delivery { sink } => {
+                return observed_task(&mut signal, self.deliver(sink, input, context));
+            }
             ComponentCall::Remember { agent } => {
                 #[derive(serde::Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -601,7 +612,11 @@ impl<S: RunStore> StepHost for Application<'_, S> {
                 {
                     let selected = self.selected_context(key, &text, context)?;
                     let run = self.run_agent_graph(key, workflow, selected, context)?;
-                    if run.status == agent360_core::RunStatus::WaitingForApproval {
+                    if matches!(
+                        run.status,
+                        agent360_core::RunStatus::WaitingForApproval
+                            | agent360_core::RunStatus::Paused
+                    ) {
                         signal.outcome(telemetry::PAUSED);
                         return Ok(agent360_core::TaskOutcome::Awaiting { child_run: run.id });
                     }
@@ -643,7 +658,10 @@ impl<S: RunStore> StepHost for Application<'_, S> {
                 } else {
                     self.execute_workflow(key, input, child)?
                 };
-                if run.status == agent360_core::RunStatus::WaitingForApproval {
+                if matches!(
+                    run.status,
+                    agent360_core::RunStatus::WaitingForApproval | agent360_core::RunStatus::Paused
+                ) {
                     signal.outcome(telemetry::PAUSED);
                     return Ok(agent360_core::TaskOutcome::Awaiting { child_run: id });
                 }
@@ -675,4 +693,19 @@ impl<S: RunStore> StepHost for Application<'_, S> {
         signal.success();
         Ok(agent360_core::TaskOutcome::Completed(result))
     }
+}
+
+fn observed_task(
+    signal: &mut telemetry::Operation,
+    result: Result<agent360_core::TaskOutcome>,
+) -> Result<agent360_core::TaskOutcome> {
+    if let Ok(outcome) = &result {
+        signal.outcome(match outcome {
+            agent360_core::TaskOutcome::Completed(_) => telemetry::SUCCESS,
+            agent360_core::TaskOutcome::Awaiting { .. }
+            | agent360_core::TaskOutcome::AwaitingChildren { .. } => telemetry::PAUSED,
+            agent360_core::TaskOutcome::Failed { .. } => telemetry::FAILURE,
+        });
+    }
+    result
 }

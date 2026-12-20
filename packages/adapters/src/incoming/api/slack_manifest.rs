@@ -14,7 +14,7 @@ pub struct SlackManifestConfig {
 #[derive(Clone)]
 enum Mode {
     Http(Url),
-    Socket,
+    Socket(Option<Url>),
 }
 impl SlackManifestConfig {
     pub fn http_events(
@@ -51,8 +51,21 @@ impl SlackManifestConfig {
         Self {
             surface: surface.into(),
             agent: agent.into(),
-            mode: Mode::Socket,
+            mode: Mode::Socket(None),
         }
+    }
+
+    /// Optional HTTPS callback metadata while event transport remains Socket Mode.
+    pub fn socket_mode_with_origin(
+        surface: impl Into<String>,
+        agent: impl Into<String>,
+        origin: &str,
+    ) -> Result<Self> {
+        let mut config = Self::http_events(surface, agent, origin)?;
+        if let Mode::Http(url) = config.mode {
+            config.mode = Mode::Socket(Some(url));
+        }
+        Ok(config)
     }
 
     pub(crate) fn surface(&self) -> &str {
@@ -64,7 +77,7 @@ impl SlackManifestConfig {
     }
 
     pub(crate) fn is_socket(&self) -> bool {
-        matches!(self.mode, Mode::Socket)
+        matches!(self.mode, Mode::Socket(_))
     }
 
     pub(crate) fn render(&self, agent: &Agent) -> Result<Value> {
@@ -126,6 +139,8 @@ impl SlackManifestConfig {
                 &self.surface,
                 &self.agent
             )?);
+        }
+        if let Mode::Http(origin) | Mode::Socket(Some(origin)) = &self.mode {
             manifest["settings"]["interactivity"]["request_url"] = json!(callback(
                 origin,
                 constants::SLACK_ACTION_ROUTE,
@@ -169,6 +184,28 @@ fn callback(origin: &Url, template: &str, surface: &str, agent: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_manifest_keeps_transport_and_maps_configured_actions_url() {
+        let manifest = SlackManifestConfig::socket_mode_with_origin(
+            "slack",
+            "gtm",
+            "https://unepitaphed-bibi-semiallegorically.ngrok-free.dev",
+        )
+        .unwrap()
+        .render(&Agent::new("GTM Bot", "fixture", "fixture"))
+        .unwrap();
+        assert_eq!(
+            manifest["settings"]["interactivity"]["request_url"],
+            "https://unepitaphed-bibi-semiallegorically.ngrok-free.dev/v1/slack/slack/interactivity"
+        );
+        assert_eq!(manifest["settings"]["socket_mode_enabled"], true);
+        assert!(
+            manifest["settings"]["event_subscriptions"]
+                .get("request_url")
+                .is_none()
+        );
+    }
 
     #[test]
     fn callbacks_use_safe_origin_and_encode_agent_and_surface_as_segments() {

@@ -40,3 +40,9 @@ pub mod function_authoring;
 pub use function_authoring::{
     AgentContext, AgentOptions, ComponentMetadata, StepContext, StepOptions, WorkflowOptions,
 };
+
+mod fanout;
+pub use fanout::DeliveryRecord;
+
+mod notifications;
+pub use notifications::NotificationRoute;

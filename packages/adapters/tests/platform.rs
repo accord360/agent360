@@ -453,7 +453,7 @@ fn runtime_users_and_verified_surface_links_persist_without_transferring_identit
         let link = app
             .bind_surface_user(&caller, "slack", "workspace-A", "U1")
             .unwrap();
-        assert_eq!(link.user_id, user.id);
+        assert_eq!(link.user_id, user.user_id);
         assert!(
             app.bind_surface_user(&other, "slack", "workspace-A", "U1")
                 .is_err()
@@ -462,12 +462,12 @@ fn runtime_users_and_verified_surface_links_persist_without_transferring_identit
             .unwrap();
         app.bind_surface_user(&other, "web", "workspace-A", "U1")
             .unwrap();
-        user.id
+        user.user_id
     };
     let store = Arc::new(SqliteStore::open(&path).unwrap());
     let app =
         Application::from_config(config(store.clone(), Arc::new(Provider::default()))).unwrap();
-    assert_eq!(app.ensure_user(&caller).unwrap().id, original);
+    assert_eq!(app.ensure_user(&caller).unwrap().user_id, original);
     assert_eq!(
         app.resolve_surface_user("slack", "workspace-A", "U1")
             .unwrap()
@@ -483,7 +483,7 @@ fn runtime_users_and_verified_surface_links_persist_without_transferring_identit
     let mut different = config(store, Arc::new(Provider::default()));
     different.runtime.application = "other-app".into();
     let different = Application::from_config(different).unwrap();
-    assert_ne!(different.ensure_user(&caller).unwrap().id, original);
+    assert_ne!(different.ensure_user(&caller).unwrap().user_id, original);
     assert!(
         different
             .resolve_surface_user("slack", "workspace-A", "U1")
@@ -528,7 +528,7 @@ fn trigger_to_approval_restart_keeps_trace_and_canonical_users() {
         assert_eq!(result.run.status, RunStatus::WaitingForApproval);
         assert_eq!(
             result.run.context.user_id,
-            Some(app.ensure_user(&caller).unwrap().id)
+            Some(app.ensure_user(&caller).unwrap().user_id)
         );
         result
     };
@@ -549,7 +549,7 @@ fn trigger_to_approval_restart_keeps_trace_and_canonical_users() {
             .as_ref()
             .unwrap()
             .decided_by,
-        Some(app.ensure_user(&reviewer).unwrap().id)
+        Some(app.ensure_user(&reviewer).unwrap().user_id)
     );
     assert!(app.decide(&paused.run.id, step, &reviewer, true).is_err());
     let all = observed.0.lock().unwrap();
@@ -713,7 +713,7 @@ fn later_turn_has_structured_redacted_tool_pairs_and_long_term_writes_are_explic
     let input = json!({"id":"selected-fact","content":"Acme requires 30 seats"});
     let context = Invocation {
         caller: caller.id().into(),
-        user_id: Some(app.ensure_user(&caller).unwrap().id),
+        user_id: Some(app.ensure_user(&caller).unwrap().user_id),
         ..Invocation::default()
     };
     let paused = app
@@ -858,10 +858,10 @@ fn postgres_reopen_users_memory_and_approval_continuation() {
             .unwrap();
         let paused = app.dispatch(incoming.clone(), &caller, None).unwrap();
         assert_eq!(paused.run.status, RunStatus::WaitingForApproval);
-        (paused, user.id)
+        (paused, user.user_id)
     };
     let app = build();
-    assert_eq!(app.ensure_user(&caller).unwrap().id, user_id);
+    assert_eq!(app.ensure_user(&caller).unwrap().user_id, user_id);
     assert_eq!(
         app.resolve_surface_user("slack", "pg-workspace", "U1")
             .unwrap()
@@ -2086,4 +2086,180 @@ fn paused_runs_cancel_and_expired_approvals_do_not_resume_after_restart() {
         Some(agent360_core::StopReason::DeadlineExceeded)
     );
     assert!(provider.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn fanout_api_and_cli_enforce_operator_scope_and_retry_one_child() {
+    use agent360_adapters::{CliConfig, outgoing::fixture_delivery::FixtureDelivery};
+    use agent360_core::{DeliveryOutcome, FanOutOptions};
+    let store = Arc::new(MemoryRunStore::default());
+    let sink = Arc::new(FixtureDelivery::new(store.clone(), "api-fanout").script(
+        "test-user",
+        vec![DeliveryOutcome::Retryable {
+            message: "fixture failure".into(),
+            retry_at_unix_ms: None,
+        }],
+    ));
+    let mut c = config(store, Arc::new(Provider::default()));
+    c.runtime.operators.insert("http-caller".into());
+    c.delivery_sinks.push(("fixture".into(), sink.clone()));
+    let send = Node {
+        id: "send".into(),
+        version: "1".into(),
+        task: Arc::new(CallTask(ComponentCall::Delivery {
+            sink: "fixture".into(),
+        })),
+        input: Input::Root,
+        output: Contract::typed::<Value>(),
+        next: Transition::End,
+        effect: Effect::Idempotent,
+        reviewer: None,
+    };
+    c.workflows.push((
+        "delivery-child".into(),
+        Graph {
+            id: "delivery-child".into(),
+            version: "1".into(),
+            start: "send".into(),
+            nodes: BTreeMap::from([("send".into(), send)]),
+            input: Contract::typed::<Value>(),
+            output: Contract::typed::<Value>(),
+            max_steps: 2,
+        },
+    ));
+    let fan = Node {
+        id: "fan".into(),
+        version: "1".into(),
+        task: Arc::new(CallTask(ComponentCall::FanOut {
+            workflow: "delivery-child".into(),
+            options: FanOutOptions::default(),
+        })),
+        input: Input::Root,
+        output: Contract::typed::<Value>(),
+        next: Transition::End,
+        effect: Effect::Idempotent,
+        reviewer: None,
+    };
+    c.workflows.push((
+        "batch".into(),
+        Graph {
+            id: "batch".into(),
+            version: "1".into(),
+            start: "fan".into(),
+            nodes: BTreeMap::from([("fan".into(), fan)]),
+            input: Contract::typed::<Value>(),
+            output: Contract::typed::<Value>(),
+            max_steps: 2,
+        },
+    ));
+    let app = Arc::new(Application::from_config(c).unwrap());
+    app.run_workflow("batch","api-batch",json!({"items":[{"key":"user","input":{"recipient":"test-user","content":"Basic test summary"}}]}),Invocation { caller:"scheduler".into(),..Default::default() }).unwrap();
+    app.resume_pending().unwrap();
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let request = |method: &str, route: &str, token: &str| {
+        Request::builder()
+            .method(method)
+            .uri(route)
+            .header("authorization", token)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request("GET", "/v1/runs/api-batch/children", "bad"))
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/v1/runs/api-batch/children",
+                "Bearer other"
+            ))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let response = router
+        .clone()
+        .oneshot(request(
+            "GET",
+            "/v1/runs/api-batch/children?limit=1",
+            "Bearer fixture",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let report: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 100000).await.unwrap()).unwrap();
+    let child = report["children"][0]["run_id"].as_str().unwrap();
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(
+                "GET",
+                &format!("/v1/runs/{child}"),
+                "Bearer fixture"
+            ))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/v1/runs/api-batch/children/unrelated/retry",
+                "Bearer fixture"
+            ))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let retry = format!("/v1/runs/api-batch/children/{child}/retry");
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request("POST", &retry, "Bearer other"))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    app.start_cli(CliConfig::new(
+        vec!["children".into(), "api-batch".into()],
+        VerifiedCaller::new("http-caller").unwrap(),
+    ))
+    .unwrap();
+    assert!(
+        app.start_cli(CliConfig::new(
+            vec!["retry-child".into(), "api-batch".into(), child.into()],
+            VerifiedCaller::new("other").unwrap()
+        ))
+        .is_err()
+    );
+    let response = router
+        .oneshot(request("POST", &retry, "Bearer fixture"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        app.graph_run("api-batch").unwrap().status,
+        RunStatus::Succeeded
+    );
+    assert_eq!(sink.captures().unwrap()[0].attempts, 2);
 }

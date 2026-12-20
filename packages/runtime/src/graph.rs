@@ -140,6 +140,8 @@ pub struct StepRecord {
     pub approval: Option<Approval>,
     #[serde(default)]
     pub pending_child: Option<String>,
+    #[serde(default)]
+    pub pending_children: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphEvent {
@@ -365,8 +367,24 @@ pub fn run_graph(
         }
         Ok(None) => {
             session.update(|r| {
-                r.status = RunStatus::WaitingForApproval;
-                event(r, "", "waiting_for_approval");
+                let children = r
+                    .steps
+                    .values()
+                    .any(|s| !s.pending_children.is_empty() && s.output.is_none());
+                r.status = if children {
+                    RunStatus::Paused
+                } else {
+                    RunStatus::WaitingForApproval
+                };
+                event(
+                    r,
+                    "",
+                    if children {
+                        "waiting_for_children"
+                    } else {
+                        "waiting_for_approval"
+                    },
+                );
                 Ok(())
             })?;
         }
@@ -474,6 +492,7 @@ fn walk(
                     attempt_history: vec![],
                     order: r.steps.len(),
                     pending_child: None,
+                    pending_children: vec![],
                     approval: node.reviewer.as_ref().map(|reviewer| Approval {
                         reviewer: reviewer.clone(),
                         action: serde_json::json!({"node":node.id,"version":node.version,"targets":node.task.references(),"arguments":input,"reviewer":node.reviewer,"effect":node.effect}),
@@ -544,6 +563,7 @@ fn walk(
                 context.step_id = path.clone();
                 context.attempt = session.snapshot().steps[&path].attempts as u32;
                 context.trace = Some(step_signal.context());
+                let mut failure_output = None;
                 let attempted_output = match node.task.execute(record.input, host, &context) {
                     Ok(agent360_core::TaskOutcome::Completed(value)) => Ok(value),
                     Ok(agent360_core::TaskOutcome::Awaiting { child_run }) => {
@@ -564,9 +584,33 @@ fn walk(
                         step_signal.outcome(telemetry::PAUSED);
                         return Ok(None);
                     }
+                    Ok(agent360_core::TaskOutcome::AwaitingChildren { child_runs }) => {
+                        session.update(|r| {
+                            let step = r
+                                .steps
+                                .get_mut(&path)
+                                .ok_or_else(|| Error("missing step".into()))?;
+                            step.pending_children = child_runs;
+                            step.status = "waiting_for_children".into();
+                            if let Some(attempt) = step.attempt_history.last_mut() {
+                                attempt.outcome = constants::PAUSED.into();
+                                attempt.finished_unix_ms = Some(unix_ms());
+                            }
+                            event(r, &path, "waiting_for_children");
+                            Ok(())
+                        })?;
+                        step_signal.outcome(telemetry::PAUSED);
+                        return Ok(None);
+                    }
+                    Ok(agent360_core::TaskOutcome::Failed { error, output }) => {
+                        failure_output = Some(output);
+                        Err(Error(error))
+                    }
                     Err(error) => Err(error),
                 };
-                let concrete_output = attempted_output.as_ref().ok().cloned();
+                let classified_failure = failure_output.is_some();
+                let concrete_output =
+                    failure_output.or_else(|| attempted_output.as_ref().ok().cloned());
                 let attempted = attempted_output.and_then(|output| {
                     node.output.validate(&output)?;
                     let decision = choose(node, &output)?;
@@ -580,6 +624,9 @@ fn walk(
                                 .steps
                                 .get_mut(&path)
                                 .ok_or_else(|| Error("missing step".into()))?;
+                            if classified_failure {
+                                step.status = constants::FAILED.into();
+                            }
                             if let Some(attempt) = step.attempt_history.last_mut() {
                                 attempt.output = concrete_output.clone();
                                 attempt.error = Some(error.to_string());

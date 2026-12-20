@@ -45,3 +45,17 @@ set +a
 
 `.env` is ignored by Git; the template contains no real credentials. Shell loading
 executes the file, so use a file you trust.
+
+## Scheduled digest harness (no Python or credentials)
+
+```sh
+cargo run -p agent360-workflow-lab --locked -- digest /tmp/agent360-digest.sqlite
+cargo run -p agent360-workflow-lab --locked -- digest-inspect /tmp/agent360-digest.sqlite
+cargo run -p agent360-workflow-lab --locked -- digest-retry /tmp/agent360-digest.sqlite
+```
+
+A simulated daily UTC tick starts a basic summary workflow and three delivery
+children. Deliveries are local captures. Bob fails once; the retry command retries
+only that child and completes the join, without resending successful siblings.
+This does not start a timer or send Slack/email messages. See
+[the harness guide](../../../docs/FANOUT.md) for recovery, authorization and limits.

@@ -168,3 +168,9 @@ Local tests exercise native Slack Socket Mode and HTTP fixtures. The GTM Compose
 stack starts the current Rust API with private PostgreSQL storage, defaults its
 GTM/HR models to Gemini Flash-Lite (requires GEMINI_API_KEY), and offers an
 opt-in ngrok profile for signed HTTP callbacks. See the GTM README for commands.
+
+## Scheduled harness fan-out
+
+[FANOUT.md](FANOUT.md) documents the opt-in cron-to-parent-to-delivery-child fixture,
+including bounded execution, independent retries, SQLite recovery and scoped
+inspection. It uses only local delivery captures and enables no live schedule.

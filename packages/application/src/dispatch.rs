@@ -30,7 +30,7 @@ pub enum ChatSurface {
     Web,
     Slack,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Trigger {
     UserMessage,
     Webhook,
@@ -258,6 +258,53 @@ impl<S: RunStore> Application<'_, S> {
         self.triggered_workflows.insert(key, triggered_workflow);
         Ok(())
     }
+    pub(crate) fn persist_triggered_workflows(&self) -> Result<()> {
+        for workflow in self.triggered_workflows.values() {
+            self.triggered_workflow_identity(workflow)?;
+        }
+        Ok(())
+    }
+    fn triggered_workflow_identity(&self, workflow: &TriggeredWorkflow) -> Result<String> {
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("trigger registration storage unavailable".into()))?;
+        let key = serde_json::to_string(&(
+            &self.settings.application,
+            &workflow.trigger,
+            &workflow.target,
+            &self.settings.release,
+        ))
+        .map_err(|e| Error(e.to_string()))?;
+        let definition = json!({"application":self.settings.application,"trigger":workflow.trigger,"target":workflow.target,"workflow":workflow.workflow,"workflow_version":self.workflow(&workflow.workflow)?.version,"release":self.settings.release,"trigger_config":self.triggers.get(&workflow.trigger).ok_or_else(|| Error("trigger not found".into()))?});
+        for _ in 0..16 {
+            if let Some(saved) = store.load("triggered_workflows", &key)? {
+                if saved.value["definition"] != definition {
+                    return Err(Error(
+                        "triggered workflow changed within a pinned release".into(),
+                    ));
+                }
+                return saved.value["triggered_workflow_id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| Error("stored triggered workflow has no identity".into()));
+            }
+            let id = telemetry::TraceContext::fresh().trace_id;
+            let result = store.compare_exchange(
+                "triggered_workflows",
+                &key,
+                None,
+                json!({"triggered_workflow_id":id,"definition":definition}),
+            );
+            match result {
+                Ok(_) => return Ok(id),
+                Err(e) if e.0 == "stale state revision" => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error("trigger registration contention".into()))
+    }
     /// Check whether a registered agent handles this user-message trigger and surface.
     pub fn has_chat_triggered_workflow(&self, agent: &str, surface: &str, trigger: &str) -> bool {
         matches!(self.triggers.get(trigger), Some(Trigger::UserMessage))
@@ -388,7 +435,7 @@ impl<S: RunStore> Application<'_, S> {
         }
         Ok(())
     }
-    fn append_message(
+    pub(crate) fn append_message(
         &self,
         caller: &VerifiedCaller,
         id: &str,
@@ -399,7 +446,14 @@ impl<S: RunStore> Application<'_, S> {
             .as_deref()
             .ok_or_else(|| Error("conversation storage not configured".into()))?;
         let key = state_key(&[&self.settings.application, caller.id(), id]);
-        self.conversation(caller, id)?;
+        if self
+            .conversation(caller, id)?
+            .messages
+            .iter()
+            .any(|existing| existing.id == message.id)
+        {
+            return Ok(());
+        }
         mutate(
             store,
             constants::CONVERSATION_SCOPE,
@@ -559,7 +613,7 @@ impl<S: RunStore> Application<'_, S> {
                     application: self.settings.application.clone(),
                     caller: caller.id.clone(),
                     default_target: selected,
-                    user_id: Some(self.ensure_user(caller)?.id),
+                    user_id: Some(self.ensure_user(caller)?.user_id),
                     messages: vec![],
                     history: vec![],
                 };
@@ -666,8 +720,10 @@ impl<S: RunStore> Application<'_, S> {
         }
         let canonical_user = self.ensure_user(caller)?;
         let context = Invocation {
+            triggered_workflow_id: Some(self.triggered_workflow_identity(triggered_workflow)?),
+            trigger_event_id: Some(event.event_id.clone()),
             progress,
-            user_id: Some(canonical_user.id.clone()),
+            user_id: Some(canonical_user.user_id.clone()),
             trace: Some(signal.context()),
             application: self.settings.application.clone(),
             caller: caller.id.clone(),
@@ -687,7 +743,7 @@ impl<S: RunStore> Application<'_, S> {
                     content: event.payload,
                     run_id: receipt.run_id.clone(),
                     parent_step: None,
-                    author_user: Some(canonical_user.id.clone()),
+                    author_user: Some(canonical_user.user_id.clone()),
                 },
             )?;
         }

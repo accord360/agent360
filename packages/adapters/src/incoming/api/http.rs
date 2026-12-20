@@ -209,7 +209,12 @@ fn router_with_connections<S: RunStore + 'static>(
         .route(constants::WEBHOOK_ROUTE, post(webhook::<S>))
         .route(constants::EVENTS_ROUTE, axum::routing::get(events::<S>))
         .route(constants::RUN_ROUTE, axum::routing::get(inspect::<S>))
-        .route("/v1/runs/{run}/cancel", post(cancel::<S>));
+        .route("/v1/runs/{run}/cancel", post(cancel::<S>))
+        .route("/v1/runs/{run}/children", axum::routing::get(children::<S>))
+        .route(
+            "/v1/runs/{run}/children/{child}/retry",
+            post(retry_child::<S>),
+        );
     if web.is_some() {
         routes = routes
             .route(constants::CHAT_ROUTE, post(chat::<S>))
@@ -594,30 +599,61 @@ async fn cancel<S: RunStore + 'static>(
         .map_err(|_| Error("cancellation worker failed".into()))??;
     Ok(Json(json!({"requested":true,"run":run})))
 }
-async fn inspect<S: RunStore + 'static>(
+#[derive(serde::Deserialize)]
+struct ChildPage {
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "default_child_limit")]
+    limit: usize,
+}
+fn default_child_limit() -> usize {
+    128
+}
+async fn children<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
-    Path(run): Path<String>,
+    Path(id): Path<String>,
+    axum::extract::Query(page): axum::extract::Query<ChildPage>,
+    headers: HeaderMap,
+) -> std::result::Result<Json<agent360_core::FanOutReport>, ApiError> {
+    let caller = state
+        .identity
+        .verify(&headers)
+        .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
+    let report = crate::observability::spawn_blocking(move || {
+        state.app.child_runs(&id, &caller, page.offset, page.limit)
+    })
+    .await
+    .map_err(|_| Error("child inspection worker failed".into()))??;
+    Ok(Json(report))
+}
+async fn retry_child<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    Path((parent, child)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> std::result::Result<Json<agent360_application::GraphRun>, ApiError> {
     let caller = state
         .identity
         .verify(&headers)
         .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
-    let app = state.app.clone();
-    let run = crate::observability::spawn_blocking(move || app.graph_run(&run))
+    let run = crate::observability::spawn_blocking(move || {
+        state.app.retry_child(&parent, &child, &caller)
+    })
+    .await
+    .map_err(|_| Error("child retry worker failed".into()))??;
+    Ok(Json(run))
+}
+async fn inspect<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> std::result::Result<Json<agent360_application::GraphRun>, ApiError> {
+    let caller = state
+        .identity
+        .verify(&headers)
+        .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
+    let run = crate::observability::spawn_blocking(move || state.app.inspect_run(&id, &caller))
         .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Error("inspection worker failed".into()),
-            )
-        })??;
-    if run.context.caller != caller.id() {
-        return Err(ApiError(
-            StatusCode::NOT_FOUND,
-            Error("run not found in caller scope".into()),
-        ));
-    }
+        .map_err(|_| Error("inspection worker failed".into()))??;
     Ok(Json(run))
 }
 
@@ -998,6 +1034,7 @@ pub struct ApiConfig {
     pub identity: Arc<dyn IdentityVerifier>,
     pub http: HttpSettings,
     slack_connections: Option<(SlackConnections, Arc<dyn agent360_core::StateStore>)>,
+    /// Admit cron occurrences; accepted workflows recover even when this is false.
     pub scheduling: bool,
 }
 impl ApiConfig {
@@ -1059,7 +1096,7 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
     for ApiConfig
 {
     async fn start(mut self, application: Application<'static, S>) -> Result<()> {
-        let app = Arc::new(application);
+        let mut app = application;
         let listener = tokio::net::TcpListener::bind(self.listen)
             .await
             .map_err(|e| Error(e.to_string()))?;
@@ -1093,6 +1130,10 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
         } else {
             ResolvedSlackConnections::default()
         };
+        for (agent, surface, installation, sink) in std::mem::take(&mut resolved.notifications) {
+            app.bind_notification_transport(&agent, &surface, &installation, sink)?;
+        }
+        let app = Arc::new(app);
         let maintenance_app = app.clone();
         let socket_app = app.clone();
         let socket_trigger = self.http.user_message_trigger.clone();
@@ -1206,6 +1247,10 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
                         .await
                         .map_err(|_| Error("scheduler worker failed".into()))??;
                 }
+                let app = maintenance_app.clone();
+                crate::observability::spawn_blocking(move || app.resume_pending())
+                    .await
+                    .map_err(|_| Error("workflow recovery worker failed".into()))??;
             }
             #[allow(unreachable_code)]
             Ok::<(), Error>(())
@@ -1339,7 +1384,7 @@ async fn accept_slack_action<S: RunStore + 'static>(
                     .is_some_and(|approval| {
                         approval.reviewer == caller.id()
                             && approval.decision == Some(allow)
-                            && approval.decided_by.as_deref() == Some(&user.id)
+                            && approval.decided_by.as_deref() == Some(&user.user_id)
                     });
                 return if duplicate { Ok(()) } else { Err(error) };
             }
@@ -1487,6 +1532,7 @@ mod tests {
                     ("hr".into(), connection("hr-slack", hr.clone())),
                 ]),
                 sockets: vec![],
+                notifications: vec![],
             }),
         };
         let resolve = |surface, agent| slack_http_settings(&state, surface, agent).ok().unwrap();

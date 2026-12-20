@@ -24,3 +24,12 @@ pub use agent360_macros::{agent, agent_registration, step, tool, typed_tool, wor
 pub mod authoring;
 
 pub use agent360_adapters::incoming::{api, cli};
+
+pub use agent360_core::{
+    ChildOutcome, DeliveryInput, DeliveryOutcome, DeliveryReceipt, DeliveryRequest, DeliverySink,
+    FanOutInput, FanOutItem, FanOutOptions, FanOutReport,
+};
+
+pub use agent360_core::{RunRecord, StepHost, TaskOutcome, VersionedState};
+
+pub use agent360_core::{Notification, NotificationConversation, ResolvedNotification};

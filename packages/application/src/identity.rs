@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeUser {
-    pub id: String,
+    #[serde(alias = "id")]
+    pub user_id: String,
     pub application: String,
     pub principal: String,
 }
@@ -35,7 +36,7 @@ impl<S: RunStore> Application<'_, S> {
                     return serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()));
                 }
                 let user = RuntimeUser {
-                    id: telemetry::TraceContext::fresh().trace_id,
+                    user_id: telemetry::TraceContext::fresh().trace_id,
                     application: self.settings.application.clone(),
                     principal: caller.id().into(),
                 };
@@ -88,7 +89,7 @@ impl<S: RunStore> Application<'_, S> {
                 if let Some(saved) = store.load(constants::SURFACE_USERS_SCOPE, &key)? {
                     let binding: SurfaceUser =
                         serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
-                    if binding.user_id != user.id || binding.principal != caller.id() {
+                    if binding.user_id != user.user_id || binding.principal != caller.id() {
                         return Err(Error(
                             "surface identity is already bound to another user".into(),
                         ));
@@ -96,7 +97,7 @@ impl<S: RunStore> Application<'_, S> {
                     return Ok(binding);
                 }
                 let binding = SurfaceUser {
-                    user_id: user.id.clone(),
+                    user_id: user.user_id.clone(),
                     application: self.settings.application.clone(),
                     surface: surface.into(),
                     installation: installation.into(),
@@ -147,7 +148,7 @@ impl<S: RunStore> Application<'_, S> {
                 serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
             let caller = VerifiedCaller::new(binding.principal)?;
             let user = self.ensure_user(&caller)?;
-            if user.id != binding.user_id {
+            if user.user_id != binding.user_id {
                 return Err(Error("surface identity canonical user mismatch".into()));
             }
             Ok(caller)

@@ -79,7 +79,12 @@ pub struct Invocation {
     pub attempt: u32,
     pub parent_step: Option<String>,
     #[serde(default)]
+    #[serde(rename = "parent_run_id", alias = "parent_run")]
     pub parent_run: Option<String>,
+    #[serde(default)]
+    pub triggered_workflow_id: Option<String>,
+    #[serde(default)]
+    pub trigger_event_id: Option<String>,
 }
 impl Invocation {
     pub fn check_control(&self) -> Result<()> {
@@ -98,18 +103,47 @@ impl Invocation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ComponentCall {
-    Agent { key: String },
-    Tool { key: String },
-    Workflow { key: String },
-    Model { provider: String, model: String },
-    Delegate { parent: String, target: String },
-    Mcp { server: String, tool: String },
-    Remember { agent: String },
+    Agent {
+        key: String,
+    },
+    Tool {
+        key: String,
+    },
+    Workflow {
+        key: String,
+    },
+    Model {
+        provider: String,
+        model: String,
+    },
+    Delegate {
+        parent: String,
+        target: String,
+    },
+    Mcp {
+        server: String,
+        tool: String,
+    },
+    Remember {
+        agent: String,
+    },
+    FanOut {
+        workflow: String,
+        options: crate::FanOutOptions,
+    },
+    Delivery {
+        sink: String,
+    },
+    NotificationBatch {
+        sink: String,
+    },
 }
 #[derive(Debug, Clone)]
 pub enum TaskOutcome {
     Completed(Value),
     Awaiting { child_run: String },
+    AwaitingChildren { child_runs: Vec<String> },
+    Failed { error: String, output: Value },
 }
 pub trait StepHost: Send + Sync {
     fn call(

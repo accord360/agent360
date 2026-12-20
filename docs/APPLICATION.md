@@ -288,3 +288,15 @@ now have initial implementations; see [run control](RUN_CONTROL.md). Model-token
 streaming, forced custom-code interruption, GPUI and managed production execution remain future work.
 See the [active design](../openspec/changes/agent-platform-foundation/design.md)
 and [development checks](DEVELOPMENT.md).
+
+## Scheduled child batches and outbound delivery
+
+Applications can register neutral delivery sinks and author bounded dynamic
+workflow fan-out. Parents persist a frozen batch and child identities, release
+their worker while waiting and retain failed-join reports. Explicit failed-child
+retry preserves successful siblings. See [FANOUT.md](FANOUT.md) for the shared
+contracts, API/CLI inspection, fixture commands and single-process limits.
+
+[Conversation notifications](NOTIFICATIONS.md) now add explicit existing/new
+recipient destinations, live Slack transport binding, webhook fan-out and
+replyable canonical history. No recurring live digest schedule is enabled.

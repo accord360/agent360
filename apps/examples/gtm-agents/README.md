@@ -165,7 +165,9 @@ curl --fail --silent \
 For an HTTP Events manifest, pass `--slack-manifest-mode http` and export
 `AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_PUBLIC_BASE_URL` as the public HTTPS origin.
 The response includes both callback URLs and can be pasted into Slack's app
-manifest editor. Socket Mode has no public callback URLs. Both manifests grant
+manifest editor. Socket Mode includes the interactivity callback when a public
+origin is configured; it retains socket delivery and omits the HTTP Events URL.
+Without an origin, Socket Mode exports no callback URL. Both manifests grant
 the minimum permissions for bot direct messages and replies. Live Slack
 credentials are separate from the manifest.
 
@@ -379,7 +381,9 @@ The tunnel allows only the GTM Slack Events and interactivity
 POST paths. Its startup gate accepts HTTP or Socket Mode and requires an HTTPS
 origin without credentials, path, query or fragment. Socket Mode can keep the
 tunnel running at the same hostname for later HTTP use; generated Socket Mode
-manifests still omit callback URLs, and HTTP ingress is enabled only in HTTP mode.
+manifests include the configured interactivity URL but omit the HTTP Events URL.
+Signed HTTP ingress is enabled only in HTTP mode; Socket Mode carries actions
+over its socket.
 If a host ngrok session already owns that hostname, use the host session or
 stop it before starting the Compose tunnel. Use the same public origin in the
 GTM manifest and the Slack app. The profile turns off ngrok request inspection.
@@ -427,3 +431,29 @@ set +a
 
 `.env` is ignored by Git; the template contains no real credentials. Shell loading
 executes the file, so use a file you trust.
+
+### Connect VS Code to the Compose database
+
+Compose publishes PostgreSQL only on `127.0.0.1:15432` (override with
+`AGENT360_COMPOSE_POSTGRES_PORT`). For a PostgreSQL connection in VS Code use host
+`127.0.0.1`, port `15432`, database `agent360`, user `agent360`, and the configured
+`AGENT360_COMPOSE_POSTGRES_PASSWORD` from the private root `.env`. Disable SSL for
+this local development connection. The hostname `postgres` works inside Compose,
+not from VS Code running on the Mac. A dedicated database-client bridge enables
+loopback publication while the application database network stays internal. Changing the port requires recreating the
+PostgreSQL container while retaining its named volume and reconnecting the API.
+
+Schema version 2 exposes `users.user_id`,
+`triggered_workflows.triggered_workflow_id`, and
+`workflow_runs.workflow_run_id` / `parent_run_id`; see
+[the storage guide](../../../docs/FANOUT.md#database-tables-and-ids).
+
+### Notification webhook and follow-up conversations
+
+The authenticated `/v1/webhooks/notification-test` route prepares a bounded batch
+and runs independent delivery children through the configured Slack installation.
+Recipients must be verified canonical users. Destinations can be existing owned
+conversations or new DM message threads; users can reply in either thread with
+notification context retained. The demo owner is explicitly authorized to send.
+See [NOTIFICATIONS.md](../../../docs/NOTIFICATIONS.md) for payloads, authorization,
+receipts, retry and cron fixture coverage. No recurring live schedule is enabled.

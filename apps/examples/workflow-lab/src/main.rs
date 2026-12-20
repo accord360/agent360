@@ -25,7 +25,7 @@ fn main() -> Result<()> {
     let mode = args.first().map(String::as_str).unwrap_or("help");
     if matches!(mode, "help" | "--help") {
         println!(
-            "workflow-lab <run|approve|resume|inspect|loop> [sqlite-path]\nrun pauses before finalization; approve continues the exact saved action in a new process."
+            "workflow-lab <run|approve|resume|inspect|loop|digest|digest-retry|digest-inspect> [sqlite-path]\nrun pauses before finalization; approve continues the exact saved action in a new process."
         );
         return Ok(());
     }
@@ -34,6 +34,39 @@ fn main() -> Result<()> {
             .map(String::as_str)
             .unwrap_or(constants::DATABASE),
     )?;
+    if mode.starts_with("digest") {
+        use agent360_sdk::StateStore;
+        let store = Arc::new(store);
+        let (app, sink) = agent360_workflow_lab::digest_app(store.clone(), true)?;
+        let operator = VerifiedCaller::new("local-operator")?;
+        if !matches!(mode, "digest" | "digest-retry" | "digest-inspect") {
+            return Err(Error("unknown digest command".into()));
+        }
+        if mode == "digest" {
+            app.tick(0)?;
+        }
+        let parent = store
+            .list("execution:digest-lab")?
+            .into_iter()
+            .find(|(_, saved)| {
+                saved.value["workflow"] == "daily-digest"
+                    && saved.value["input"]["scheduled_at"] == 0
+            })
+            .map(|(id, _)| id)
+            .ok_or_else(|| Error("fixture parent missing; run digest first".into()))?;
+        if mode != "digest-inspect" {
+            app.resume_pending()?;
+        }
+        if mode == "digest-retry" {
+            for child in app.child_runs(&parent, &operator, 0, 128)?.children {
+                if child.status == agent360_sdk::RunStatus::Failed {
+                    app.retry_child(&parent, &child.run_id, &operator)?;
+                }
+            }
+        }
+        println!("{}",serde_json::to_string_pretty(&json!({"parent":app.inspect_run(&parent,&operator)?,"children":app.child_runs(&parent,&operator,0,128)?,"captures":sink.captures()?})).map_err(|e| Error(e.to_string()))?);
+        return Ok(());
+    }
     let mut config = ApplicationConfig::new(store);
     config.runtime.application = "workflow-lab".into();
     config.runtime.release = "offline-v1".into();

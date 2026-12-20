@@ -70,7 +70,8 @@ impl<'a> StepContext<'a> {
         let input = serde_json::to_value(input).map_err(|e| Error(e.to_string()))?;
         match self.host.call(target, input, self.invocation)? {
             TaskOutcome::Completed(value) => serde_json::from_value(value).map_err(|e| Error(format!("step call output: {e}"))),
-            TaskOutcome::Awaiting { .. } => Err(Error("typed synchronous step cannot await a child; use CallTask for pausable workflow calls".into())),
+            TaskOutcome::Failed { error, .. } => Err(Error(error)),
+            TaskOutcome::Awaiting { .. } | TaskOutcome::AwaitingChildren { .. } => Err(Error("typed synchronous step cannot await a child; use CallTask for pausable workflow calls".into())),
         }
     }
 }

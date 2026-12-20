@@ -79,7 +79,7 @@ pub struct SlackConnection {
     pub surface: String,
     pub mode: SlackConnectionMode,
     pub env_prefix: Option<String>,
-    /// HTTPS origin for HTTP manifest exports. Socket Mode does not need one.
+    /// HTTPS origin for callback metadata. Optional in Socket Mode.
     pub public_base_url: Option<String>,
     /// Generate a manifest without connecting to Slack or loading credentials.
     pub preview: bool,
@@ -330,6 +330,7 @@ impl SlackConnections {
     ) -> Result<ResolvedSlackConnections> {
         let mut entries = BTreeMap::new();
         let mut sockets = Vec::new();
+        let mut notifications = Vec::new();
         let mut credentials = BTreeSet::new();
         let mut settings = Vec::new();
         for (key, connection) in self.agents {
@@ -373,14 +374,20 @@ impl SlackConnections {
                     .as_deref()
                     .map(|url| SlackManifestConfig::http_events(&surface, &key, url))
                     .transpose()?,
-                SlackConnectionMode::SocketMode => {
-                    Some(SlackManifestConfig::socket_mode(&surface, &key))
-                }
+                SlackConnectionMode::SocketMode => Some(match origin.as_deref() {
+                    Some(origin) => {
+                        SlackManifestConfig::socket_mode_with_origin(&surface, &key, origin)?
+                    }
+                    None => SlackManifestConfig::socket_mode(&surface, &key),
+                }),
             };
             settings.push((key, surface, manifest, resolved));
         }
         for (key, surface, manifest, resolved) in settings {
-            let discover = |token: SecretString, seen: &mut _| -> Result<Arc<SlackWebDelivery>> {
+            let mut notification = None;
+            let mut discover = |token: SecretString,
+                                seen: &mut _|
+             -> Result<Arc<SlackWebDelivery>> {
                 let delivery = SlackWebDelivery::discover(
                     store.clone(),
                     application,
@@ -392,7 +399,9 @@ impl SlackConnections {
                     unique_credential(seen, "installed bot identity", &identity)?;
                 }
                 delivery.pin_installation()?;
-                Ok(Arc::new(delivery))
+                let delivery = Arc::new(delivery);
+                notification = Some(delivery.clone());
+                Ok(delivery)
             };
             let ingress = match resolved {
                 SlackCredentials::Preview => None,
@@ -423,6 +432,14 @@ impl SlackConnections {
                     None
                 }
             };
+            if let Some(delivery) = notification {
+                notifications.push((
+                    key.clone(),
+                    surface.clone(),
+                    delivery.workspace().to_owned(),
+                    delivery as Arc<dyn agent360_core::DeliverySink>,
+                ));
+            }
             entries.insert(
                 key,
                 ResolvedSlackConnection {
@@ -432,7 +449,11 @@ impl SlackConnections {
                 },
             );
         }
-        Ok(ResolvedSlackConnections { entries, sockets })
+        Ok(ResolvedSlackConnections {
+            entries,
+            sockets,
+            notifications,
+        })
     }
 }
 
@@ -457,6 +478,7 @@ pub(crate) struct ResolvedSlackConnection {
 
 #[derive(Default)]
 pub(crate) struct ResolvedSlackConnections {
+    pub(crate) notifications: Vec<(String, String, String, Arc<dyn agent360_core::DeliverySink>)>,
     pub(crate) entries: BTreeMap<String, ResolvedSlackConnection>,
     pub(crate) sockets: Vec<(SocketModeConfig, Arc<dyn crate::slack::SlackDelivery>)>,
 }

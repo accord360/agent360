@@ -91,7 +91,7 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
             let command = arguments.first().map(String::as_str).unwrap_or("help");
             match command {
                 "help" | "--help" | "-h" => println!(
-                    "Agent360 application CLI\n  list [agents|workflows|tools|mcp-servers|surfaces|triggers]\n  agent <key> <text>\n  workflow <key> <run-id> <json>\n  message <agent> <event-id> <thread> <text>\n  cancel <run-id>\n  inspect <run-id>\n  approve <run-id> <step> <allow|deny>"
+                    "Agent360 application CLI\n  list [agents|workflows|tools|mcp-servers|surfaces|triggers]\n  agent <key> <text>\n  workflow <key> <run-id> <json>\n  message <agent> <event-id> <thread> <text>\n  children <parent-run-id> [offset] [limit]\n  retry-child <parent-run-id> <child-run-id>\n  cancel <run-id>\n  inspect <run-id>\n  approve <run-id> <step> <allow|deny>"
                 ),
                 "list" => match arguments.get(1).map(String::as_str) {
                     None => {
@@ -158,7 +158,7 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                     let user = app.ensure_user(&config.caller)?;
                     let context = Invocation {
                         caller: config.caller.id().into(),
-                        user_id: Some(user.id),
+                        user_id: Some(user.user_id),
                         ..Invocation::default()
                     };
                     println!(
@@ -207,6 +207,42 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                         .map_err(|e| Error(e.to_string()))?
                     );
                 }
+                "children" => {
+                    if !(2..=4).contains(&arguments.len()) {
+                        return Err(Error(
+                            "children requires parent and optional offset/limit".into(),
+                        ));
+                    }
+                    let number = |at: usize, default: usize| -> Result<usize> {
+                        arguments
+                            .get(at)
+                            .map(|s| {
+                                s.parse()
+                                    .map_err(|_| Error("invalid pagination number".into()))
+                            })
+                            .unwrap_or(Ok(default))
+                    };
+                    let report = app.child_runs(
+                        &arguments[1],
+                        &config.caller,
+                        number(2, 0)?,
+                        number(3, 128)?,
+                    )?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).map_err(|e| Error(e.to_string()))?
+                    );
+                }
+                "retry-child" => {
+                    if arguments.len() != 3 {
+                        return Err(Error("retry-child requires parent and child IDs".into()));
+                    }
+                    let run = app.retry_child(&arguments[1], &arguments[2], &config.caller)?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&run).map_err(|e| Error(e.to_string()))?
+                    );
+                }
                 "cancel" => {
                     if arguments.len() != 2 {
                         return Err(Error("cancel requires a root run ID".into()));
@@ -221,10 +257,7 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                     if arguments.len() != 2 {
                         return Err(Error("inspect requires a workflow run ID".into()));
                     }
-                    let run = app.graph_run(&arguments[1])?;
-                    if run.context.caller != config.caller.id() {
-                        return Err(Error("run not found in caller scope".into()));
-                    }
+                    let run = app.inspect_run(&arguments[1], &config.caller)?;
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&run).map_err(|e| Error(e.to_string()))?

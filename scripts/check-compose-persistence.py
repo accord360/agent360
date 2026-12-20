@@ -19,7 +19,8 @@ def main():
     project = f'agent360-acceptance-{int(time.time())}-{os.getpid()}'
     run_id = f'{project}-persistence'
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith(('AGENT360_', 'NGROK_'))}
+                   if not key.startswith(('AGENT360_', 'NGROK_'))
+                   and key not in {'GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'}}
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         port = listener.getsockname()[1]
@@ -35,13 +36,15 @@ def main():
         fixture_env = Path(directory) / '.env'
         fixture_env.write_text('AGENT360_EXAMPLE_TOKEN=acceptance-local-only\n'
                                'AGENT360_COMPOSE_POSTGRES_PASSWORD=acceptance-local-db-only\n'
-                               'AGENT360_GTM_AGENTS_SLACK_MODE=fixture\n')
+                               'AGENT360_GTM_AGENTS_SLACK_MODE=fixture\n'
+                               'AGENT360_EXAMPLE_MODEL_PROVIDER=fixture\n')
         fixture_env.chmod(0o600)
         config = json.loads(command(['docker', 'compose', '-f', str(root / 'compose.yaml'),
                                       '--env-file', str(fixture_env), 'config', '--format', 'json']))
         config['name'] = project
         config['services'] = {name: config['services'][name]
                               for name in ['postgres', 'example-gtm-agents-api']}
+        config['services']['postgres']['ports'] = []
         api = config['services']['example-gtm-agents-api']
         api.pop('build', None)
         api['image'] = args.image

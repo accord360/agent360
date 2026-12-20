@@ -307,3 +307,11 @@ The 12,000-character Markdown-block limit is checked using Unicode characters.
 Longer responses fall back to plain text without local truncation, subject to
 Slack's existing overall message limits. Native thinking labels remain separate
 and plain. No change is made to provider-independent model text or web/CLI output.
+
+For Slack manifests, an optional `PUBLIC_BASE_URL` on a Socket Mode connection now
+also supplies `settings.interactivity.request_url` using
+`/v1/slack/{surface}/interactivity`. Socket Mode remains enabled, and no HTTP event
+URL is added. HTTP callbacks still require configured signature verification;
+Socket Mode continues to deliver its actions over the socket. Omit the public
+origin to retain a URL-free Socket Mode manifest. The GTM connection uses
+`AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_PUBLIC_BASE_URL`.

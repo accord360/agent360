@@ -11,6 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+mod notifications;
 mod progress;
 
 /// Slack's legacy `mrkdwn` is not standard Markdown. Let Slack translate LLM

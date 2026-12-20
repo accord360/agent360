@@ -252,6 +252,7 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
             translate: Ok,
         },
     ];
+    crate::notifications::register(config)?;
     Ok(())
 }
 

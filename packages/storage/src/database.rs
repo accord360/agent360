@@ -23,8 +23,14 @@ impl SqliteStore {
             let version: i64 = connection
                 .query_row("PRAGMA user_version", [], |r| r.get(0))
                 .map_err(err)?;
-            if version > 1 {
+            if version > 2 {
                 return Err(Error("unsupported database schema version".into()));
+            }
+            if version == 1 {
+                connection.execute_batch("BEGIN IMMEDIATE; ALTER TABLE agent360_state RENAME TO agent360_state_v1;
+                    CREATE TABLE agent360_state(state_id TEXT PRIMARY KEY NOT NULL,scope TEXT NOT NULL,key TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),value TEXT NOT NULL,UNIQUE(scope,key));
+                    INSERT INTO agent360_state(state_id,scope,key,revision,value) SELECT json_array(scope,key),scope,key,revision,value FROM agent360_state_v1;
+                    DROP TABLE agent360_state_v1; COMMIT;").map_err(err)?;
             }
             connection
                 .execute_batch(constants::SQLITE_MIGRATION)
@@ -101,9 +107,10 @@ impl StateStore for SqliteStore {
                 .filter(|r| *r <= i64::MAX as u64)
                 .ok_or_else(|| Error("revision overflow".into()))?;
             let text = serde_json::to_string(&value).map_err(err)?;
+            let state_id = serde_json::to_string(&(scope, key)).map_err(err)?;
             let connection = self.connection.lock().map_err(err)?;
             let count=match expected {
-            None=>connection.execute("INSERT OR IGNORE INTO agent360_state(scope,key,revision,value) VALUES(?1,?2,?3,?4)",(scope,key,revision as i64,&text)),
+            None=>connection.execute("INSERT INTO agent360_state(scope,key,revision,value,state_id) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(scope,key) DO NOTHING",(scope,key,revision as i64,&text,&state_id)),
             Some(old)=>connection.execute("UPDATE agent360_state SET revision=?3,value=?4 WHERE scope=?1 AND key=?2 AND revision=?5",(scope,key,revision as i64,&text,old as i64)),
         }.map_err(err)?;
             if count != 1 {
@@ -219,9 +226,10 @@ impl StateStore for PostgresStore {
                 .ok_or_else(|| Error("revision overflow".into()))?
                 as i64;
             let text = serde_json::to_string(&value).map_err(err)?;
+            let state_id = serde_json::to_string(&(scope, key)).map_err(err)?;
             let mut client = self.client.lock().map_err(err)?;
             let count=match expected {
-            None=>client.execute("INSERT INTO agent360_state(scope,key,revision,value) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&scope,&key,&revision,&text]),
+            None=>client.execute("INSERT INTO agent360_state(scope,key,revision,value,state_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope,key) DO NOTHING",&[&scope,&key,&revision,&text,&state_id]),
             Some(old)=>client.execute("UPDATE agent360_state SET revision=$3,value=$4 WHERE scope=$1 AND key=$2 AND revision=$5",&[&scope,&key,&revision,&text,&(old as i64)]),
         }.map_err(err)?;
             if count != 1 {
@@ -272,3 +280,240 @@ macro_rules! run_store {
 }
 run_store!(SqliteStore);
 run_store!(PostgresStore);
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn old_run(id: &str, parent: Option<&str>) -> Value {
+        json!({"id":id,"workflow":"daily","release":"v1","status":"queued","context":{"application":"app","caller":"scheduler","parent_run":parent,"user_id":"user-1"}})
+    }
+    #[test]
+    fn sqlite_v1_migrates_named_ids_and_backfills_users_and_run_tree() {
+        let path = std::env::temp_dir().join(format!(
+            "agent360-migration-{}.sqlite",
+            agent360_core::telemetry::TraceContext::fresh().trace_id
+        ));
+        let legacy_user = json!({"id":"user-1","application":"app","principal":"owner"});
+        {
+            let old = rusqlite::Connection::open(&path).unwrap();
+            old.execute_batch("CREATE TABLE agent360_state(scope TEXT NOT NULL,key TEXT NOT NULL,revision INTEGER NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key));PRAGMA user_version=1;").unwrap();
+            for (scope, key, value) in [
+                ("runtime_users", "user", legacy_user.clone()),
+                ("execution:app", "root", old_run("root", None)),
+                ("execution:app", "child", old_run("child", Some("root"))),
+            ] {
+                old.execute(
+                    "INSERT INTO agent360_state VALUES(?1,?2,7,?3)",
+                    (scope, key, value.to_string()),
+                )
+                .unwrap();
+            }
+        }
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(
+            store.load("runtime_users", "user").unwrap().unwrap().value,
+            legacy_user
+        );
+        assert_eq!(
+            store
+                .load("execution:app", "root")
+                .unwrap()
+                .unwrap()
+                .revision,
+            7
+        );
+        {
+            let db = store.connection.lock().unwrap();
+            assert_eq!(
+                db.query_row("SELECT user_id FROM users", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "user-1"
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT parent_run_id FROM workflow_runs WHERE workflow_run_id='child'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                "root"
+            );
+            for (table, column) in [
+                ("agent360_state", "state_id"),
+                ("users", "user_id"),
+                ("triggered_workflows", "triggered_workflow_id"),
+                ("workflow_runs", "workflow_run_id"),
+            ] {
+                let mut stmt = db.prepare(&format!("PRAGMA table_info({table})")).unwrap();
+                let columns = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .unwrap()
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .unwrap();
+                assert!(columns.contains(&column.to_owned()));
+                assert!(!columns.contains(&"id".into()));
+            }
+        }
+        let mut updated = old_run("child", Some("root"));
+        updated["status"] = json!("succeeded");
+        store
+            .compare_exchange("execution:app", "child", Some(7), updated.clone())
+            .unwrap();
+        assert!(
+            store
+                .compare_exchange("execution:app", "child", Some(7), old_run("child", None))
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT status FROM workflow_runs WHERE workflow_run_id='child'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "succeeded"
+        );
+        store.compare_exchange("triggered_workflows","trigger",None,json!({"triggered_workflow_id":"trigger-1","definition":{"application":"app","trigger":"daily","target":null,"workflow":"daily","release":"v1"}})).unwrap();
+        assert_eq!(
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT triggered_workflow_id FROM triggered_workflows",
+                    [],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+            "trigger-1"
+        );
+        // A failed projection must roll back its source write too.
+        assert!(
+            store
+                .compare_exchange(
+                    "runtime_users",
+                    "duplicate",
+                    None,
+                    json!({"user_id":"user-1","application":"other","principal":"other"})
+                )
+                .is_err()
+        );
+        assert!(store.load("runtime_users", "duplicate").unwrap().is_none());
+        drop(store);
+        let reopened = SqliteStore::open(&path).unwrap();
+        assert_eq!(
+            reopened
+                .load("execution:app", "child")
+                .unwrap()
+                .unwrap()
+                .value,
+            updated
+        );
+        drop(reopened);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod postgres_migration_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    #[ignore = "requires an explicitly disposable AGENT360_TEST_POSTGRES database"]
+    fn postgres_v1_migration_projects_named_ids_and_parent_tree_atomically() {
+        let dsn = std::env::var("AGENT360_TEST_POSTGRES").expect("set disposable test database");
+        let mut client = postgres::Client::connect(&dsn, postgres::NoTls).unwrap();
+        client.batch_execute("CREATE TABLE agent360_schema(version BIGINT PRIMARY KEY);INSERT INTO agent360_schema VALUES(1);CREATE TABLE agent360_state(scope TEXT NOT NULL,key TEXT NOT NULL,revision BIGINT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key));").unwrap();
+        let user = json!({"id":"user-1","application":"app","principal":"owner"});
+        let run = json!({"id":"child","workflow":"daily","release":"v1","status":"queued","context":{"application":"app","caller":"scheduler","parent_run":"root","user_id":"user-1"}});
+        for (scope, key, value) in [
+            ("runtime_users", "user", user.clone()),
+            ("execution:app", "child", run.clone()),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO agent360_state VALUES($1,$2,7,$3)",
+                    &[&scope, &key, &value.to_string()],
+                )
+                .unwrap();
+        }
+        let store = PostgresStore::from_client(client).unwrap();
+        assert_eq!(
+            store.load("runtime_users", "user").unwrap().unwrap().value,
+            user
+        );
+        assert_eq!(
+            store
+                .load("execution:app", "child")
+                .unwrap()
+                .unwrap()
+                .revision,
+            7
+        );
+        {
+            let mut db = store.client.lock().unwrap();
+            assert_eq!(
+                db.query_one("SELECT user_id FROM users", &[])
+                    .unwrap()
+                    .get::<_, String>(0),
+                "user-1"
+            );
+            assert_eq!(
+                db.query_one("SELECT parent_run_id FROM workflow_runs", &[])
+                    .unwrap()
+                    .get::<_, String>(0),
+                "root"
+            );
+            assert_eq!(
+                db.query_one("SELECT schema_id,version FROM agent360_schema", &[])
+                    .unwrap()
+                    .get::<_, i64>(1),
+                2
+            );
+        }
+        let mut updated = run;
+        updated["status"] = json!("succeeded");
+        store
+            .compare_exchange("execution:app", "child", Some(7), updated)
+            .unwrap();
+        assert!(
+            store
+                .compare_exchange("runtime_users", "duplicate", None, user)
+                .is_err()
+        );
+        assert!(store.load("runtime_users", "duplicate").unwrap().is_none());
+        store.compare_exchange("triggered_workflows","trigger",None,json!({"triggered_workflow_id":"trigger-1","definition":{"application":"app","trigger":"daily","workflow":"daily","target":null,"release":"v1"}})).unwrap();
+        {
+            let mut db = store.client.lock().unwrap();
+            assert_eq!(
+                db.query_one("SELECT status FROM workflow_runs", &[])
+                    .unwrap()
+                    .get::<_, String>(0),
+                "succeeded"
+            );
+            assert_eq!(
+                db.query_one("SELECT triggered_workflow_id FROM triggered_workflows", &[])
+                    .unwrap()
+                    .get::<_, String>(0),
+                "trigger-1"
+            );
+        }
+        drop(store);
+        let reopened = PostgresStore::connect_local(&dsn).unwrap();
+        assert_eq!(
+            reopened
+                .load("execution:app", "child")
+                .unwrap()
+                .unwrap()
+                .revision,
+            8
+        );
+    }
+}

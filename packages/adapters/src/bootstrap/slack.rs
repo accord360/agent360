@@ -145,7 +145,7 @@ impl SlackSettings {
                 gate(&[], &[Socket], "Required for live Socket Mode."),
             )?;
             catalog.declare(&owner, &connection.fields.public_origin,
-                gate(&[Http], &[HttpPreview], "Required for HTTP manifest preview; optional for live HTTP without a manifest."))?;
+                gate(&[Http, Socket, SocketPreview], &[HttpPreview], "Required for HTTP manifest preview; optional callback metadata for live HTTP and Socket Mode."))?;
         }
         Ok(())
     }

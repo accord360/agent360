@@ -12,3 +12,5 @@ fn main() -> agent360_sdk::Result<()> {
     agent360_sdk::observability::init_from_env()?;
     agent360_sdk::Application::launch(application::definition()?)
 }
+
+mod notifications;
