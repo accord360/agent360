@@ -78,18 +78,6 @@
     "step/[\"hr-flow\",\"hr-flow\"]": [
       "src/workflows/hr.rs"
     ],
-    "workflow/notification-batch": [
-      "src/notifications.rs"
-    ],
-    "step/[\"notification-batch\",\"fan-out\"]": [
-      "src/notifications.rs"
-    ],
-    "workflow/notification-delivery": [
-      "src/notifications.rs"
-    ],
-    "step/[\"notification-delivery\",\"send\"]": [
-      "src/notifications.rs"
-    ],
     "workflow/batch-follow-up": [
       "src/workflows/pipeline.rs"
     ],

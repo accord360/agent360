@@ -15,6 +15,23 @@ pub struct StudioAccess {
 }
 impl StudioAccess {
     fn allows_config<S: RunStore>(&self, app: &Application<'_, S>, key: &str) -> bool {
+        if self.components.is_some()
+            && let Some(id) = key.strip_prefix("step/")
+            && let Ok([flow, node]) = serde_json::from_str::<[String; 2]>(id)
+            && let Ok(graph) = app.workflow(&flow)
+            && graph
+                .nodes
+                .get(&node)
+                .and_then(agent360_application::control)
+                .is_some()
+        {
+            return self.permits(key)
+                && self.permits(&format!("workflow/{flow}"))
+                && graph
+                    .nodes
+                    .keys()
+                    .all(|id| self.permits(&format!("step/{}", json!([flow, id]))));
+        }
         if !key.starts_with("step-schema/") {
             return self.permits(key);
         }
@@ -163,7 +180,7 @@ async fn list<S: RunStore + 'static>(
             .components
             .into_iter()
             .filter(|(k, d)| {
-                !matches!(d.kind.as_str(), "surface-option" | "step-schema") && a.permits(k)
+                !matches!(d.kind.as_str(), "surface-option" | "step-schema") && a.allows_config(&state.app,k)
             })
             .map(|(key, d)| {
                 let mut item = json!({"key":key,"kind":d.kind,"id":d.id});
@@ -188,7 +205,7 @@ async fn list<S: RunStore + 'static>(
                     && let Some(step) = graph.nodes.get(&node)
                     && let Some(id) = step.task.definition_id()
                 {
-                    item["definition"] = json!(id); if agent360_application::messaging::builtin(step).is_some(){item["origin"]=json!("sdk");}
+                    item["definition"] = json!(id); if agent360_application::messaging::builtin(step).is_some()||agent360_application::control(step).is_some(){item["origin"]=json!("sdk");}
                     item["version"] = json!(step.version);
                 }
                 if d.kind == "agent" {
@@ -204,7 +221,7 @@ async fn list<S: RunStore + 'static>(
             .skip(page.offset.unwrap_or(0))
             .take(page.limit.unwrap_or(100).clamp(1, 200))
             .collect::<Vec<_>>();
-        Ok(json!({"generation":s.generation,"total":total,"components":components,"builtins":if a.components.is_none(){state.app.messaging_definitions()}else{vec![]}}))
+        Ok(json!({"generation":s.generation,"total":total,"components":components,"builtins":if a.components.is_none(){state.app.messaging_definitions().into_iter().chain(agent360_application::control_definitions()).collect::<Vec<_>>()}else{vec![]}}))
     })
     .await
 }
@@ -402,16 +419,20 @@ async fn detail<S: RunStore + 'static>(
         // Derive edges from the executable graph without serializing tasks or router closures.
         // Only project nodes and links visible to this operator.
         let graph = if d.kind == "workflow" {
-            let workflow = state.app.workflow(&d.id)?;
-            let visible = |id: &str| a.permits(&format!("step/{}", json!([d.id, id])));
+            let workflow = state.app.configured_graph(state.app.workflow(&d.id)?,&s)?;
+            let visible = |id: &str| a.allows_config(&state.app,&format!("step/{}", json!([d.id, id])));
             let mut nodes = Vec::new();
             for node in workflow.nodes.values().filter(|n| visible(&n.id)) {
                 let step = format!("step/{}", json!([d.id, node.id]));
                 let Some(descriptor) = s.components.get(&step) else { continue };
                 let targets: Vec<_> = descriptor.references.iter().filter(|r| a.permits(r)).collect();
                 let (mode, edges, merge) = transitions(&node.next, visible);
+                let edges = if let Some(c) = agent360_application::control(node).filter(|_| mode == "route") {
+                    c.edges().into_iter().filter(|(id,_)| visible(id))
+                        .map(|(to,label)| json!({"to":to,"label":label})).collect()
+                } else { edges };
                 let iteration=if let agent360_application::Transition::ForEach(plan)=&node.next{Some(json!({"items":plan.items,"concurrency":plan.concurrency,"collect_errors":plan.collect_errors}))}else{None};
-                nodes.push(json!({"builtin":agent360_application::messaging::builtin(node).is_some(),"iteration":iteration,"id":node.id,"key":step,"targets":targets,"mode":mode,"edges":edges,"join":merge,"approval":node.reviewer.is_some()}));
+                nodes.push(json!({"builtin":agent360_application::messaging::builtin(node).is_some()||agent360_application::control(node).is_some(),"iteration":iteration,"id":node.id,"key":step,"targets":targets,"mode":mode,"edges":edges,"join":merge,"approval":node.reviewer.is_some()}));
             }
             let mut entries=vec![];
             for (key,route) in &s.components{
@@ -427,7 +448,7 @@ async fn detail<S: RunStore + 'static>(
             }
             Some(json!({"start":visible(&workflow.start).then_some(&workflow.start),"nodes":nodes,"entries":entries}))
         } else {None};
-        let step_schema=if d.kind=="step"{
+        let step_schema=if d.kind=="step"&&d.config.get("control").is_none(){
  state.app.step_schema_key(&d.id).filter(|k|a.allows_config(&state.app,k)).and_then(|k|s.components.get(&k))
  }else{None};
         let testable=d.kind=="step"&&isolated(&state.app,&a,&d.id).is_some();

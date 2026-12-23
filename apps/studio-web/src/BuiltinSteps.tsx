@@ -6,11 +6,26 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from "@accord360/ui";
-import { Reply, Bell, BellRing, Eye, Monitor, Hash } from "lucide-react";
+import {
+  GitFork,
+  ListTree,
+  Repeat,
+  Combine,
+  Reply,
+  Bell,
+  BellRing,
+  Eye,
+  Monitor,
+  Hash,
+} from "lucide-react";
 import { api, type Builtin, type Item } from "./api";
 import { Presentation } from "./ReactChat";
 
 const icons: Record<string, typeof Reply> = {
+  "sdk.conditional": GitFork,
+  "sdk.switch": ListTree,
+  "sdk.iterator": Repeat,
+  "sdk.collect": Combine,
   "sdk.reply": Reply,
   "sdk.notify": Bell,
   "sdk.notify-group": BellRing,
@@ -211,7 +226,10 @@ export function BuiltinDetail({
       </header>
       <dl>
         {[
-          ["Audience", b.audience],
+          [
+            b.category === "control" ? "Category" : "Audience",
+            b.category === "control" ? "Workflow control" : b.audience,
+          ],
           [
             "Availability",
             b.available ? "Available" : b.reason || "Unavailable",
@@ -224,14 +242,35 @@ export function BuiltinDetail({
               .map((mode) => modes[mode] ?? mode.replaceAll("_", " "))
               .join(" · "),
           ],
-        ].map(([title, value]) => (
-          <div key={title}>
-            <dt>{title}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
+        ]
+          .filter(([, value]) => value)
+          .map(([title, value]) => (
+            <div key={title}>
+              <dt>{title}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
       </dl>
-      <Preview />
+      {b.category === "control" ? (
+        <section>
+          <h3>Placement settings</h3>
+          <dl>
+            {Object.entries(b.schema ?? {}).map(([key, v]) => (
+              <div key={key}>
+                <dt>{key}</dt>
+                <dd>
+                  {Array.isArray(v)
+                    ? v.join(typeof v[0] === "number" ? " – " : " · ")
+                    : String(v)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p>Open a workflow usage to review or edit its settings.</p>
+        </section>
+      ) : (
+        <Preview />
+      )}
       <section>
         <h3>Workflow usage</h3>
         {uses.length ? (

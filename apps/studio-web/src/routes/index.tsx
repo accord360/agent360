@@ -1,3 +1,4 @@
+import { ControlEditor, controlIssue, type Settings } from "../ControlEditor";
 import { RegistryChoice } from "../RegistryChoice";
 import { ManagedStudio, type Discovery } from "../ManagedStudio";
 import { graphForTrigger } from "../triggeredWorkflows";
@@ -190,9 +191,11 @@ function Studio() {
   const [model, setModel] = useState("");
   const [schemaKey, resetSchema] = useState(0);
   const changingModel = !!detail?.model && model !== detail.model;
-  const invalidSchema = ["input_schema", "output_schema"].some(
-    (k) => !!schemaIssue(draft[k] ?? null),
-  );
+  const invalidSchema =
+    !!controlIssue(draft) ||
+    ["input_schema", "output_schema"].some(
+      (k) => !!schemaIssue(draft[k] ?? null),
+    );
   const [editing, setEditing] = useState(false);
   const [sourceDirty, setSourceDirty] = useState(false);
   const unsaved = sourceDirty || dirty || otherDirty || changingModel;
@@ -976,6 +979,7 @@ function Studio() {
                         />
                       )}
                       {c.kind === "step" &&
+                        !draft.control &&
                         (detail.step_schema ? (
                           <section>
                             <h3>Step schemas · v{String(c.config.version)}</h3>
@@ -1013,6 +1017,15 @@ function Studio() {
                             setReview(undefined);
                             setNotice("");
                           }
+                          if (c.kind === "step" && draft.control)
+                            return k === "control" ? (
+                              <ControlEditor
+                                key={k}
+                                settings={draft as unknown as Settings}
+                                disabled={!editable || busy}
+                                change={change}
+                              />
+                            ) : null;
                           if (k === "internal" && c.kind === "agent")
                             return (
                               <div className="agent-exposure" key={k}>

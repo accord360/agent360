@@ -537,10 +537,30 @@ impl agent360_adapters::incoming::api::http::IdentityVerifier for Identity {
 }
 #[tokio::test]
 async fn running_api_recovers_webhook_children_without_enabling_cron() {
+    exercise_notification_api(false).await;
+}
+#[tokio::test]
+async fn direct_sdk_webhook_recovers_and_deduplicates_keyed_recipients() {
+    exercise_notification_api(true).await;
+}
+async fn exercise_notification_api(direct: bool) {
     let store = Arc::new(MemoryRunStore::default());
     seed(store.as_ref());
     let transport = Arc::new(Transport::default());
-    let mut app = Application::from_config(config(store, Arc::new(Provider::default()))).unwrap();
+    let mut cfg = config(store, Arc::new(Provider::default()));
+    let trigger = if direct {
+        cfg.notification_webhooks
+            .push(agent360_application::messaging::NotificationWebhook {
+                trigger: "notification-test".into(),
+                sink: "notify".into(),
+                limit: 16,
+                previous: vec![],
+            });
+        "notification-test"
+    } else {
+        "hook"
+    };
+    let mut app = Application::from_config(cfg).unwrap();
     link(&app);
     app.bind_notification_transport("gtm", "slack", "TTEST", transport.clone())
         .unwrap();
@@ -566,7 +586,7 @@ async fn running_api_recovers_webhook_children_without_enabling_cron() {
     }
     let payload = json!({"event_id":"after-startup","payload":cron_payload(Value::Null).unwrap()});
     let response: Value = client
-        .post(format!("http://{addr}/v1/webhooks/hook"))
+        .post(format!("http://{addr}/v1/webhooks/{trigger}"))
         .bearer_auth("fixture")
         .json(&payload)
         .send()
@@ -601,7 +621,7 @@ async fn running_api_recovers_webhook_children_without_enabling_cron() {
     );
     assert_eq!(transport.0.lock().unwrap().len(), 3);
     let repeat: Value = client
-        .post(format!("http://{addr}/v1/webhooks/hook"))
+        .post(format!("http://{addr}/v1/webhooks/{trigger}"))
         .bearer_auth("fixture")
         .json(&payload)
         .send()
@@ -611,6 +631,19 @@ async fn running_api_recovers_webhook_children_without_enabling_cron() {
         .await
         .unwrap();
     assert_eq!(repeat["run"]["id"], root);
+    if direct {
+        assert_eq!(
+            repeat["run"]["workflow"],
+            "sdk.notify-group.notification-test"
+        );
+        let children = repeat["run"]["output"]["children"].as_array().unwrap();
+        assert_eq!(children.len(), 3);
+        for (result, name) in children.iter().zip(["alice", "bob", "carol"]) {
+            assert_eq!(result["key"], name);
+            assert_eq!(result["content"]["text"], "Cron fixture notification");
+            assert!(result["content"]["a2ui"].is_array());
+        }
+    }
     assert_eq!(transport.0.lock().unwrap().len(), 3);
     worker.abort();
     let _ = worker.await;

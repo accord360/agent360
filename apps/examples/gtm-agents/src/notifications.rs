@@ -2,7 +2,7 @@
 use crate::constants::{DEMO_OWNER, GTM, SLACK};
 use agent360_sdk::{
     ComponentCall, Contract, DeliveryInput, Effect, FanOutInput, FanOutOptions, Graph, Input,
-    LaunchConfig, Node, NotificationRoute, Result, Transition, Trigger, TriggeredWorkflow,
+    LaunchConfig, Node, NotificationRoute, Result, Transition, messaging::NotificationWebhook,
     tasks::CallTask,
 };
 use serde_json::Value;
@@ -33,25 +33,39 @@ fn graph(id: &str, nodes: Vec<Node>, input: Contract) -> Graph {
         max_steps: 4,
     }
 }
-pub(crate) fn register(config: &mut LaunchConfig) -> Result<()> {
+pub(crate) fn register(config: &mut LaunchConfig, v1: &str, v2: &str) -> Result<()> {
     let sink = "slack-notifications";
     config.notification_sinks.push((
         sink.into(),
         NotificationRoute::new(GTM, SLACK).allow_sender(DEMO_OWNER),
     ));
+    config.notification_webhooks.push(NotificationWebhook {
+        trigger: "notification-test".into(),
+        sink: sink.into(),
+        limit: 16,
+        previous: [v1, v2]
+            .map(|release| (release.to_owned(), "notification-batch".to_owned()))
+            .into(),
+    });
+    retain_v1(config, v1);
+    retain_v2(config, v2, sink)
+}
+
+// The retired definitions are needed only for stored checkpoints, receipts and plans.
+fn retain_v2(config: &mut LaunchConfig, release: &str, sink: &str) -> Result<()> {
     use agent360_sdk::{
         WorkflowBuilder,
         messaging::{notify_delivery, notify_keyed_group},
     };
-    config.workflows.push((
-        "notification-delivery".into(),
+    config.recovery.push((
+        release.into(),
         WorkflowBuilder::new("notification-delivery")
             .version("2")
             .then(notify_delivery("send", sink))
             .build()?,
     ));
-    config.workflows.push((
-        "notification-batch".into(),
+    config.recovery.push((
+        release.into(),
         WorkflowBuilder::new("notification-batch")
             .version("2")
             .then(notify_keyed_group(
@@ -62,19 +76,10 @@ pub(crate) fn register(config: &mut LaunchConfig) -> Result<()> {
             ))
             .build()?,
     ));
-    config
-        .triggers
-        .push(("notification-test".into(), Trigger::Webhook));
-    config.triggered_workflows.push(TriggeredWorkflow {
-        trigger: "notification-test".into(),
-        target: None,
-        workflow: "notification-batch".into(),
-        translate: Ok,
-    });
     Ok(())
 }
 
-pub(crate) fn retain_previous(config: &mut LaunchConfig, release: &str) {
+fn retain_v1(config: &mut LaunchConfig, release: &str) {
     let sink = "slack-notifications";
     config.recovery.push((
         release.into(),

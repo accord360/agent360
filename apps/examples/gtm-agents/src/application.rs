@@ -186,7 +186,9 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
     };
 
     let previous = config.runtime.release.clone();
-    config.runtime.release = format!("{}-v2", previous.trim_end_matches("-v1"));
+    let base = previous.trim_end_matches("-v1");
+    let v2 = format!("{base}-v2");
+    config.runtime.release = format!("{base}-v3");
     fn private_slack(agent: &str, surface: &str, thread: &str, _: &str) -> bool {
         agent == GTM
             && surface == SLACK
@@ -295,11 +297,21 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
         translate: Ok,
     });
     workflows::showcase::register(config);
-    crate::notifications::register(config)?;
-    crate::notifications::retain_previous(config, &previous);
+    crate::notifications::register(config, &previous, &v2)?;
+    config.retired_generation.extend(
+        config
+            .generation_only
+            .iter()
+            .map(|graph| (v2.clone(), graph.clone())),
+    );
     // Unchanged workflows may also have in-flight runs under the previous release.
     for (id, graph) in &config.workflows {
-        if !config.recovery.iter().any(|(_, old)| old.id == *id) {
+        config.recovery.push((v2.clone(), graph.clone()));
+        if !config
+            .recovery
+            .iter()
+            .any(|(release, old)| *release == previous && old.id == *id)
+        {
             config.recovery.push((previous.clone(), graph.clone()));
         }
     }
@@ -308,13 +320,32 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
 
 #[cfg(test)]
 fn use_previous_release(config: &mut LaunchConfig) {
-    config.runtime.release = config.recovery[0].0.clone();
+    use_retired_release(config, "v1");
+}
+#[cfg(test)]
+fn use_retired_release(config: &mut LaunchConfig, version: &str) {
+    let release = config.runtime.release.trim_end_matches("v3").to_owned() + version;
+    config.runtime.release = release.clone();
+    config.notification_webhooks.clear();
+    config
+        .triggers
+        .push(("notification-test".into(), Trigger::Webhook));
+    config.triggered_workflows.push(TriggeredWorkflow {
+        trigger: "notification-test".into(),
+        target: None,
+        workflow: "notification-batch".into(),
+        translate: Ok,
+    });
     config.workflows = config
         .recovery
         .drain(..)
+        .filter(|(r, _)| r == &release)
         .map(|(_, graph)| (graph.id.clone(), graph))
         .collect();
-    config.generation_only.clear();
+    config.retired_generation.clear();
+    if version == "v1" {
+        config.generation_only.clear();
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -533,6 +564,30 @@ mod tests {
         keys.extend(app.trigger_keys().map(|id| format!("trigger/{id}")));
         let catalog = app.snapshot(None)?.components;
         assert_eq!(app.messaging_definitions().len(), 3);
+        assert_eq!(
+            catalog
+                .keys()
+                .filter(|k| k.starts_with("workflow/"))
+                .count(),
+            8
+        );
+        for name in [
+            "notification-batch",
+            "notification-delivery",
+            "sdk.notify-group.notification-test",
+            "sdk.delivery.slack-notifications",
+        ] {
+            assert!(app.workflow(name).is_err());
+            assert!(!catalog.keys().any(|key| key.contains(name)));
+            assert!(
+                app.run_workflow(name, "forbidden", json!({}), Invocation::default())
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            catalog["trigger/notification-test"].config["builtin"],
+            "sdk.notify-group"
+        );
         for flow in [GTM_FLOW, HR_FLOW] {
             for node in ["generate-response", "reply"] {
                 assert!(catalog.contains_key(&format!("step/{}", json!([flow, node]))));
@@ -669,9 +724,17 @@ mod tests {
         use agent360_sdk::{DeliveryOutcome, DeliveryReceipt, DeliveryRequest, DeliverySink};
         use std::sync::Mutex;
         #[derive(Default)]
-        struct Sink(Mutex<Vec<DeliveryRequest>>);
+        struct Sink(Mutex<Vec<DeliveryRequest>>, std::sync::atomic::AtomicBool);
         impl DeliverySink for Sink {
             fn send(&self, r: &DeliveryRequest, _: &Invocation) -> Result<DeliveryOutcome> {
+                if r.content["external_user"] == "bob"
+                    && !self.1.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Ok(DeliveryOutcome::Retryable {
+                        message: "fixture rate limit".into(),
+                        retry_at_unix_ms: None,
+                    });
+                }
                 let mut sends = self.0.lock().unwrap();
                 sends.push(r.clone());
                 let id = sends.len().to_string();
@@ -689,11 +752,26 @@ mod tests {
                 })
             }
         }
-        for previous in [false, true] {
-            let store = Arc::new(MemoryRunStore::default());
-            let mut config = configuration(store.clone(), false)?;
-            if previous {
-                use_previous_release(&mut config);
+        for version in ["v1", "v2", "v3"] {
+            let path = std::env::temp_dir().join(format!(
+                "notification-upgrade-{version}-{}-{}.sqlite",
+                std::process::id(),
+                agent360_sdk::unix_time_ms()
+            ));
+            let open = || -> Result<LaunchConfig> {
+                let services = StorageServices::shared(
+                    Arc::new(agent360_sdk::SqliteStore::open(&path)?),
+                    true,
+                );
+                let mut config = ApplicationConfig::new(services.run_store);
+                config.conversation_store = services.conversation_store;
+                config.memory_store = services.memory_store;
+                configure(&mut config, false, Models::Fixture)?;
+                Ok(config)
+            };
+            let mut config = open()?;
+            if version != "v3" {
+                use_retired_release(&mut config, version);
             }
             let mut app = Application::from_config(config)?;
             let sink = Arc::new(Sink::default());
@@ -715,17 +793,97 @@ mod tests {
                 conversation: None,
                 payload: json!({"items":items}),
             };
+            if version == "v3" {
+                let mut bad = event.clone();
+                bad.event_id = "denied".into();
+                assert_eq!(
+                    app.dispatch(bad, &VerifiedCaller::new("other")?, None)?
+                        .run
+                        .status,
+                    RunStatus::Failed
+                );
+                let mut duplicate = event.clone();
+                duplicate.event_id = "duplicate".into();
+                duplicate.payload["items"][1]["input"]["recipient"] =
+                    duplicate.payload["items"][0]["input"]["recipient"].clone();
+                assert_eq!(
+                    app.dispatch(duplicate, &caller, None)?.run.status,
+                    RunStatus::Failed
+                );
+                let mut existing = event.clone();
+                existing.event_id = "wrong-thread".into();
+                existing.payload["items"][1]["input"]["content"]["conversation"] =
+                    json!({"kind":"existing","conversation_id":"old"});
+                assert_eq!(
+                    app.dispatch(existing, &caller, None)?.run.status,
+                    RunStatus::Failed
+                );
+                assert!(sink.0.lock().unwrap().is_empty());
+            }
             let first = app.dispatch(event.clone(), &caller, None)?;
             assert_eq!(first.run.status, RunStatus::Paused, "{:?}", first.run);
             drop(app);
-            let mut reopened = Application::from_config(configuration(store, false)?)?;
+            let mut reopened = Application::from_config(open()?)?;
             reopened.bind_notification_transport(GTM, SLACK, FIXTURE_WORKSPACE, sink.clone())?;
             reopened.resume_pending()?;
+            let children = reopened.child_runs(&first.run.id, &caller, 0, 10)?.children;
+            assert_eq!(children.len(), 2);
+            let failed = children
+                .iter()
+                .find(|c| c.status == RunStatus::Failed)
+                .expect("retryable recipient");
+            assert_eq!(failed.key, "bob");
+            let success = children
+                .iter()
+                .find(|c| c.status == RunStatus::Succeeded)
+                .unwrap();
+            assert_eq!(success.key, "alice");
+            let sent = reopened.graph_run(&success.run_id)?;
+            assert_eq!(
+                sent.workflow,
+                if version == "v3" {
+                    "sdk.delivery.slack-notifications"
+                } else {
+                    "notification-delivery"
+                }
+            );
+            assert_eq!(sent.release, first.run.release);
+            assert!(
+                reopened
+                    .retry_child(
+                        &first.run.id,
+                        &failed.run_id,
+                        &VerifiedCaller::new("other")?
+                    )
+                    .is_err()
+            );
+            assert!(
+                reopened
+                    .retry_child(&first.run.id, &success.run_id, &caller)
+                    .is_err()
+            );
+            reopened.retry_child(&first.run.id, &failed.run_id, &caller)?;
+            reopened.resume_pending()?;
+            assert_eq!(reopened.graph_run(&success.run_id)?.output, sent.output);
             for _ in 0..2 {
                 let run = reopened.dispatch(event.clone(), &caller, None)?.run;
                 assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run);
-                assert_eq!(run.version, if previous { "1" } else { "2" });
-                if !previous {
+                assert_eq!(run.id, first.run.id);
+                assert_eq!(run.release, first.run.release);
+                assert_eq!(
+                    run.context.triggered_workflow_id,
+                    first.run.context.triggered_workflow_id
+                );
+                assert_eq!(run.version, if version == "v2" { "2" } else { "1" });
+                assert_eq!(
+                    run.workflow,
+                    if version == "v3" {
+                        "sdk.notify-group.notification-test"
+                    } else {
+                        "notification-batch"
+                    }
+                );
+                if version != "v1" {
                     let result = run.output.unwrap();
                     for i in 0..2 {
                         let child = &result["children"][i];
@@ -734,17 +892,26 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(sink.0.lock().unwrap().len(), 2);
+            drop(reopened);
+            std::fs::remove_file(path).unwrap();
+            let sends = sink.0.lock().unwrap();
+            assert_eq!(sends.len(), 2);
+            assert_ne!(sends[0].recipient, sends[1].recipient);
+            assert_ne!(
+                sends[0].content["conversation_id"],
+                sends[1].content["conversation_id"]
+            );
         }
         Ok(())
     }
     #[test]
     fn reviewed_chat_survives_upgrade_and_delivers_once() -> Result<()> {
-        for previous in [false, true] {
+        for version in ["v1", "v2", "v3"] {
+            let previous = version == "v1";
             let store = Arc::new(MemoryRunStore::default());
             let mut config = configuration(store.clone(), true)?;
-            if previous {
-                use_previous_release(&mut config);
+            if version != "v3" {
+                use_retired_release(&mut config, version);
             }
             let caller = VerifiedCaller::new(DEMO_OWNER)?;
             let event = agent360_sdk::IncomingEvent {
@@ -796,6 +963,33 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn previous_generation_only_approval_retains_the_string_contract() -> Result<()> {
+        let store = Arc::new(MemoryRunStore::default());
+        let mut config = configuration(store.clone(), true)?;
+        use_retired_release(&mut config, "v2");
+        let old = Application::from_config(config)?;
+        let run = old.run_workflow(
+            GTM_FLOW,
+            "pending-v2",
+            json!("Hello"),
+            Invocation::default(),
+        )?;
+        assert_eq!(run.status, RunStatus::WaitingForApproval);
+        drop(old);
+        let app = Application::from_config(configuration(store, true)?)?;
+        app.decide(
+            &run.id,
+            "main/1:generate-response",
+            &VerifiedCaller::new(DEMO_OWNER)?,
+            true,
+        )?;
+        let done = app.resume_workflow(&run.id)?;
+        assert_eq!(done.version, "3-generation");
+        assert_eq!(done.release, run.release);
+        assert!(done.output.unwrap().is_string());
+        Ok(())
+    }
+    #[test]
     fn graphs_keep_their_answer_step_and_review_policy() -> Result<()> {
         let store = Arc::new(MemoryRunStore::default());
         let app = Application::from_config(configuration(store, true)?)?;
@@ -806,7 +1000,7 @@ mod tests {
             Invocation::default(),
         )?;
         assert_eq!(gtm.status, RunStatus::WaitingForApproval);
-        assert_eq!(gtm.release, "gtm-agents-demo-approval-v2");
+        assert_eq!(gtm.release, "gtm-agents-demo-approval-v3");
         assert_eq!(gtm.version, "3-generation");
         let step_key = "main/1:generate-response";
         let step = &app.graph_run("gtm-review")?.steps[step_key];

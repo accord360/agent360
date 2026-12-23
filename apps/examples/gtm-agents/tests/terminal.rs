@@ -67,7 +67,7 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
     let saved = invoke(&["start-cli", "inspect", "terminal-1"]);
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved["workflow"], "gtm-flow");
-    assert_eq!(saved["release"], "gtm-agents-demo-v2");
+    assert_eq!(saved["release"], "gtm-agents-demo-v3");
     let step = &saved["steps"]["main/1:generate-response"];
     assert_eq!(step["node"], "generate-response");
     let attempt = &step["attempt_history"][0];

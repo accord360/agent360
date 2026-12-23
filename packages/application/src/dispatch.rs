@@ -380,7 +380,11 @@ impl<S: RunStore> Application<'_, S> {
                 .triggers
                 .get(&triggered_workflow.trigger)
                 .ok_or_else(|| Error("triggered workflow trigger not found".into()))?;
-            if !self.workflows.contains_key(&triggered_workflow.workflow) {
+            let direct = matches!(trigger, Trigger::Webhook)
+                && triggered_workflow.workflow
+                    == format!("sdk.notify-group.{}", triggered_workflow.trigger)
+                && self.sdk_plans.contains_key(&triggered_workflow.workflow);
+            if !self.workflows.contains_key(&triggered_workflow.workflow) && !direct {
                 return Err(Error(
                     "triggered workflow references a missing workflow".into(),
                 ));
@@ -756,6 +760,14 @@ impl<S: RunStore> Application<'_, S> {
                     serde_json::from_value(winner.value).map_err(|e| Error(e.to_string()))?
                 }
             }
+        };
+        // Only the persisted receipt can select a prior release's trigger destination.
+        let triggered_workflow = if target.is_none() {
+            self.retired_hooks
+                .get(&(receipt.release.clone(), event.trigger.clone()))
+                .unwrap_or(triggered_workflow)
+        } else {
+            triggered_workflow
         };
         let graph = self.workflow_at(
             &triggered_workflow.workflow,

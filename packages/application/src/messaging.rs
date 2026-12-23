@@ -126,6 +126,14 @@ impl Kind {
 }
 /// Trusted incremental source. Each callback supplies a text delta or one complete A2UI message.
 pub type Producer = fn(&str, &mut dyn FnMut(Content) -> Result<()>) -> Result<()>;
+/// Bind a keyed webhook directly to SDK Notify Group. Prior destinations are
+/// only used for replaying durable receipts from their exact releases.
+pub struct NotificationWebhook {
+    pub trigger: String,
+    pub sink: String,
+    pub limit: usize,
+    pub previous: Vec<(String, String)>,
+}
 pub struct MessagingTask {
     pub kind: Kind,
     pub mode: Mode,
@@ -164,7 +172,7 @@ impl MessagingTask {
     }
     fn notify(&self, host: &dyn StepHost, ctx: &Invocation, input: Value) -> Result<TaskOutcome> {
         let group = self.kind == Kind::NotifyGroup;
-        let keyed = self.keyed_child.is_some();
+        let keyed = self.keyed_child.is_some() || (group && self.delivery_input);
         let entries: Vec<(String, Notice)> = if keyed || self.delivery_input {
             let deliveries = if keyed {
                 serde_json::from_value::<agent360_core::FanOutInput>(input)
@@ -432,10 +440,11 @@ pub(crate) fn validate(graph: &Graph) -> Result<()> {
             if task.kind == Kind::NotifyGroup {
                 check((2..=16).contains(&task.max))?;
             }
-        } else if node
-            .task
-            .definition_id()
-            .is_some_and(|k| k.starts_with("sdk."))
+        } else if crate::control(node).is_none()
+            && node
+                .task
+                .definition_id()
+                .is_some_and(|k| k.starts_with("sdk."))
         {
             return Err(Error("reserved SDK step identity".into()));
         }
@@ -476,6 +485,72 @@ impl<S: RunStore> Application<'_, S> {
         self.message_actions.insert(name.into(), handler);
         Ok(())
     }
+    pub(crate) fn bind_notification_webhook(&mut self, hook: NotificationWebhook) -> Result<()> {
+        let NotificationWebhook {
+            trigger,
+            sink,
+            limit,
+            previous,
+        } = hook;
+        check(self.notification_routes.contains_key(&sink) && (2..=16).contains(&limit))?;
+        let id = format!("sdk.notify-group.{trigger}");
+        let delivery = child(&sink);
+        check(!self.workflows.contains_key(&id))?;
+        // A regular Notify Group placement may already have installed the
+        // SDK child for this sink. Never substitute a project-defined graph.
+        let shared_child = self
+            .workflows
+            .values()
+            .flat_map(|g| g.nodes.values().filter_map(builtin))
+            .any(|task| {
+                task.kind == Kind::NotifyGroup && task.keyed_child.is_none() && task.sink == sink
+            });
+        check(shared_child || !self.workflows.contains_key(&delivery))?;
+        self.register_trigger(trigger.clone(), crate::Trigger::Webhook)?;
+        let binding = |workflow| crate::TriggeredWorkflow {
+            trigger: trigger.clone(),
+            target: None,
+            workflow,
+            translate: Ok,
+        };
+        for (release, flow) in previous {
+            check(self.recovery.contains_key(&(release.clone(), flow.clone())))?;
+            check(
+                self.retired_hooks
+                    .insert((release, trigger.clone()), binding(flow))
+                    .is_none(),
+            )?;
+        }
+        self.register_triggered_workflow(binding(id.clone()))?;
+        let task = MessagingTask {
+            kind: Kind::NotifyGroup,
+            sink: sink.clone(),
+            max: limit,
+            producer: None,
+            mode: Mode::FinalOnly,
+            delivery_input: true,
+            keyed_child: None,
+        };
+        let node = task.node("notify-group".into());
+        self.sdk_plans.insert(
+            id.clone(),
+            Graph {
+                id,
+                version: "1".into(),
+                start: node.id.clone(),
+                max_steps: 1,
+                input: Contract::typed::<agent360_core::FanOutInput>(),
+                output: node.output.clone(),
+                nodes: BTreeMap::from([(node.id.clone(), node)]),
+            },
+        );
+        if !shared_child {
+            self.sdk_plans
+                .entry(delivery)
+                .or_insert_with(|| delivery_graph(sink));
+        }
+        Ok(())
+    }
     pub(crate) fn install_delivery_children(&mut self) -> Result<()> {
         let sinks: BTreeSet<_> = self
             .workflows
@@ -485,31 +560,32 @@ impl<S: RunStore> Application<'_, S> {
             .map(|t| t.sink.clone())
             .collect();
         for sink in sinks {
-            let id = child(&sink);
-            let node = MessagingTask {
-                kind: Kind::Notify,
-                sink,
-                max: 1,
-                producer: None,
-                mode: Mode::FinalOnly,
-                delivery_input: true,
-                keyed_child: None,
-            }
-            .node("send".into());
-            self.register_workflow(
-                id.clone(),
-                Graph {
-                    id,
-                    version: "1".into(),
-                    start: "send".into(),
-                    max_steps: 1,
-                    input: Contract::typed::<DeliveryInput>(),
-                    output: node.output.clone(),
-                    nodes: BTreeMap::from([(node.id.clone(), node)]),
-                },
-            )?;
+            let graph = delivery_graph(sink);
+            self.register_workflow(graph.id.clone(), graph)?;
         }
         Ok(())
+    }
+}
+fn delivery_graph(sink: String) -> Graph {
+    let id = child(&sink);
+    let node = MessagingTask {
+        kind: Kind::Notify,
+        sink,
+        max: 1,
+        producer: None,
+        mode: Mode::FinalOnly,
+        delivery_input: true,
+        keyed_child: None,
+    }
+    .node("send".into());
+    Graph {
+        id,
+        version: "1".into(),
+        start: "send".into(),
+        max_steps: 1,
+        input: Contract::typed::<DeliveryInput>(),
+        output: node.output.clone(),
+        nodes: BTreeMap::from([(node.id.clone(), node)]),
     }
 }
 struct Audience<'a> {

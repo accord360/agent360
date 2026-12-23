@@ -232,15 +232,17 @@ impl<S: RunStore> Application<'_, S> {
             for node in g.nodes.values() {
                 let id = json!([key, node.id]).to_string();
                 steps.push(format!("step/{id}"));
-                add(editable(
-                    component(
-                        "step-schema",
-                        &crate::step_schema::identity(key, node),
-                        json!({"input_schema":null,"output_schema":null}),
-                        vec![],
-                    ),
-                    json!({"input_schema":{"type":"json-schema"},"output_schema":{"type":"json-schema"}}),
-                ));
+                if crate::control(node).is_none() {
+                    add(editable(
+                        component(
+                            "step-schema",
+                            &crate::step_schema::identity(key, node),
+                            json!({"input_schema":null,"output_schema":null}),
+                            vec![],
+                        ),
+                        json!({"input_schema":{"type":"json-schema"},"output_schema":{"type":"json-schema"}}),
+                    ));
+                }
                 let next = match &node.next {
                     crate::Transition::ForEach(plan) => vec![plan.body.clone(), plan.join.clone()],
                     crate::Transition::End => vec![],
@@ -258,6 +260,15 @@ impl<S: RunStore> Application<'_, S> {
                     json!({"version":node.version,"approval":node.reviewer.is_some(),"effect":node.effect,"next":next,"output":node.output.name}),
                     node.task.references().into_iter().map(target).collect(),
                 );
+                if let Some(control) = crate::control(node) {
+                    step.config["control"] = json!(control);
+                    step.config["bounds"] = json!(control);
+                    if matches!(control, crate::controls::Control::Collect { .. }) {
+                        step.config["keys"] =
+                            json!(crate::controls::collect_keys(g, &node.id).unwrap_or_default());
+                    }
+                    step = editable(step, json!({"control":{"type":"control"}}));
+                }
                 let limits = node.task.parameter_limits();
                 if !limits.is_empty() {
                     let mut properties = json!({});
@@ -290,9 +301,30 @@ impl<S: RunStore> Application<'_, S> {
                 Trigger::UserMessage => json!({"kind":"message"}),
                 Trigger::Webhook => json!({"kind":"webhook"}),
             };
-            add(component("trigger", key, config, vec![]));
+            if let Some(task) = self
+                .triggered_workflows
+                .get(&(key.clone(), None))
+                .and_then(|route| self.sdk_plans.get(&route.workflow))
+                .and_then(|graph| graph.nodes.get(&graph.start))
+                .and_then(crate::messaging::builtin)
+            {
+                let mut config = config;
+                config["builtin"] = json!(task.kind.id());
+                config["limit"] = json!(task.max);
+                add(component(
+                    "trigger",
+                    key,
+                    config,
+                    vec![format!("notification/{}", task.sink)],
+                ));
+            } else {
+                add(component("trigger", key, config, vec![]));
+            }
         }
         for ((trigger, agent), route) in &self.triggered_workflows {
+            if self.sdk_plans.contains_key(&route.workflow) {
+                continue;
+            }
             let mut refs = vec![
                 format!("trigger/{trigger}"),
                 format!("workflow/{}", route.workflow),
@@ -708,6 +740,16 @@ impl<S: RunStore> Application<'_, S> {
             }
             let rule = &d.schema["properties"][k];
             let valid = match rule["type"].as_str() {
+                Some("control") => {
+                    let [flow, id]: [String; 2] =
+                        serde_json::from_str(&d.id).map_err(|_| invalid())?;
+                    crate::controls::apply_control(
+                        &mut self.workflow(&flow)?.clone(),
+                        &id,
+                        v.clone(),
+                    )?;
+                    true
+                }
                 Some("json-schema") => {
                     if !v.is_null() {
                         crate::agent_schema::compile(k, v)?;
@@ -883,6 +925,30 @@ impl<S: RunStore> Application<'_, S> {
             .take(limit.clamp(1, 200))
             .collect())
     }
+    pub fn configured_graph(&self, g: &crate::Graph, s: &Snapshot) -> Result<crate::Graph> {
+        let mut graph = g.clone();
+        for node in g.nodes.values().filter(|n| crate::control(n).is_some()) {
+            let key = format!("step/{}", json!([g.id, node.id]));
+            if let Some(config) = s.components.get(&key).and_then(|d| d.config.get("control")) {
+                crate::controls::apply_control(&mut graph, &node.id, config.clone())?;
+            }
+        }
+        Ok(graph)
+    }
+    pub(crate) fn execution_graph<'g>(
+        &self,
+        g: &'g crate::Graph,
+        ctx: &Invocation,
+    ) -> Result<std::borrow::Cow<'g, crate::Graph>> {
+        if let Some(generation) = ctx.config_generation
+            && g.nodes.values().any(|n| crate::control(n).is_some())
+        {
+            return self
+                .configured_graph(g, &self.snapshot(Some(generation))?)
+                .map(std::borrow::Cow::Owned);
+        }
+        Ok(std::borrow::Cow::Borrowed(g))
+    }
     pub fn studio_trace(
         &self,
         caller: &VerifiedCaller,
@@ -899,11 +965,76 @@ impl<S: RunStore> Application<'_, S> {
             .and_then(|v| serde_json::from_value(v.value).ok());
         Ok((
             trace,
-            json!({"messaging":self.workflow_at(&run.workflow,&run.release,run.context.explicit_reply).ok().and_then(|graph|messaging_summary(&run,graph,|step|self.messaging_child_statuses(id,step,caller).ok())),"id":id,"parent":run.context.parent_run,"workflow":run.workflow,"status":run.status,"events":run.events,"generation":run.context.config_generation,"release":run.release}),
+            json!({"controls":control_summary(&run),"messaging":self.workflow_at(&run.workflow,&run.release,run.context.explicit_reply).ok().and_then(|graph|messaging_summary(&run,graph,|step|self.messaging_child_statuses(id,step,caller).ok())),"id":id,"parent":run.context.parent_run,"workflow":run.workflow,"status":run.status,"events":run.events,"generation":run.context.config_generation,"release":run.release}),
         ))
     }
 }
 
+fn control_summary(run: &crate::GraphRun) -> Vec<Value> {
+    use crate::Decision;
+    let mut rows = Vec::new();
+    for (path, step) in &run.steps {
+        let mut row = json!({"node":step.node,"status":step.status});
+        match &step.decision {
+            Some(Decision::Chosen { target, label }) => {
+                row["edge"] = json!(label);
+                row["target"] = json!(target);
+            }
+            Some(Decision::ForEach(_)) => {
+                row["total"] = json!(
+                    step.output
+                        .as_ref()
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len)
+                );
+                let prefix = format!("{path}/item:");
+                row["completed"] = json!(
+                    run.steps
+                        .iter()
+                        .filter(|(k, s)| k.starts_with(&prefix) && s.decision.is_some())
+                        .count()
+                );
+            }
+            Some(Decision::Parallel { branches, join }) => {
+                row["join"] = json!(join);
+                let reports: Vec<_> = branches
+                    .iter()
+                    .map(|(label, id)| {
+                        let prefix = format!("{path}/{label}/");
+                        let latest = run
+                            .steps
+                            .iter()
+                            .filter(|(k, _)| k.starts_with(&prefix))
+                            .map(|(_, s)| s)
+                            .max_by_key(|s| s.order);
+                        let status = latest.map(|s| {
+                            if let Some(approval) = &s.approval {
+                                match approval.decision {
+                                    None => return "Pending approval",
+                                    Some(false) => return "Denied",
+                                    _ => {}
+                                }
+                            }
+                            if s.status == "running"
+                                && s.attempt_history
+                                    .last()
+                                    .is_some_and(|a| a.outcome == "failed")
+                            {
+                                return "Retry pending";
+                            }
+                            s.status.as_str()
+                        });
+                        json!({"id":id,"status":status,"attempts":latest.map_or(0,|s|s.attempts)})
+                    })
+                    .collect();
+                row["branches"] = Value::Array(reports);
+            }
+            _ => continue,
+        }
+        rows.push(row)
+    }
+    rows
+}
 fn messaging_summary(
     run: &crate::GraphRun,
     graph: &crate::Graph,

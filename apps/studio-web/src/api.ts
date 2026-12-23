@@ -7,6 +7,8 @@ import {
   setResponseHeader,
 } from "@tanstack/react-start/server";
 export type Builtin = {
+  category?: string;
+  schema?: Record<string, unknown>;
   available: boolean;
   id: string;
   name: string;

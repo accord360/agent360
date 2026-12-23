@@ -63,6 +63,8 @@ pub struct Graph {
     pub output: Contract,
     pub max_steps: usize,
 }
+pub mod controls;
+pub use controls::{Control, control, control_definitions};
 impl Graph {
     pub fn validate(&self) -> Result<()> {
         if self.id.trim().is_empty()
@@ -76,6 +78,7 @@ impl Graph {
             if id != &node.id || node.version.is_empty() {
                 return Err(Error("invalid node identity/version".into()));
             }
+            controls::validate(self, node)?;
             let targets: Vec<&String> = match &node.next {
                 Transition::ForEach(plan) => {
                     plan.validate(self, id)?;
@@ -107,6 +110,10 @@ impl Graph {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Decision {
+    Chosen {
+        target: String,
+        label: String,
+    },
     ForEach(ForEach),
     CollectedError(String),
     End,
@@ -461,6 +468,18 @@ fn walk(
     mut previous: Value,
     stop: Option<Stop<'_>>,
 ) -> Result<Option<Value>> {
+    let mut barrier = false;
+    let strict = stop
+        .as_ref()
+        .and_then(|s| graph.nodes.get(s.id))
+        .and_then(control)
+        .and_then(|c| {
+            if let Control::Collect { retries } = c {
+                Some(*retries)
+            } else {
+                None
+            }
+        });
     let mut current = start.to_owned();
     let mut index = 0;
     loop {
@@ -544,6 +563,13 @@ fn walk(
                 Ok(record)
             })?
         };
+        if matches!(control(node), Some(Control::Collect { .. })) && !barrier {
+            return Err(Error("Collect requires completed branches".into()));
+        }
+        barrier = false;
+        if strict.is_some() && record.status == constants::FAILED {
+            return Err(Error("required branch failed".into()));
+        }
         let actual_action = serde_json::json!({"node":node.id,"version":node.version,"targets":node.task.references(),"arguments":record.input,"reviewer":node.reviewer,"effect":node.effect});
         if !record.action.is_null() && record.action != actual_action {
             return Err(Error("pending action changed during resume".into()));
@@ -602,6 +628,7 @@ fn walk(
             context.step_id = path.clone();
             context.attempt = session.snapshot().steps[&path].attempts as u32;
             context.trace = Some(step_signal.context());
+            let mut task_failed = false;
             let mut failure_output = None;
             let attempted_output = match host
                 .validate_step(&graph.id, &node.id, "input_schema", &record.input, &context)
@@ -612,7 +639,9 @@ fn walk(
                         &context,
                         node.task.parameter_limits(),
                     )?;
-                    node.task.execute(record.input, host, &context)
+                    let result = node.task.execute(record.input, host, &context);
+                    task_failed = result.is_err();
+                    result
                 }) {
                 Ok(agent360_core::TaskOutcome::Completed(value)) => Ok(value),
                 Ok(agent360_core::TaskOutcome::Awaiting { child_run }) => {
@@ -669,6 +698,11 @@ fn walk(
             let (output, decision) = match attempted {
                 Ok(value) => value,
                 Err(error) => {
+                    let retry = task_failed
+                        && node.effect == Effect::Pure
+                        && control(node).is_none()
+                        && strict.is_some_and(|n| context.attempt as usize <= n)
+                        && agent360_core::StopReason::from_error(&error).is_none();
                     let capture = collect
                         && node.effect != Effect::Reconcile
                         && agent360_core::StopReason::from_error(&error).is_none();
@@ -680,7 +714,10 @@ fn walk(
                         if capture {
                             step.decision = Some(Decision::CollectedError(error.to_string()));
                         }
-                        if classified_failure || capture {
+                        if classified_failure
+                            || capture
+                            || (strict.is_some() && !retry && node.effect != Effect::Reconcile)
+                        {
                             step.status = constants::FAILED.into();
                         }
                         if let Some(attempt) = step.attempt_history.last_mut() {
@@ -690,8 +727,15 @@ fn walk(
                             attempt.finished_unix_ms = Some(unix_ms());
                         }
                         event(r, &path, "attempt_failed");
+                        if retry {
+                            event(r, &path, "retry_pending");
+                        }
                         Ok(())
                     })?;
+                    if retry {
+                        step_signal.outcome(telemetry::FAILURE);
+                        continue;
+                    }
                     if capture {
                         step_signal.outcome(telemetry::FAILURE);
                         return Ok(Some(serde_json::json!({"error":error.to_string()})));
@@ -741,11 +785,29 @@ fn walk(
                 step_signal.success();
                 return Ok(Some(output));
             }
+            Decision::Chosen { target: next, .. } => {
+                if !matches!(&node.next,Transition::Route{allowed,..} if allowed.contains(&next)) {
+                    return Err(Error(
+                        "recorded control target is no longer registered".into(),
+                    ));
+                }
+                previous = output;
+                current = next;
+            }
             Decision::Next(next) => {
                 previous = output;
                 current = next;
             }
             Decision::Parallel { branches, join } => {
+                barrier = matches!(
+                    graph.nodes.get(&join).and_then(control),
+                    Some(Control::Collect { .. })
+                );
+                if barrier
+                    && !matches!(&node.next,Transition::Parallel{branches:b,join:j} if b==&branches&&j==&join)
+                {
+                    return Err(Error("Collect plan changed".into()));
+                }
                 let results = std::thread::scope(|scope| {
                     let handles: Vec<_> = branches
                         .iter()
@@ -787,7 +849,14 @@ fn walk(
                 for (name, value) in results {
                     match value {
                         Some(value) => {
-                            joined.insert(name, value);
+                            joined.insert(
+                                if barrier {
+                                    branches[&name].clone()
+                                } else {
+                                    name
+                                },
+                                value,
+                            );
                         }
                         None => {
                             step_signal.outcome(telemetry::PAUSED);
@@ -897,6 +966,10 @@ fn unix_ms() -> u64 {
         .min(u64::MAX as u128) as u64
 }
 fn choose(node: &Node, output: &Value) -> Result<Decision> {
+    if let Some(c @ (Control::Conditional { .. } | Control::Switch { .. })) = control(node) {
+        let (target, label) = c.select(output)?;
+        return Ok(Decision::Chosen { target, label });
+    }
     match &node.next {
         Transition::ForEach(plan) => Ok(Decision::ForEach(plan.clone())),
         Transition::End => Ok(Decision::End),

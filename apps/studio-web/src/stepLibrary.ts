@@ -14,6 +14,10 @@ export function usages(items: Item[], id: string) {
     : [];
 }
 const descriptions: Record<string, string> = {
+  "sdk.conditional": "Follow the first matching condition",
+  "sdk.switch": "Match a typed case or use Default",
+  "sdk.iterator": "Process a list in input order",
+  "sdk.collect": "Wait for all parallel results",
   "sdk.reply": "Continue the original DM or shared thread",
   "sdk.notify": "Start a new private conversation",
   "sdk.notify-group": "Start a private conversation per recipient",

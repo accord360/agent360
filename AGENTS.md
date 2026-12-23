@@ -69,6 +69,13 @@ do not present scaffolding as production durability or a completed product phase
 
 ## Spec-driven development
 
+**Create an OpenSpec change before making any code changes.** Check whether
+an active change already covers the work. If it does, use that change.
+Otherwise, create one under `openspec/changes/` and document the intended
+behavior and implementation tasks before editing code or tests.
+Keep implementation within the documented scope. Update the change first
+if the scope expands.
+
 OpenSpec uses the `spec-driven` schema in `openspec/config.yaml`. Shared workflow
 skills in `.agents/skills/openspec-*/` are intended for OpenCode and other clients
 that discover shared agent skills; there is no tool-specific skill copy.

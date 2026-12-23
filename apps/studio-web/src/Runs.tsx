@@ -24,6 +24,16 @@ type Span = {
   duration_seconds: number;
 };
 type Trace = Run & {
+  controls?: {
+    node: string;
+    status: string;
+    edge?: string;
+    target?: string;
+    total?: number;
+    completed?: number;
+    join?: string;
+    branches?: { id: string; status?: string; attempts: number }[];
+  }[];
   messaging?: {
     audience: string;
     input?: string;
@@ -370,6 +380,30 @@ export function Runs({
                   {trace.release} · Generation{" "}
                   {trace.generation ?? "unversioned"}
                 </small>
+                {trace.controls?.map((row, i) => (
+                  <section className="control-progress" key={i}>
+                    <strong>
+                      {row.node}
+                      {row.join ? " → " + row.join : ""}
+                    </strong>
+                    {row.edge && (
+                      <span>
+                        Selected {row.edge} → {row.target}
+                      </span>
+                    )}
+                    {row.total !== undefined && (
+                      <span>
+                        {row.completed} of {row.total} items completed
+                      </span>
+                    )}
+                    {row.branches?.map((b) => (
+                      <span key={b.id}>
+                        {b.id} · {b.status || "Waiting"} · {b.attempts}{" "}
+                        {b.attempts === 1 ? "attempt" : "attempts"}
+                      </span>
+                    ))}
+                  </section>
+                ))}
                 {trace.messaging && (
                   <p>
                     {[

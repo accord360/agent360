@@ -2,8 +2,8 @@
 use crate::{DeliveryInput, FanOutInput, TypedStep};
 pub use agent360_application::messaging::{
     Card, Content, Destination, MessageContent, Mode, Notice, NotificationReport,
-    NotificationResult, Producer, ReactWeb, RecipientResult, Reply, Slack, SurfaceConverter,
-    Validated, content, preview, reply_content,
+    NotificationResult, NotificationWebhook, Producer, ReactWeb, RecipientResult, Reply, Slack,
+    SurfaceConverter, Validated, content, preview, reply_content,
 };
 use agent360_application::messaging::{Kind, MessagingTask};
 fn step<I, O>(id: impl Into<String>, kind: Kind, sink: String, max: usize) -> TypedStep<I, O> {

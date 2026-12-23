@@ -129,8 +129,18 @@ impl<S: RunStore> Application<'_, S> {
         field: &str,
         value: &Value,
     ) -> Result<()> {
-        let n = self
-            .workflow(flow)?
+        self.check_graph_step(s, self.workflow(flow)?, node, field, value)
+    }
+    pub(crate) fn check_graph_step(
+        &self,
+        s: &Snapshot,
+        graph: &crate::Graph,
+        node: &str,
+        field: &str,
+        value: &Value,
+    ) -> Result<()> {
+        let flow = &graph.id;
+        let n = graph
             .nodes
             .get(node)
             .ok_or_else(|| Error("step not found".into()))?;

@@ -102,5 +102,21 @@ production schedules and business digest generation remain outside this change.
 Cron multi-recipient behavior and contextual replies are tested with local fixtures;
 a live multi-user acceptance run requires separately confirmed linked recipients.
 
+## Direct webhook binding
 
-The GTM example uses `notify_keyed_group` for notification-batch and `notify_delivery` for notification-delivery. The webhook retains the keyed input contract, with 2–16 distinct authorized users. Each child sends one message containing `text`, `a2ui` and a converted `ui` view to the transport. Read each result from `children[i].content`. A direct Notify result exposes `content` and `outcome`. Previous release runs retain their original graph and receipt keys.
+Register a verified notification route and use the SDK binding in the application configuration. The SDK registers the webhook trigger, runs Notify Group and manages one Notify execution per recipient.
+
+```rust
+use agent360_sdk::messaging::NotificationWebhook;
+
+config.notification_webhooks.push(NotificationWebhook {
+    trigger: "notification-test".into(),
+    sink: "slack-notifications".into(),
+    limit: 16,
+    previous: vec![], // A new application has no retired webhook destinations.
+});
+```
+
+The trigger points to the notification route in the catalog. Studio lists eight project workflows in the GTM example. Internal SDK runs remain inspectable by authorized callers. The webhook accepts 2–16 distinct authorized recipients and preserves caller-supplied keys. Each transport request carries `text`, `a2ui` and a converted `ui` view. Read results from `children[i].content`.
+
+GTM release v3 maps the prior v1 and v2 webhook receipts back to `notification-batch`. Retired batch and `notification-delivery` graphs are compiled only for replay, pending work and eligible retries with the original release, child IDs and receipts. Keep these release mappings as long as that state must be recoverable. New webhook calls require no project delivery graphs.

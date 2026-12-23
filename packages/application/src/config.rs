@@ -81,6 +81,10 @@ pub struct ApplicationConfig<'a, S> {
     pub workflows: Vec<(String, Graph)>,
     /// Explicit compiled definitions for checkpoints and receipts of a prior release.
     pub recovery: Vec<(String, Graph)>,
+    /// Generation-only variants of retired chat releases.
+    pub retired_generation: Vec<(String, Graph)>,
+    /// Direct SDK delivery bindings. These never create a project workflow.
+    pub notification_webhooks: Vec<crate::messaging::NotificationWebhook>,
     /// Optional non-chat entry points for workflows that also serve CLI or webhooks.
     pub generation_only: Vec<Graph>,
     pub private_reply_policy: Option<crate::messaging::SharedPolicy>,
@@ -104,6 +108,8 @@ impl<'a, S> ApplicationConfig<'a, S> {
             agents: vec![],
             workflows: vec![],
             recovery: vec![],
+            retired_generation: vec![],
+            notification_webhooks: vec![],
             generation_only: vec![],
             private_reply_policy: None,
             tools: vec![],
@@ -217,13 +223,20 @@ impl<'a, S: RunStore> Application<'a, S> {
         for (release, graph) in config.recovery {
             if release.trim().is_empty()
                 || release == app.settings.release
-                || !app.workflows.contains_key(&graph.id)
                 || app
                     .recovery
                     .insert((release, graph.id.clone()), graph)
                     .is_some()
             {
                 return Err(Error("invalid recovery workflow registration".into()));
+            }
+        }
+        for (release, graph) in config.retired_generation {
+            let key = (release, graph.id.clone());
+            if !app.recovery.contains_key(&key)
+                || app.retired_generation.insert(key, graph).is_some()
+            {
+                return Err(Error("invalid retired generation workflow".into()));
             }
         }
         for graph in config.generation_only {
@@ -257,6 +270,9 @@ impl<'a, S: RunStore> Application<'a, S> {
             app.register_notification_sink(key, route)?;
         }
         app.install_delivery_children()?;
+        for hook in config.notification_webhooks {
+            app.bind_notification_webhook(hook)?;
+        }
         app.validate()?;
         app.reconcile_catalog()?;
         app.persist_triggered_workflows()?;
@@ -312,7 +328,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         graph.validate()?;
         crate::messaging::validate(&graph)?;
         let key = key.into();
-        if graph.id != key {
+        if graph.id != key || self.sdk_plans.contains_key(&key) {
             return Err(Error("workflow key must match stable graph ID".into()));
         }
         if self.components().iter().any(|c| c.key == key) {
@@ -328,6 +344,10 @@ impl<'a, S: RunStore> Application<'a, S> {
     }
     pub(crate) fn workflow_at(&self, key: &str, release: &str, chat: bool) -> Result<&Graph> {
         if release != self.settings.release {
+            if !chat && let Some(graph) = self.retired_generation.get(&(release.into(), key.into()))
+            {
+                return Ok(graph);
+            }
             return self
                 .recovery
                 .get(&(release.into(), key.into()))
@@ -336,6 +356,9 @@ impl<'a, S: RunStore> Application<'a, S> {
                 });
         }
         if !chat && let Some(graph) = self.generation_only.get(key) {
+            return Ok(graph);
+        }
+        if let Some(graph) = self.sdk_plans.get(key) {
             return Ok(graph);
         }
         self.workflow(key)
@@ -379,12 +402,16 @@ impl<'a, S: RunStore> Application<'a, S> {
             {
                 return Err(Error("invalid runtime settings".into()));
             }
-            for graph in self
+            let active = self
                 .workflows
                 .values()
                 .map(Arc::as_ref)
-                .chain(self.recovery.values())
                 .chain(self.generation_only.values())
+                .chain(self.sdk_plans.values());
+            let retired = self.recovery.iter().chain(self.retired_generation.iter());
+            for (release, graph) in active
+                .map(|g| (self.settings.release.as_str(), g))
+                .chain(retired.map(|((r, _), g)| (r.as_str(), g)))
             {
                 crate::messaging::validate(graph)?;
                 graph.validate()?;
@@ -392,7 +419,7 @@ impl<'a, S: RunStore> Application<'a, S> {
                     if let Some(task) = crate::messaging::builtin(node)
                         && let Some(child) = &task.keyed_child
                     {
-                        let graph = self.workflow(child)?;
+                        let graph = self.workflow_at(child, release, false)?;
                         if graph.nodes.len() != 1
                             || !graph
                                 .nodes
@@ -411,7 +438,7 @@ impl<'a, S: RunStore> Application<'a, S> {
                         }
                     }
                     for call in node.task.references() {
-                        self.validate_call(&call)?;
+                        self.validate_call(&call, release)?;
                     }
                 }
             }
@@ -419,16 +446,18 @@ impl<'a, S: RunStore> Application<'a, S> {
             Ok(())
         })
     }
-    pub(crate) fn validate_call(&self, call: &ComponentCall) -> Result<()> {
+    pub(crate) fn validate_call(&self, call: &ComponentCall, release: &str) -> Result<()> {
         let valid = match call {
             ComponentCall::Agent { key } => self
                 .components()
                 .iter()
                 .any(|c| c.key == key && c.kind == ComponentKind::Agent),
             ComponentCall::Tool { key } => self.tools.contains_key(key),
-            ComponentCall::Workflow { key } => self.workflows.contains_key(key),
+            ComponentCall::Workflow { key } => {
+                !self.sdk_plans.contains_key(key) && self.workflow_at(key, release, false).is_ok()
+            }
             ComponentCall::FanOut { workflow, options } => {
-                options.validate().is_ok() && self.workflows.contains_key(workflow)
+                options.validate().is_ok() && self.workflow_at(workflow, release, false).is_ok()
             }
             ComponentCall::Delivery { sink } => self.delivery_sinks.contains_key(sink),
             ComponentCall::NotificationBatch { sink } => {
@@ -464,6 +493,11 @@ impl<'a, S: RunStore> Application<'a, S> {
         context: Invocation,
     ) -> Result<GraphRun> {
         let release = self.execution_release(id, &context)?;
+        if !self.workflows.contains_key(key) && self.graph_run(id).is_err() {
+            return Err(Error(
+                "internal execution requires a durable binding".into(),
+            ));
+        }
         self.run_workflow_at(key, id, input, context, &release)
     }
     pub(crate) fn run_workflow_at(
@@ -492,6 +526,8 @@ impl<'a, S: RunStore> Application<'a, S> {
             .ok_or_else(|| Error("store does not support workflow checkpoints".into()))?;
         let root = context.control_root.clone().unwrap_or_else(|| id.into());
         let workflow = self.workflow_at(key, release, context.explicit_reply)?;
+        let configured = self.execution_graph(workflow, &context)?;
+        let workflow = configured.as_ref();
         if context.explicit_reply && crate::messaging::reply_kind(workflow).is_some() {
             self.verify_origin(&context, context.shared_reply)?;
         }
@@ -526,6 +562,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         mut context: Invocation,
     ) -> Result<GraphRun> {
         self.validate()?;
+        self.workflow(key)?;
         self.prepare_control("", &mut context)?;
         if context.workflow_stack.contains(&key.to_owned())
             || context.workflow_stack.len() >= crate::constants::MAX_DELEGATION_DEPTH
@@ -536,7 +573,10 @@ impl<'a, S: RunStore> Application<'a, S> {
         context.application = self.settings.application.clone();
         context.durable = false;
         agent360_runtime::graph::execute_graph(
-            self.workflow_at(key, &self.settings.release, context.explicit_reply)?,
+            &*self.execution_graph(
+                self.workflow_at(key, &self.settings.release, context.explicit_reply)?,
+                &context,
+            )?,
             self,
             input,
             context,
@@ -550,6 +590,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         context: Invocation,
     ) -> Result<GraphRun> {
         let release = self.execution_release(id, &context)?;
+        self.workflow(key)?;
         self.enqueue_workflow_at(key, id, input, context, &release)
     }
     pub(crate) fn enqueue_workflow_at(
@@ -577,7 +618,10 @@ impl<'a, S: RunStore> Application<'a, S> {
             .state_store()
             .ok_or_else(|| Error("checkpoint capability unavailable".into()))?;
         agent360_runtime::graph::enqueue_graph(
-            self.workflow_at(key, release, context.explicit_reply)?,
+            &*self.execution_graph(
+                self.workflow_at(key, release, context.explicit_reply)?,
+                &context,
+            )?,
             store,
             release,
             id,
@@ -759,7 +803,9 @@ impl<S: RunStore> StepHost for Application<'_, S> {
     ) -> Result<()> {
         if let Some(generation) = context.config_generation {
             let s = self.snapshot(Some(generation))?;
-            self.check_step(&s, workflow, node, field, value)?;
+            let release = self.execution_release(&context.run_id, context)?;
+            let graph = self.workflow_at(workflow, &release, context.explicit_reply)?;
+            self.check_graph_step(&s, graph, node, field, value)?;
         }
         Ok(())
     }
@@ -770,7 +816,15 @@ impl<S: RunStore> StepHost for Application<'_, S> {
         context: &Invocation,
     ) -> Result<agent360_core::TaskOutcome> {
         context.check_control()?;
-        self.validate_call(target)?;
+        let release = if matches!(
+            target,
+            ComponentCall::FanOut { .. } | ComponentCall::Workflow { .. }
+        ) {
+            self.execution_release(&context.run_id, context)?
+        } else {
+            self.settings.release.clone()
+        };
+        self.validate_call(target, &release)?;
         let operation = match target {
             ComponentCall::Agent { .. } => telemetry::AGENT,
             ComponentCall::Tool { .. } | ComponentCall::Mcp { .. } => telemetry::TOOL,

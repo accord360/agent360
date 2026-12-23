@@ -158,13 +158,13 @@ SDK **Reply** at `main/2:reply` delivers the approved response once. HR uses
 the same Reply without review. The CLI prints the text by default. JSON clients
 receive both `content.text` and `content.a2ui`. Direct workflow invocations
 and unaddressed webhooks use version `3-generation` and return a string.
-Previous release checkpoints retain graph version 2 and `main/1:answer`.
+Release v1 checkpoints retain graph version 2 and `main/1:answer`. Release v2 retains its original chat and generation-only graphs.
 
 ## Renamed application state
 
 The example now uses application `gtm-agents-demo`, agent `gtm`, workflow `gtm-flow`,
-and fixture releases `gtm-agents-demo-v2` / `gtm-agents-demo-approval-v2`. Gemini
-mode uses `gtm-agents-gemini-v2` / `gtm-agents-gemini-approval-v2`. Its Slack settings use the
+and fixture releases `gtm-agents-demo-v3` / `gtm-agents-demo-approval-v3`. Gemini
+mode uses `gtm-agents-gemini-v3` / `gtm-agents-gemini-approval-v3`. Its Slack settings use the
 `AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_` prefix; Compose port/mode settings use
 `AGENT360_GTM_AGENTS_*`, and approval uses `AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL`.
 Existing Sales and singular GTM application state, saved runs, identity links and credentials are
@@ -508,8 +508,10 @@ Schema version 2 exposes `users.user_id`,
 
 ### Notification webhook and follow-up conversations
 
-The authenticated `/v1/webhooks/notification-test` route uses SDK Notify Group to prepare a bounded keyed batch
-and runs independent delivery children through the configured Slack installation.
+The authenticated `/v1/webhooks/notification-test` route binds directly to SDK Notify Group.
+The SDK validates the keyed batch and runs private delivery children through
+the configured Slack installation. Neither execution plan is a project workflow.
+Release v3 keeps v1 and v2 notification definitions for historical recovery only.
 Recipients must be verified canonical users. Each selected user receives a new
 private DM thread. Users can reply in their thread with
 notification context retained. The demo owner is explicitly authorized to send.

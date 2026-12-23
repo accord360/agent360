@@ -19,7 +19,8 @@ pub use config::{AgentRegistration, ApplicationConfig, RuntimeSettings};
 pub mod tasks;
 pub use agent360_core::{Contract, GraphTask, Invocation, TypedTask};
 pub use agent360_runtime::graph::{
-    Effect, ForEach, Graph, GraphRun, Input, Items, Node, Transition,
+    Decision, Effect, ForEach, Graph, GraphRun, Input, Items, Node, Transition, control,
+    control_definitions, controls,
 };
 
 mod dispatch;

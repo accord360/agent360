@@ -445,3 +445,16 @@ React chat uses shadcn/ui and responsive Tailwind CSS. Slack uses Block Kit with
 
 
 GTM and HR share **Generate Response** for generation and **Reply** for chat delivery. The active Steps list groups SDK placements under their built-in definitions. Historical runs retain their original step names. Inspect a completed reply’s `content.text` and `content.a2ui` for two representations of the same answer.
+
+## Workflow controls
+
+In Steps, filter by Built-in or search for Conditional, Switch, Iterator or Collect. Open a definition to see its version and workflow uses. Select a usage to edit that placement. Register targets and maximum bounds in the SDK first. Full catalog access shows the library. Scoped operators need access to the workflow and all its steps to open a control placement.
+
+Try the [SDK examples](../packages/sdk/tests/controls.rs) in a registered graph.
+
+1. In the support workflow, open Conditional and move the urgent predicate above premium with **Up**. Check the fixed Else target. The first true predicate wins.
+2. In onboarding, open Switch and enter distinct status values with an explicit Default. A duplicate case blocks saving.
+3. In lead enrichment, open Iterator and review the collection pointer, body and continuation. Lower concurrency to one for sequential execution.
+4. In the Sales digest, open Collect and check that the result keys are pipeline and renewals. Set one retry if permitted. Only the complete map reaches delivery.
+
+Use **Edit settings**, review the draft and publish with the appropriate grants. Reopen the placement to verify its saved version. Existing runs retain their configuration generation. In Runs, authorized viewers can inspect the selected edge and target, completed item counts, pending approvals, retry attempts and failed branches. No branch payloads appear in these summaries.

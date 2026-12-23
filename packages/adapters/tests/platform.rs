@@ -2771,6 +2771,15 @@ async fn sdk_discovery_stream_and_inert_preview() {
         Arc::new(MemoryRunStore::default()),
         Arc::new(Provider::default()),
     );
+    use agent360_application::controls::{When, conditional};
+    let mut support = flow("support", "sales");
+    support.start = "route".into();
+    support.input = Contract::typed::<Value>();
+    support.nodes.insert(
+        "route".into(),
+        conditional("route", vec![When::new("/urgent", "answer")], "answer"),
+    );
+    cfg.workflows.push(("support".into(), support));
     let graph = &mut cfg.workflows[0].1;
     graph.output = Contract::typed::<Reply>();
     graph.nodes.insert(
@@ -2814,7 +2823,7 @@ async fn sdk_discovery_stream_and_inert_preview() {
                 .unwrap();
         assert_eq!(
             data["builtins"].as_array().unwrap().len(),
-            if limited { 0 } else { 3 }
+            if limited { 0 } else { 7 }
         );
         if !limited {
             assert_eq!(
@@ -2824,7 +2833,15 @@ async fn sdk_discovery_stream_and_inert_preview() {
                     .iter()
                     .map(|d| d["id"].as_str().unwrap())
                     .collect::<Vec<_>>(),
-                ["sdk.reply", "sdk.notify", "sdk.notify-group"]
+                [
+                    "sdk.reply",
+                    "sdk.notify",
+                    "sdk.notify-group",
+                    "sdk.conditional",
+                    "sdk.switch",
+                    "sdk.iterator",
+                    "sdk.collect"
+                ]
             );
         }
         assert_eq!(
@@ -2834,7 +2851,15 @@ async fn sdk_discovery_stream_and_inert_preview() {
                 .iter()
                 .filter(|i| i["origin"] == "sdk")
                 .count(),
-            if limited { 0 } else { 1 }
+            if limited { 0 } else { 2 }
+        );
+        assert_eq!(
+            data["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["definition"] == "sdk.conditional" && item["version"] == "1"),
+            !limited
         );
     }
     let post = |path: &str, data: Value, cursor: &str| {
