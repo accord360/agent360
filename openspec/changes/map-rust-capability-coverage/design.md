@@ -1,5 +1,7 @@
 # Portable agent execution and comparison contracts
 
+[Implementation order and ownership for all 47 families](../../../docs/mastra/roadmap.md)
+
 ## Context
 
 [Proposal](proposal.md) · [Research and evidence](../../../docs/mastra/README.md) · [Capability matrix](../../../docs/mastra/capabilities.csv)

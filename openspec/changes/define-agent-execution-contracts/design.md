@@ -1,0 +1,33 @@
+# Typed agent execution and permissions
+
+## Context
+
+Adapter evidence in map-rust-capability-coverage. Keep ordinary direct calls available.
+
+| Family | Current evidence at 50e889e | Proposed Rust boundary |
+| --- | --- | --- |
+| [host](specs/application-registry/spec.md) | [ApplicationBuilder and Host compose registered agents and workflows](../../../packages/sdk/src/host.rs) | `Registry::resolve(Key, Scope) -> Descriptor` |
+| [author](specs/component-authoring/spec.md) | [Rust macros and typed component registration](../../../packages/sdk/src/authoring.rs) | `Project::validate(Manifest) -> Diagnostics` |
+| [auth](specs/run-control/spec.md) | [Verified callers, runtime users and surface bindings](../../../packages/application/src/identity.rs) | `Authorizer::check(Subject, Action, Resource) -> Grant` |
+| [model](specs/model-providers/spec.md) | [Synchronous provider protocol and native structured tool calls](../../../packages/providers/src/lib.rs) | `ModelAdapter::capabilities(ModelId) -> ModelCaps` |
+| [agent](specs/agent-execution/spec.md) | [Bounded model loop and stateless prompts](../../../packages/application/src/model_loop.rs) | `Agent::turn(TurnInput, Limits) -> TurnOutcome` |
+| [session](specs/agent-sdk/spec.md) | [Chat sends messages and RunHandle inspects and controls graph runs](../../../packages/sdk/src/host.rs) | `Session::submit(Message, RequestId) -> RunId` |
+| [tool](specs/agent-execution/spec.md) | [Registered typed tools validate inputs before dispatch](../../../packages/application/src/model_loop.rs) | `ToolRegistry::invoke(AuthorizedCall) -> Receipt` |
+| [processing](specs/agent-processors/spec.md) | [Fixed validation and domain-specific guards](../../../packages/application/src/model_loop.rs) | `Processor::apply(Stage, Frame) -> Decision` |
+| [stream](specs/model-providers/spec.md) | [Complete model responses and opaque continuation data](../../../packages/core/src/model.rs) | `StreamingModel::start(Request) -> DeltaStream` |
+
+## Goals / Non-Goals
+
+A single SDK turn should enforce the same limits and permissions whether it streams, calls tools or completes synchronously. Scope is limited to the listed operations. Signatures illustrate ownership. Vendor selection, wire stability and compatibility with untested implementations remain open.
+
+## Decisions
+
+Resolve authorized descriptors before admission. Drive synchronous and streaming providers through one normalized turn state machine. Buffer partial arguments by call identity and defer effects until the full batch validates.
+
+Keep the current prompt and chat entry points as convenience wrappers. Compile declarations once into a catalog keyed by component kind and stable ID. At dispatch, resolve a pinned descriptor, check the principal again and track remaining budget through each processor. A synchronous adapter can produce a terminal response but must never advertise token deltas. Start with a synthetic turn covering two correlated tool calls, one invalid, and assert zero dispatches.
+
+First end-to-end fixture — when an authorized provider sends a complete validated tool call in three fragments, the agent assembles one call and emits one correlated completion.
+
+## Risks / Trade-offs
+
+Buffering increases latency. Bound bytes and time per turn and reject oversized frames.

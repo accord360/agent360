@@ -1,5 +1,7 @@
 # Mastra surface and Agent360 Rust design
 
+[Implementation order and ownership for all 47 families](roadmap.md)
+
 Review snapshot, 2026-12-23. Agent360 baseline `50e889e`. Start with the [product direction](../PRODUCT.md), [proposed design](../../openspec/changes/map-rust-capability-coverage/design.md) and [implementation checklist](../../openspec/changes/map-rust-capability-coverage/tasks.md). This is a research inventory. No proposed signature is a promise of compatibility.
 
 ## Find a capability
