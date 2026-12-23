@@ -29,8 +29,10 @@ This repository is an initial scaffold, not the complete Phase 1 implementation.
 4. **Archive the completed OpenSpec change on that branch before merging.**
    Commit the archive and any resulting specification updates alongside the
    work. Never archive an unfinished change.
-5. **Merge the verified branch into `main`.** Switch to `main` and merge the
-   feature branch, including its OpenSpec archive when applicable.
+5. **Always create a merge commit when merging a feature branch into `main`.**
+   Switch to `main` and run `git merge --no-ff <feature-branch>`. Include the
+   OpenSpec archive when applicable. Fast-forward merges from feature branches
+   into `main` are prohibited.
 
 ## Layout and boundaries
 
