@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "project": "workflow-lab",
-  "components": {
-    "workflow/quote": ["src/main.rs"],
-    "workflow/bounded-loop": ["src/main.rs"]
-  }
-}

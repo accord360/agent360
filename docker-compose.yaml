@@ -6,7 +6,8 @@ x-gtm-agents-build: &gtm-agents-build
   dockerfile: apps/examples/gtm-agents/Dockerfile
 
 services:
-  postgres:
+  example-gtm-agents-postgres:
+    profiles: [gtm-agents, full, slack-tunnel]
     image: postgres:17-bookworm
     environment:
       POSTGRES_DB: agent360
@@ -24,11 +25,12 @@ services:
       retries: 15
     restart: unless-stopped
 
-  example-gtm-agents-api:
+  example-gtm-agents-harness:
+    profiles: [gtm-agents, full, slack-tunnel]
     build: *gtm-agents-build
-    command: [start-api, "0.0.0.0:3600", --slack-mode, "${AGENT360_GTM_AGENTS_SLACK_MODE:-fixture}"]
+    command: [start-api, "0.0.0.0:3600", --slack-mode, "${AGENT360_GTM_AGENTS_SLACK_MODE:-http}"]
     depends_on:
-      postgres:
+      example-gtm-agents-postgres:
         condition: service_healthy
         restart: true
     environment:
@@ -36,10 +38,12 @@ services:
       AGENT360_EXAMPLE_RUN_TIMEOUT_MS: "${AGENT360_EXAMPLE_RUN_TIMEOUT_MS:-120000}"
       AGENT360_EXAMPLE_MODEL: "${AGENT360_EXAMPLE_MODEL:-gemini-3.1-flash-lite}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      AGENT360_GTM_PRIVATE_STUDIO: "1"
+      AGENT360_EXAMPLE_STUDIO_TOKEN: "${AGENT360_EXAMPLE_STUDIO_TOKEN:-}"
       AGENT360_EXAMPLE_TOKEN: "${AGENT360_EXAMPLE_TOKEN:-agent360-local-demo-only}"
       AGENT360_LOG_LEVEL: "${AGENT360_LOG_LEVEL:-info}"
       AGENT360_LOG_FORMAT: "${AGENT360_LOG_FORMAT:-text}"
-      AGENT360_EXAMPLE_POSTGRES_HOST: postgres
+      AGENT360_EXAMPLE_POSTGRES_HOST: example-gtm-agents-postgres
       AGENT360_EXAMPLE_POSTGRES_PASSWORD: "${AGENT360_COMPOSE_POSTGRES_PASSWORD:-agent360-local-db-only}"
       AGENT360_EXAMPLE_SLACK_MANIFEST_MODE: "${AGENT360_EXAMPLE_SLACK_MANIFEST_MODE:-}"
       AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL: "${AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL:-false}"
@@ -48,14 +52,51 @@ services:
       AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_APP_TOKEN: "${AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_APP_TOKEN:-}"
       AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_PUBLIC_BASE_URL: "${AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_PUBLIC_BASE_URL:-}"
     ports:
-      - "127.0.0.1:${AGENT360_GTM_AGENTS_API_PORT:-3600}:3600"
-    networks: [database, edge]
+      - "127.0.0.1:${AGENT360_GTM_AGENTS_API_PORT:-8000}:3600"
+    volumes:
+      - gtm-studio-state:/studio-state
+      - gtm-studio-ipc:/studio-ipc
+    networks:
+      database: {}
+      edge:
+        # Existing ngrok containers keep their original upstream until recreated.
+        aliases: [example-gtm-agents-api]
     healthcheck:
       test: [CMD, curl, --fail, --silent, http://127.0.0.1:3600/health]
       interval: 5s
       timeout: 3s
       retries: 12
     restart: "no"
+
+  example-gtm-agents-studio-web:
+    profiles: [gtm-agents, full]
+    build:
+      context: .
+      dockerfile: apps/studio-web/Dockerfile
+      secrets: [studio-npmrc]
+    depends_on:
+      example-gtm-agents-harness:
+        condition: service_healthy
+    environment:
+      AGENT360_SOURCE_PROJECT: gtm-agents-demo
+      AGENT360_STUDIO_LABEL: GTM Agents
+      AGENT360_PUBLIC_API: http://127.0.0.1:${AGENT360_GTM_AGENTS_API_PORT:-8000}
+      HOST: 0.0.0.0
+      PORT: "3612"
+      STUDIO_ORIGIN: http://127.0.0.1:3000
+      AGENT360_SERVER: http://127.0.0.1:3600
+    ports:
+      - "127.0.0.1:3000:3612"
+    user: "65532:65532"
+    volumes:
+      - gtm-studio-ipc:/studio-ipc:ro
+    networks: [edge]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3612/').then(r => process.exit(r.ok ? 0 : 1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
 
   example-gtm-agents:
     profiles: [demo]
@@ -64,14 +105,14 @@ services:
     restart: "no"
 
   slack-tunnel-check:
-    profiles: [slack-tunnel]
+    profiles: [slack-tunnel, gtm-agents, full]
     image: postgres:17-bookworm
     entrypoint: [/bin/sh, -ec]
     command:
       - |
         case "$$SLACK_MODE" in
-          http|socket) ;;
-          *) echo 'The Slack tunnel requires HTTP or Socket Mode.' >&2; exit 1 ;;
+          http) ;;
+          *) echo 'The Slack tunnel requires HTTP mode.' >&2; exit 1 ;;
         esac
         case "$$PUBLIC_BASE_URL" in
           https://*) authority=$${PUBLIC_BASE_URL#https://}; authority=$${authority%/} ;;
@@ -83,17 +124,17 @@ services:
             exit 1 ;;
         esac
     environment:
-      SLACK_MODE: "${AGENT360_GTM_AGENTS_SLACK_MODE:-fixture}"
+      SLACK_MODE: "${AGENT360_GTM_AGENTS_SLACK_MODE:-http}"
       PUBLIC_BASE_URL: "${AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_PUBLIC_BASE_URL:-}"
     network_mode: none
     restart: "no"
 
   ngrok:
-    profiles: [slack-tunnel]
+    profiles: [slack-tunnel, gtm-agents, full]
     image: ngrok/ngrok:3
     command:
       - http
-      - http://example-gtm-agents-api:3600
+      - http://example-gtm-agents-harness:3600
       - "--url=${AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_PUBLIC_BASE_URL:-}"
       - --inspect=false
       - --traffic-policy-file=/etc/ngrok/slack-policy.yml
@@ -101,7 +142,7 @@ services:
     environment:
       NGROK_AUTHTOKEN: "${NGROK_AUTHTOKEN:-}"
     depends_on:
-      example-gtm-agents-api:
+      example-gtm-agents-harness:
         condition: service_healthy
         restart: true
       slack-tunnel-check:
@@ -120,3 +161,9 @@ networks:
 
 volumes:
   postgres-data:
+  gtm-studio-ipc:
+  gtm-studio-state:
+
+secrets:
+  studio-npmrc:
+    file: "${STUDIO_NPMRC:-${HOME}/.npmrc}"

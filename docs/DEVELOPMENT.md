@@ -11,21 +11,12 @@ Use a stable Rust toolchain supporting edition 2024 (verified with Rust 1.98.1).
 Run commands from the repository root.
 
 ```sh
-cargo run -p agent360-echo-agent --bin agent360 -- --help
-cargo run -p agent360-echo-agent --bin agent360 -- demo "Hello, Agent360"
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked
 cargo fmt --all -- --check
 cargo check --workspace --locked
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
-
-The demo needs no credentials, network service, account or telemetry. Its fixture
-provider requests a typed `echo` tool; the agent loop validates the JSON through
-Serde, invokes the tool and returns a final response. The runtime records queued,
-running and succeeded/failed events. The CLI reads back the snapshot through the
-API facade and prints JSON. Records disappear when the process exits. Run IDs in
-the demo are fixed because every invocation creates a fresh store.
 
 `Cargo.lock` is included for repeatable workspace builds. Packages are unpublished;
 the core license remains undecided as specified in PRODUCT.md.
@@ -85,7 +76,6 @@ The redundant standalone CLI and server crates have been removed.
 | `agent360-application` | Application registry, typed settings and dispatch across workflow and executor contracts |
 | `agent360-storage` | Memory, SQLite and PostgreSQL run/state adapters |
 | `agent360-providers` | OpenAI, Anthropic and Gemini HTTP adapters plus deterministic Echo fixture |
-| `agent360-echo-agent` | Credential-free `agent360 demo`, CLI/API launch and relocated end-to-end checks |
 | `agent360-gtm-agents` | GTM/HR application with offline fixtures and configured low-cost Gemini path |
 | `agent360-studio` | Connection and run view data alongside the [React Studio](STUDIO.md) application |
 
@@ -116,8 +106,7 @@ approval/restart inspection and caller-installed structured telemetry. See
 The SDK exposes the adapter-owned `ApiConfig` to `app.start_api(config).await`; this starts
 Axum and the configured ingress. `app.start_cli(config)` reuses the same application
 for local terminal commands. The [GTM agents app](../apps/examples/gtm-agents/README.md)
-shows both modes and Compose; the [workflow lab](../apps/examples/workflow-lab/README.md)
-shows Python, parallel joins, a custom loop and approval across process restarts.
+shows both modes and Compose.
 
 The default fixture still needs no credentials. OpenAI, Anthropic and Gemini
 implement the common synchronous model interface; see [PROVIDERS.md](PROVIDERS.md)
@@ -150,7 +139,6 @@ completed product phase.
 
 ```sh
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli help
-cargo run -p agent360-workflow-lab --locked -- help
 openspec validate --all --strict --json --no-interactive
 ```
 

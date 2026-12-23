@@ -3,8 +3,6 @@ resolver = "3"
 members = [
     "apps/studio-web",
     "apps/examples/gtm-agents",
-    "apps/examples/echo-agent",
-    "apps/examples/workflow-lab",
     "packages/*",
 ]
 

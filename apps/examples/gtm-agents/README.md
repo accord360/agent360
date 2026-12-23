@@ -382,14 +382,14 @@ the verified public callback when it is disabled. Clear
 can conflict with the selected live transport. Recreate only the API after changes:
 
 ```sh
-docker compose up -d --no-deps --force-recreate example-gtm-agents-api
+docker compose --profile gtm-agents up -d --no-deps --force-recreate example-gtm-agents-harness
 ```
 
 Also link the verified Slack sender against the Compose database, rather than a
 separate Cargo/SQLite store:
 
 ```sh
-docker compose exec example-gtm-agents-api gtm-agents link-slack-user gtm U_EXAMPLE
+docker compose --profile gtm-agents exec example-gtm-agents-harness gtm-agents link-slack-user gtm U_EXAMPLE
 ```
 
 Use your verified member ID. The link authorizes that member as this local demo's
@@ -400,24 +400,31 @@ Slack event receipt, sender authorization or reply delivery.
 
 ## Compose
 
-Run these commands from the repository root. Compose reads the root `.env`.
+Run from the repository root. In the private root `.env` set
+`AGENT360_GTM_AGENTS_SLACK_MODE=http`, `NGROK_AUTHTOKEN` and the three
+`AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_` settings ending in `BOT_TOKEN`,
+`SIGNING_SECRET` and `PUBLIC_BASE_URL`. Use an HTTPS origin without a path.
+Both profiles run the same Slack tunnel check and ngrok alongside the GTM services.
+Choose either the command below or `docker compose --profile full up --build -d --wait`.
+See [GTM Compose profiles](../../../README.md#gtm-compose-profiles) for Studio registry access and the full stack.
 
 ```sh
 test -f .env || cp .env.example .env
 # Set GEMINI_API_KEY in the private .env file before startup.
-docker compose up --build -d --wait
-curl --fail http://127.0.0.1:3600/health
+docker compose --profile gtm-agents up --build -d --wait
+curl --fail http://127.0.0.1:8000/health
 ```
 
-This starts the current Rust GTM API and its PostgreSQL database. The API
+This starts `example-gtm-agents-postgres`, `example-gtm-agents-harness`
+and `example-gtm-agents-studio-web` at http://127.0.0.1:3000.
+[Sign in to GTM Agents](../../../docs/STUDIO.md#gtm-compose-sign-in) with the configured or generated Studio credential. The API
 waits for PostgreSQL, stores runs and Slack links in a named volume, and
-publishes its HTTP port on loopback. PostgreSQL has no published host port.
+publishes its HTTP port on loopback. PostgreSQL defaults to 127.0.0.1:15432.
 The API selects Gemini/Flash-Lite by default and fails preflight without
 `GEMINI_API_KEY`. Set `AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` in `.env` for
-a credential-free offline API. Slack remains separately configured (fixture by
-default). The default local development API token is `agent360-local-demo-only`.
-If port 3600 is already occupied by an older stack, set
-`AGENT360_GTM_AGENTS_API_PORT=3602` in your root `.env` or on the startup command.
+fixture model responses. Slack and ngrok credentials are still required. The default local development API token is `agent360-local-demo-only`.
+If port 8000 is already occupied by an older stack, set
+`AGENT360_GTM_AGENTS_API_PORT=8002` in your root `.env` or on the startup command.
 
 The current root project is `agent360-rust`. The earlier Sales Agent backend,
 Nginx frontend, and their database belong to another Compose setup whose
@@ -428,27 +435,20 @@ outside this example's automatic migration.
 | Optional service or mode | Run it |
 | --- | --- |
 | Offline one-shot demo | `docker compose run --build --rm example-gtm-agents` |
-| Credential-free Socket manifest | Set `AGENT360_GTM_AGENTS_SLACK_MODE=off` and `AGENT360_EXAMPLE_SLACK_MANIFEST_MODE=socket`, then run `docker compose up -d --wait`. |
-| Credential-free HTTP manifest | Set `AGENT360_GTM_AGENTS_SLACK_MODE=off`, `AGENT360_EXAMPLE_SLACK_MANIFEST_MODE=http` and the GTM public HTTPS origin, then run `docker compose up -d --wait`. |
-| Live Slack Socket Mode | Set `AGENT360_GTM_AGENTS_SLACK_MODE=socket` and configure the GTM bot and app tokens. Run `docker compose up -d --wait`. |
-| Socket Mode with ngrok retained | Configure Socket Mode as above, plus the ngrok auth token and public HTTPS origin. Run `docker compose --profile slack-tunnel up -d --wait`. The tunnel is optional and does not select Slack's event transport. |
-| Signed HTTP with ngrok | Set `AGENT360_GTM_AGENTS_SLACK_MODE=http`, configure the GTM bot token and signing secret, and supply the ngrok auth token and HTTPS origin. Run `docker compose --profile slack-tunnel up -d --wait`. |
 
-Fetch the manifest at `/v1/agents/gtm/slack/manifest` using the configured API
-bearer token. Clear the preview selector before switching to a different live mode.
-The tunnel allows only the GTM Slack Events and interactivity
-POST paths. Its startup gate accepts HTTP or Socket Mode and requires an HTTPS
-origin without credentials, path, query or fragment. Socket Mode can keep the
-tunnel running at the same hostname for later HTTP use; generated Socket Mode
-manifests include the configured interactivity URL but omit the HTTP Events URL.
-Signed HTTP ingress is enabled only in HTTP mode; Socket Mode carries actions
-over its socket.
-If a host ngrok session already owns that hostname, use the host session or
-stop it before starting the Compose tunnel. Use the same public origin in the
-GTM manifest and the Slack app. The profile turns off ngrok request inspection.
+For manifest preview alone, set Slack mode to `off`, choose the manifest mode
+and target only `example-gtm-agents-harness`. Clear the preview setting before
+normal startup. Fetch the manifest at `/v1/agents/gtm/slack/manifest` with the API bearer token.
+
+Disable Socket Mode in Slack. Enable Event Subscriptions and Interactivity,
+and set their request URLs to the configured public origin followed by
+`/v1/slack/slack/agents/gtm/events` and `/v1/slack/slack/interactivity`,
+respectively. Confirm Slack verifies the Events URL. The ngrok policy permits
+only HTTPS POST requests to these paths and disables request inspection.
+Avoid running a second tunnel for the same hostname.
 
 Link a verified member through the same database before using Slack. Run
-`docker compose run --rm example-gtm-agents-api link-slack-user U_EXAMPLE` with the
+`docker compose run --rm example-gtm-agents-harness link-slack-user U_EXAMPLE` with the
 verified member ID. Set `AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL=true` for the
 approval workflow variant. Use a fresh development database for a different
 workflow release.
@@ -458,9 +458,8 @@ ngrok token only to the ngrok service. Local Docker administrators can inspect
 container environment values. Keep credentials in the untracked root `.env`.
 SQLite remains available for direct Cargo runs.
 
-Use `docker compose stop` to stop the current default services and retain their
-containers and volume. If the tunnel is active, use
-`docker compose --profile slack-tunnel stop` to include it.
+Use `docker compose --profile gtm-agents stop` to stop the GTM services and retain their
+containers and volume. This also stops ngrok.
 
 ## Environment template
 
@@ -497,7 +496,7 @@ Compose publishes PostgreSQL only on `127.0.0.1:15432` (override with
 `AGENT360_COMPOSE_POSTGRES_PORT`). For a PostgreSQL connection in VS Code use host
 `127.0.0.1`, port `15432`, database `agent360`, user `agent360`, and the configured
 `AGENT360_COMPOSE_POSTGRES_PASSWORD` from the private root `.env`. Disable SSL for
-this local development connection. The hostname `postgres` works inside Compose,
+this local development connection. The hostname `example-gtm-agents-postgres` works inside Compose,
 not from VS Code running on the Mac. A dedicated database-client bridge enables
 loopback publication while the application database network stays internal. Changing the port requires recreating the
 PostgreSQL container while retaining its named volume and reconnecting the API.

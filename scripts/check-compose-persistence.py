@@ -14,12 +14,14 @@ from pathlib import Path
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', required=True, help='Locally built GTM agents image')
+    parser.add_argument('--network-override', type=Path,
+                        help='Compose override with unused subnets for the isolated test')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     project = f'agent360-acceptance-{int(time.time())}-{os.getpid()}'
     run_id = f'{project}-persistence'
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith(('AGENT360_', 'NGROK_'))
+                   if key != 'COMPOSE_PROFILES' and not key.startswith(('AGENT360_', 'NGROK_'))
                    and key not in {'GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'}}
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
@@ -39,13 +41,40 @@ def main():
                                'AGENT360_GTM_AGENTS_SLACK_MODE=fixture\n'
                                'AGENT360_EXAMPLE_MODEL_PROVIDER=fixture\n')
         fixture_env.chmod(0o600)
-        config = json.loads(command(['docker', 'compose', '-f', str(root / 'compose.yaml'),
-                                      '--env-file', str(fixture_env), 'config', '--format', 'json']))
+        def profile_config(profile):
+            return json.loads(command([
+                'docker', 'compose', '--profile', profile, '-f', str(root / 'docker-compose.yaml'),
+                '--env-file', str(fixture_env), 'config', '--format', 'json',
+            ]))
+
+        config = profile_config('gtm-agents')
+        expected = {'example-gtm-agents-postgres', 'example-gtm-agents-harness',
+                    'example-gtm-agents-studio-web', 'ngrok', 'slack-tunnel-check'}
+        if set(config['services']) != expected:
+            raise RuntimeError('Unexpected GTM Compose services')
+        full = profile_config('full')
+        if set(full['services']) != expected:
+            raise RuntimeError('Unexpected full Compose services')
+        for profile in (config, full):
+            services = profile['services']
+            for suffix, host_port, target in [('harness', 8000, 3600), ('studio-web', 3000, 3612)]:
+                binding, = services['example-gtm-agents-' + suffix]['ports']
+                assert binding['host_ip'] == '127.0.0.1'
+                assert (int(binding['published']), binding['target']) == (host_port, target)
+            studio = services['example-gtm-agents-studio-web']['environment']
+            assert studio['AGENT360_STUDIO_LABEL'] == 'GTM Agents'
+            assert 'AGENT360_EXAMPLE_STUDIO_TOKEN' not in studio
+            mounts = services['example-gtm-agents-studio-web']['volumes']
+            assert [(m['target'], m['read_only']) for m in mounts] == [('/studio-ipc', True)]
+            assert studio['STUDIO_ORIGIN'] == 'http://127.0.0.1:3000'
+            assert 'http://example-gtm-agents-harness:3600' in services['ngrok']['command']
+        # Only the persistence pair runs in this isolated test.
+        config.pop('secrets', None)
         config['name'] = project
         config['services'] = {name: config['services'][name]
-                              for name in ['postgres', 'example-gtm-agents-api']}
-        config['services']['postgres']['ports'] = []
-        api = config['services']['example-gtm-agents-api']
+                              for name in ['example-gtm-agents-postgres', 'example-gtm-agents-harness']}
+        config['services']['example-gtm-agents-postgres']['ports'] = []
+        api = config['services']['example-gtm-agents-harness']
         api.pop('build', None)
         api['image'] = args.image
         api['ports'] = [{'target': 3600, 'published': str(port), 'host_ip': '127.0.0.1',
@@ -57,7 +86,10 @@ def main():
         configuration = Path(directory) / 'compose.json'
         configuration.write_text(json.dumps(config))
         configuration.chmod(0o600)
-        compose = ['docker', 'compose', '-p', project, '-f', str(configuration)]
+        compose = ['docker', 'compose', '--profile', 'gtm-agents', '-p', project, '-f', str(configuration)]
+
+        if args.network_override:
+            compose.extend(['-f', str(args.network_override.resolve())])
 
         def container_ids():
             return {service: command(compose + ['ps', '-q', service]).strip()
@@ -69,13 +101,30 @@ def main():
             with urllib.request.urlopen(request, timeout=5) as response:
                 return json.load(response)
 
+        def studio_credential():
+            # The fixture has no custom token. Never print the generated value.
+            base = compose + ['exec', '-T', 'example-gtm-agents-harness']
+            token = command(base + ['cat', '/studio-state/token'])
+            assert len(token) == 64 and all(c in '0123456789abcdef' for c in token)
+            for private, expected in [(True, '200'), (False, '401')]:
+                args = base + ['curl', '--silent', '--output', '/dev/null', '--write-out', '%{http_code}']
+                if private:
+                    args += ['--unix-socket', '/studio-ipc/admin.sock']
+                args += ['--config', '-', 'http://127.0.0.1:3600/v1/admin/capabilities']
+                result = subprocess.run(args, cwd=root, env=environment, text=True,
+                                        input=f'header = "Authorization: Bearer {token}"\n',
+                                        capture_output=True, timeout=10)
+                assert result.returncode == 0 and result.stdout == expected
+            return token
+
         started = False
         try:
             command(compose + ['config', '--quiet'])
             command(compose + ['up', '-d', '--wait', '--wait-timeout', '50'])
             started = True
+            generated = studio_credential()
             before_ids = container_ids()
-            command(compose + ['exec', '-T', 'example-gtm-agents-api', '/usr/local/bin/gtm-agents',
+            command(compose + ['exec', '-T', 'example-gtm-agents-harness', '/usr/local/bin/gtm-agents',
                                'start-cli', 'workflow', 'gtm-flow', run_id,
                                '"Harmless Compose persistence acceptance fixture"'])
             before = inspect_run()
@@ -83,7 +132,8 @@ def main():
             assert before['workflow'] == 'gtm-flow'
             # Explicitly replace BOTH containers while keeping this project's named volume.
             command(compose + ['up', '-d', '--force-recreate', '--wait', '--wait-timeout', '50',
-                               'postgres', 'example-gtm-agents-api'])
+                               'example-gtm-agents-postgres', 'example-gtm-agents-harness'])
+            assert studio_credential() == generated, 'Generated Studio token changed on recreation'
             after_ids = container_ids()
             after = inspect_run()
             assert before_ids.keys() == after_ids.keys()

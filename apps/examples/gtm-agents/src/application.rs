@@ -1014,6 +1014,35 @@ pub(crate) fn launch() -> Result<()> {
     use agent360_sdk::settings::{Environment, ProcessEnvironment, SettingOverrides};
     let args: Vec<String> = std::env::args().skip(1).collect();
     let process = ProcessEnvironment;
+    #[cfg(unix)]
+    if args.first().is_some_and(|arg| arg == "start-api")
+        && std::env::var("AGENT360_GTM_PRIVATE_STUDIO").as_deref() == Ok("1")
+    {
+        let configured = std::env::var(STUDIO_TOKEN).unwrap_or_default();
+        let chat =
+            std::env::var("AGENT360_EXAMPLE_TOKEN").unwrap_or_else(|_| DEFAULT_TOKEN.to_owned());
+        let token = agent360_sdk::bootstrap::developer::studio_token(
+            &configured,
+            &chat,
+            std::path::Path::new("/studio-state"),
+        )?;
+        let hint = if configured.is_empty() {
+            "retrieve token locally with docker compose --profile gtm-agents exec -T example-gtm-agents-harness cat /studio-state/token"
+        } else {
+            "custom Studio token active"
+        };
+        eprintln!("GTM Agents Studio http://127.0.0.1:3000 — {hint}");
+        return definition()?
+            .with_studio_socket("/studio-ipc/admin.sock")
+            .run_with(
+                args,
+                &StudioEnvironment {
+                    process: &process,
+                    token,
+                },
+                SettingOverrides::default(),
+            );
+    }
     let local = args.first().is_some_and(|arg| arg == "start-api")
         && args.get(1).is_none_or(|addr| {
             addr.starts_with("--")
@@ -1039,6 +1068,21 @@ pub(crate) fn launch() -> Result<()> {
 }
 
 const STUDIO_TOKEN: &str = "AGENT360_EXAMPLE_STUDIO_TOKEN";
+#[cfg(unix)]
+struct StudioEnvironment<'a> {
+    process: &'a dyn agent360_sdk::settings::Environment,
+    token: SecretString,
+}
+#[cfg(unix)]
+impl agent360_sdk::settings::Environment for StudioEnvironment<'_> {
+    fn get(&self, name: &str) -> Option<std::ffi::OsString> {
+        if name == STUDIO_TOKEN {
+            Some(self.token.expose().into())
+        } else {
+            self.process.get(name)
+        }
+    }
+}
 struct LocalEnvironment<'a> {
     process: &'a dyn agent360_sdk::settings::Environment,
     token: Option<SecretString>,

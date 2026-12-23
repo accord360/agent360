@@ -27,12 +27,10 @@ scaffold; the complete platform and Phase 1 journey are not implemented yet.
 With a stable Rust toolchain supporting edition 2024, run from the repository root:
 
 ```sh
-cargo run -p agent360-echo-agent --bin agent360 -- demo "Hello, Agent360"
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked
 ./.githooks/pre-commit
 ```
 
-The demo uses a deterministic provider, typed echo tool and in-memory run storage.
 Typed graphs, SQLite/PostgreSQL recovery, approvals and local API/CLI startup are
 implemented as an initial foundation. [OpenAI, Anthropic, Gemini and Bedrock adapters](docs/PROVIDERS.md)
 implement the shared model interface with offline protocol coverage.
@@ -45,20 +43,42 @@ Register named default agents and custom executors in the SDK
 The fixture demos need no credentials or Agent360 account. There are no Rig or
 LangChain dependencies.
 
-For the current Rust API and its persistent local PostgreSQL database:
+## GTM Compose profiles
+
+Choose a profile explicitly. Both start `example-gtm-agents-postgres`,
+`example-gtm-agents-harness`, `example-gtm-agents-studio-web`, `slack-tunnel-check`
+and `ngrok`. Configure [signed Slack HTTP](apps/examples/gtm-agents/README.md#compose)
+with the GTM bot token, signing secret, public HTTPS origin and `NGROK_AUTHTOKEN`
+in the private root `.env`. Disable Socket Mode in Slack.
+Building Studio requires GitHub Packages read access for `@accord360/ui`.
+Compose mounts `~/.npmrc` as a build secret. Set `STUDIO_NPMRC` to use
+a dedicated auth file instead. Keep credentials outside the repository.
 
 ```sh
 test -f .env || cp .env.example .env
 # Set GEMINI_API_KEY in .env for the default low-cost Gemini API.
-docker compose up --build -d --wait
+docker compose --profile gtm-agents up --build -d --wait
 ```
 
+Open [Studio](http://127.0.0.1:3000) or check [API health](http://127.0.0.1:8000/health).
+Choose **GTM Agents** and [sign in with a configured or generated Studio token](docs/STUDIO.md#gtm-compose-sign-in).
+
+The full profile currently starts the same services.
+
+```sh
+docker compose --profile full up --build -d --wait
+```
+
+The offline one-shot demo remains opt-in under `demo`. Plain `up` selects
+no services unless you set `COMPOSE_PROFILES`.
+For an existing project with network overrides, keep the same `-f` files.
+
 The Compose API selects `gemini-3.1-flash-lite` for GTM and HR. Set
-`AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` for a credential-free offline API.
-Direct Cargo demos and Echo remain offline by default.
-The API binds to loopback on port 3600 by default. Configure another port if an
+`AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` to avoid model calls. Both profiles still require Slack and ngrok credentials.
+Direct Cargo demos remain offline by default.
+The API binds to loopback on port 8000 by default. Configure another port if an
 earlier stack is using it. See the [Compose setup](apps/examples/gtm-agents/README.md#compose)
-for the one-shot demo, manifest preview and optional signed Slack tunnel.
+for the one-shot demo, manifest preview and signed Slack tunnel.
 
 ## Activate commit checks
 

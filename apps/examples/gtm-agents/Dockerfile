@@ -5,12 +5,13 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY packages/ ./packages/
 COPY apps/ ./apps/
-RUN cargo build --release --locked -p agent360-gtm-agents --bin gtm-agents
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/build/target cargo build --release --locked -p agent360-gtm-agents --bin gtm-agents && cp target/release/gtm-agents /gtm-agents
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /build/target/release/gtm-agents /usr/local/bin/gtm-agents
+COPY --from=builder /gtm-agents /usr/local/bin/gtm-agents
+RUN install -d -m 0700 -o 65532 -g 65532 /studio-ipc /studio-state
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/gtm-agents"]

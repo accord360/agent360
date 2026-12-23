@@ -46,6 +46,7 @@ test("offline and limited connections isolate sessions, stale replies and source
     old = serve("unsupported");
   try {
     process.env.AGENT360_SERVER = local.url.origin;
+    process.env.AGENT360_STUDIO_LABEL = "GTM Agents";
     process.env.AGENT360_STUDIO_CONNECTIONS = JSON.stringify({
       remote: remote.url.origin,
       old: old.url.origin,
@@ -54,6 +55,8 @@ test("offline and limited connections isolate sessions, stale replies and source
     const choices = JSON.parse(
       (await execute({ action: "connections" })).json!,
     );
+    expect(choices[0].name).toBe("GTM Agents");
+    expect(choices[1].name).toContain("remote");
     expect(choices.map((c: { key: string }) => c.key)).toEqual([
       "default",
       "remote",
@@ -99,7 +102,7 @@ test("offline and limited connections isolate sessions, stale replies and source
   } finally {
     gate.resolve();
     for (const server of [local, remote, old]) server.stop(true);
-    for (const key of ["AGENT360_SERVER", "AGENT360_STUDIO_CONNECTIONS"])
+    for (const key of ["AGENT360_SERVER", "AGENT360_STUDIO_CONNECTIONS", "AGENT360_STUDIO_LABEL"])
       if (env[key] === undefined) delete process.env[key];
       else process.env[key] = env[key];
   }

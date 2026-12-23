@@ -1,0 +1,14 @@
+**
+!apps/studio-web/package.json
+!apps/studio-web/bun.lock
+!apps/studio-web/.npmrc
+!apps/studio-web/tsconfig.json
+!apps/studio-web/vite.config.ts
+!apps/studio-web/compose.mjs
+!apps/studio-web/src/**/*.ts
+!apps/studio-web/src/**/*.tsx
+!apps/studio-web/src/**/*.css
+!apps/studio-web/src/telemetry.json
+!brand/agent360/Logos/*.svg
+!brand/agent360/Web/*.png
+!brand/agent360/Web/site.webmanifest

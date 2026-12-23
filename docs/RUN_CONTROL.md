@@ -46,9 +46,9 @@ SSE disconnection still does not request cancellation.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $AGENT360_EXAMPLE_TOKEN" \
-  http://127.0.0.1:3600/v1/runs/ROOT_RUN_ID/cancel
+  http://127.0.0.1:8000/v1/runs/ROOT_RUN_ID/cancel
 
-docker compose exec example-gtm-agents-api \
+docker compose --profile gtm-agents exec example-gtm-agents-harness \
   gtm-agents start-cli cancel ROOT_RUN_ID
 ```
 

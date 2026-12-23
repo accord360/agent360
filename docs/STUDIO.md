@@ -4,7 +4,47 @@ Studio is a separate React application in [apps/studio-web](../apps/studio-web).
 It connects to one configured application server. Runs and PostgreSQL connections
 belong to that server. Closing the browser does not stop a run.
 
-## Start locally
+## GTM Compose sign-in
+
+Start either [GTM Compose profile](../README.md#gtm-compose-profiles).
+Open **http://127.0.0.1:3000**, choose **GTM Agents**, paste your Studio token
+and select **Connect**. Use the numeric loopback address for the origin check.
+Disconnect to end the session. Reuse the same token after disconnecting,
+after a one-hour session expires or after Studio restarts.
+
+### Choose a credential
+
+* Set `AGENT360_EXAMPLE_STUDIO_TOKEN` in your shell or the ignored root
+  `.env`. The exported value wins, including an empty override. Use 24–1024
+  visible ASCII characters without spaces and a value different from
+  `AGENT360_EXAMPLE_TOKEN`. For example, generate a random value privately
+  with `openssl rand -hex 32`. Startup reports custom-token mode without
+  printing the value. Use the value from your configured source.
+* If unset or empty, the harness generates 32 random bytes once and stores
+  the hex token in a private file on the project-scoped `gtm-studio-state`
+  volume. To display it explicitly in a private terminal at the repository root,
+  run
+
+```sh
+docker compose --profile gtm-agents exec -T example-gtm-agents-harness cat /studio-state/token
+```
+
+The retrieval command is for generated mode only. The generated value survives
+container recreation. A custom override leaves that value intact, so clearing
+the override reactivates it. Recreate the harness and Studio after changing
+configuration to revoke old sessions. Keep the same network override files
+used at startup. Avoid sharing terminal output, resolved Compose configuration
+or container inspection data. Docker administrators can access container secrets.
+
+### Access boundary
+
+Studio's server forwards requests over a private Unix socket with owner-only
+permissions. Only the harness and gateway mount the socket volume. Only the
+harness mounts token storage. The ordinary API on http://127.0.0.1:8000 and
+the Slack tunnel cannot grant Studio access. The browser receives an HTTP-only
+session cookie. Source writing stays disabled in the Compose build.
+
+## Direct loopback API credentials
 
 Use a loopback listener for the example. Generate a private token with
 `openssl rand -hex 32` and set `AGENT360_EXAMPLE_STUDIO_TOKEN` in the ignored
@@ -13,8 +53,7 @@ The direct GTM loopback API checks the process environment first, then the
 root file when launched inside this workspace. An exported value takes
 precedence. Unset it to return to the file value. Only the Studio token
 is imported. Other variables such as model, Slack and database credentials
-still require explicit configuration. Docker Compose listens on a non-loopback
-address inside its container and does not enable this local credential.
+still require explicit configuration.
 Use at least 24 characters with no whitespace and a different
 value from `AGENT360_EXAMPLE_TOKEN`. Restart the API after changing it.
 Keep credentials out of version control and browser URLs.
@@ -35,13 +74,7 @@ reconciles code definitions before accepting traffic. Changed code defaults can
 create candidates while preserving published values. Resolve incompatible
 definitions before retrying startup.
 
-In another terminal with read access to the private @accord360/ui registry, run
-
-```sh
-cd apps/studio-web
-bun install --frozen-lockfile
-bun run dev
-```
+The following session behavior requires a Studio-enabled API.
 
 Open http://127.0.0.1:3612. Studio checks for an existing session before
 showing the connection form. If prompted, paste the Studio token. Disconnecting
@@ -194,8 +227,6 @@ repository root and use a canonical absolute path.
 ```sh
 export AGENT360_SOURCE_ROOT="$(cd apps/examples/gtm-agents && pwd -P)"
 export AGENT360_SOURCE_SYNC=1
-cd apps/studio-web
-bun run dev
 ```
 
 Both services must use numeric loopback hosts. The current local workspace
@@ -206,8 +237,7 @@ catalog access. Production builds exclude the writer.
 The project supplies [studio.bindings.json](../apps/examples/gtm-agents/studio.bindings.json).
 Set `version` to 1, `project` to the registered application name and
 `components` to a map of catalog keys to relative paths under `src/`.
-See [Workflow Lab](../apps/examples/workflow-lab/studio.bindings.json) for a
-second mapping. That example currently provides a CLI. A connected application
+A connected application
 must also expose the Studio admin API. For a step use its exact registration
 key, including the JSON pair of workflow and node names. Grant only files
 safe to disclose in full. The server checks real paths, links, file size and

@@ -47,7 +47,6 @@ composition. Runtime's dependency graph excludes application, SDK and adapters:
 ```sh
 cargo test -p agent360-runtime --locked --test custom_executor
 cargo tree -p agent360-runtime --edges normal,dev
-cargo run -p agent360-echo-agent --bin agent360 --locked -- demo "Hello, Agent360"
 ```
 
 Versioned workflow execution adds checkpoints, explicit routing/parallel joins,

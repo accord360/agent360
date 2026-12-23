@@ -20,10 +20,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def cli(*args):
         return json.loads(run("gtm-agents", "start-cli", *args, "--json"))
 
-    run("agent360", "demo", "Hello, Agent360")
     run("gtm-agents")
-    for action in ("run", "inspect", "approve", "resume", "loop", "digest"):
-        run("agent360-workflow-lab", action, f"{tmp}/lab.sqlite")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         addr = "127.0.0.1:%d" % sock.getsockname()[1]

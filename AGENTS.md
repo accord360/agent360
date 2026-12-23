@@ -13,7 +13,6 @@ This repository is an initial scaffold, not the complete Phase 1 implementation.
 
 ## Layout and boundaries
 
-- `apps/examples/echo-agent/`: credential-free echo demo and local integration tests.
 - `apps/examples/`: category directory; gtm-agents/ is a runnable application crate.
 - `packages/adapters/`: incoming API/CLI, outgoing service clients/delivery, shared transport contracts and process startup.
 - `apps/studio-web/`: connection and view-data library and web UI with React, TanStack Start, Bun, Tailwind and @accord360/ui.
@@ -41,7 +40,7 @@ cargo fmt --all -- --check
 cargo check --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run -p agent360-echo-agent --bin agent360 -- demo "Hello, Agent360"
+cargo run -p agent360-gtm-agents --locked
 ```
 
 After Rust changes, format, lint and run relevant tests. The hook runs formatting
@@ -60,8 +59,7 @@ and local runtime state out of source control.
 ## Keep implementation claims accurate
 
 Preserve the requested task scope and update documentation when behavior changes.
-The demo currently uses a deterministic fixture provider, typed echo tool and
-in-memory lifecycle storage. OpenAI, Anthropic and Gemini adapters now implement the
+OpenAI, Anthropic and Gemini adapters now implement the
 shared model interface with offline coverage; see docs/PROVIDERS.md for limits.
 Model-token streaming and forced interruption of arbitrary custom code remain deferred. Root-run cancellation, deadlines and Slack Stop have initial implementations; see docs/RUN_CONTROL.md. Workflow, approval, SQLite/PostgreSQL, scoped memory and API startup
 now have initial implementations; see docs/APPLICATION.md for precise limits. Public status

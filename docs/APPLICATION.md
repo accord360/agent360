@@ -72,10 +72,7 @@ use agent360_sdk::Application;
 Application::launch(application::definition()?)
 ```
 
-The credential-free [echo example](../apps/examples/echo-agent/README.md) replaces
-the standalone CLI application. Its `agent360 demo [message]` command preserves
-the original JSON run snapshot through an adapter bootstrap demo callback. The SDK also
-exports `RunApi`, `api`, `cli`, `incoming` and `outgoing` for transport inspection and advanced adapter setup;
+The SDK exports `RunApi`, `api`, `cli`, `incoming` and `outgoing` for transport inspection and advanced adapter setup;
 imports from the removed `agent360-server` crate should use `agent360_sdk::api`.
 
 A component can pair `settings::EnvField<T>` declarations with a
@@ -130,9 +127,7 @@ selects named joined outputs or previous completed nodes in its lexical scope.
 checks the exact interpreter version and installed pinned requirements, validates
 JSON I/O, bounds output and execution time, and uses an explicit environment.
 Unix process-group cleanup is implemented. This is trusted code execution, **not a
-security sandbox**. The [workflow lab](../apps/examples/workflow-lab/README.md)
-demonstrates Python, parallel named joins, a bounded custom loop and approval across
-separate processes.
+security sandbox**.
 
 Execution snapshots pin application/release/workflow/node references and save
 concrete per-attempt input, output or error, status and timestamps. Approval stores
@@ -283,8 +278,8 @@ become labels. Metrics reset on process restart and combine all applications usi
 that process; hosts with stronger tenant/operator requirements must restrict this
 endpoint with their verifier or a proxy. The ngrok Slack policy does not expose it.
 
-Inspect locally with `docker compose logs -f example-gtm-agents-api`. For metrics,
-use an authenticated HTTP client against `http://127.0.0.1:3600/v1/metrics` with the
+Inspect locally with `docker compose --profile gtm-agents logs -f example-gtm-agents-harness`. For metrics,
+use an authenticated HTTP client against `http://127.0.0.1:8000/v1/metrics` with the
 configured bearer token; a Prometheus scraper can use its `authorization` setting.
 The endpoint takes a snapshot before recording that scrape's own HTTP operation.
 HTTP durations end when response headers are ready, including for SSE; they do not

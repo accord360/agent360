@@ -55,7 +55,8 @@ export async function execute(
       json: JSON.stringify(
         [...connections()].map(([key, name]) => ({
           key,
-          name: key + " · " + name,
+          name: (key === "default" && process.env.AGENT360_STUDIO_LABEL) ||
+            key + " · " + name,
         })),
       ),
     };
@@ -299,7 +300,7 @@ export async function execute(
         for (const entry of detail.graph?.entries ?? [])
           if (entry.path === "/v1/webhooks/{trigger}")
             entry.url =
-              url.origin + entry.path.replace("{trigger}", segment(entry.name));
+              (local && process.env.AGENT360_PUBLIC_API || url.origin) + entry.path.replace("{trigger}", segment(entry.name));
 
         break;
       }

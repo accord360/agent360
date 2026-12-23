@@ -3,29 +3,7 @@
 Agent360 can persist a bounded dynamic child batch inside a workflow. Cron uses
 the existing application scheduler: each due occurrence admits one parent run.
 The parent prepares its summary once, then creates one ordinary workflow child
-per explicitly supplied recipient. The original digest adapter is offline; [conversation notifications](NOTIFICATIONS.md) add a separately configured live Slack path.
-
-## Try the harness
-
-From the repository root, use a fresh local SQLite path:
-
-```sh
-cargo run -p agent360-workflow-lab --locked -- digest /tmp/agent360-digest.sqlite
-cargo run -p agent360-workflow-lab --locked -- digest-inspect /tmp/agent360-digest.sqlite
-cargo run -p agent360-workflow-lab --locked -- digest-retry /tmp/agent360-digest.sqlite
-```
-
-The command uses a simulated UTC daily occurrence at Unix time zero. It does not
-start a timer. The first command prepares a deterministic basic summary for
-`test-alice`, `test-bob` and `test-carol`. Two children succeed and Bob's first send
-fails safely, so the parent fails with an ordered child report in its join attempt.
-The retry command resumes Bob, then the parent succeeds. Successful siblings keep
-one capture each; Bob has two attempts and one captured successful delivery.
-Repeated commands preserve the original cron occurrence, IDs and summary.
-
-No Python setup, model key, Slack installation, email account or paid call is
-needed. Output contains the parent, child outcomes and local capture records.
-The example does not register a schedule in GTM/HR or discover workspace users.
+per explicitly supplied recipient. [Conversation notifications](NOTIFICATIONS.md) add a separately configured live Slack path.
 
 ## Author a batch
 
@@ -40,8 +18,7 @@ A parent node uses `CallTask(ComponentCall::FanOut { workflow, options })`, with
 contract validates each input. Keys must be unique and nonblank. All validation
 runs before admission. Defaults are 128 children and four concurrent children;
 positive configured bounds are required and concurrency cannot exceed the batch
-maximum. An empty batch succeeds with an empty report. The workflow-lab library
-contains a compiling example of this registration and graph composition.
+maximum. An empty batch succeeds with an empty report.
 
 Fan-out and delivery require durable workflow execution (`run_workflow` or
 `enqueue_workflow`), not transient `execute_workflow`. Application maintenance
@@ -159,7 +136,7 @@ serialized executable translation functions.
 
 ```sql
 SELECT workflow_run_id, parent_run_id, triggered_workflow_id, status
-FROM workflow_runs WHERE application = 'digest-lab';
+FROM workflow_runs WHERE application = :application;
 ```
 
 On open, version 1 databases migrate and backfill existing users and workflow run

@@ -70,7 +70,12 @@ impl Component {
     }
 }
 
+#[cfg(unix)]
+pub mod developer;
+
 pub struct ApplicationDefinition {
+    #[cfg(unix)]
+    studio_socket: Option<std::path::PathBuf>,
     key: String,
     configure: Configuration,
     catalog: SettingsCatalog,
@@ -93,6 +98,8 @@ impl ApplicationDefinition {
         configure: impl Fn(&ResolvedSettings, &mut LaunchConfig) -> Result<()> + 'static,
     ) -> Self {
         Self {
+            #[cfg(unix)]
+            studio_socket: None,
             key: key.into(),
             configure: Box::new(configure),
             catalog: SettingsCatalog::default(),
@@ -108,6 +115,13 @@ impl ApplicationDefinition {
             listen: DEFAULT_LISTEN,
             supplied_storage: None,
         }
+    }
+
+    /// Restrict demo Studio access to a socket in a private, application-owned directory.
+    #[cfg(unix)]
+    pub fn with_studio_socket(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.studio_socket = Some(path.into());
+        self
     }
 
     pub fn with_identity(mut self, policy: IdentityPolicy) -> Self {
@@ -552,6 +566,8 @@ impl Launcher {
         selected: ApiSlack,
         connections: SlackConnections,
     ) -> Result<ApiConfig> {
+        #[cfg(unix)]
+        let mut private_studio = None;
         let identity = match self
             .definition
             .identity
@@ -566,9 +582,26 @@ impl Launcher {
             } => {
                 let token = settings.get(&self.token).unwrap_or(loopback_token).clone();
                 let studio = settings.get(&self.studio).cloned();
-                if studio.as_ref().is_some_and(|s| {
-                    s.expose() == token.expose() || !command.listen.ip().is_loopback()
-                }) {
+                if studio
+                    .as_ref()
+                    .is_some_and(|s| s.expose() == token.expose())
+                {
+                    return Err(Error("STUDIO_TOKEN must differ from the chat token".into()));
+                }
+                #[cfg(unix)]
+                let studio = if let Some(path) = &self.definition.studio_socket {
+                    let verifier: Arc<dyn crate::incoming::api::http::IdentityVerifier> =
+                        Arc::new(BearerIdentity {
+                            studio,
+                            caller: caller.clone(),
+                            token: token.clone(),
+                        });
+                    private_studio = Some((path.clone(), verifier));
+                    None
+                } else {
+                    studio
+                };
+                if studio.is_some() && !command.listen.ip().is_loopback() {
                     return Err(Error(
                         "Studio requires loopback and a distinct STUDIO_TOKEN".into(),
                     ));
@@ -581,6 +614,10 @@ impl Launcher {
             }
         };
         let mut api = ApiConfig::new(command.listen, identity);
+        #[cfg(unix)]
+        {
+            api.private_studio = private_studio;
+        }
         if selected.configured() {
             let store = match &services.slack_store {
                 Some(store) => store.clone(),

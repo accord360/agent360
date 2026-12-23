@@ -1153,6 +1153,8 @@ pub async fn serve_app<S: RunStore + 'static>(
 
 /// Concrete Axum adapter configuration for the SDK's inherent start_api entry point.
 pub struct ApiConfig {
+    #[cfg(unix)]
+    pub(crate) private_studio: Option<(std::path::PathBuf, Arc<dyn IdentityVerifier>)>,
     pub listen: std::net::SocketAddr,
     pub identity: Arc<dyn IdentityVerifier>,
     pub http: HttpSettings,
@@ -1165,6 +1167,8 @@ impl ApiConfig {
         Self {
             listen,
             identity,
+            #[cfg(unix)]
+            private_studio: None,
             http: HttpSettings::default(),
             slack_connections: None,
             scheduling: true,
@@ -1286,6 +1290,34 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
                 .as_ref()
                 .map(|settings| settings.delivery.clone()),
         );
+        #[cfg(unix)]
+        let private = if let Some((path, identity)) = self.private_studio {
+            use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+            // Only remove a stale socket, never an ordinary file or symlink.
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket())
+                && tokio::net::UnixStream::connect(&path)
+                    .await
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+            {
+                std::fs::remove_file(&path)
+                    .map_err(|_| Error("cannot clear stale Studio socket".into()))?;
+            }
+            let listener = tokio::net::UnixListener::bind(&path)
+                .map_err(|_| Error("cannot bind private Studio socket".into()))?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|_| Error("cannot protect Studio socket".into()))?;
+            let routes: Router = admin::routes::<S>()
+                .layer(DefaultBodyLimit::max(constants::MAX_HTTP_BODY))
+                .with_state(HttpState {
+                    app: app.clone(),
+                    identity,
+                    settings: self.http.clone(),
+                    slack_connections: Arc::default(),
+                });
+            Some((listener, routes))
+        } else {
+            None
+        };
         let router = router_with_connections(app.clone(), self.identity, self.http, resolved)?;
         let startup_delivery = slack_delivery.clone();
         crate::observability::spawn_blocking(move || {
@@ -1297,6 +1329,8 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
         .await
         .map_err(|_| Error("API startup worker failed".into()))??;
         let (stop, mut stop_rx) = tokio::sync::watch::channel(false);
+        #[cfg(unix)]
+        let mut private_stop = stop_rx.clone();
         let mut http_stop = stop_rx.clone();
         let serving = async move {
             axum::serve(listener, router)
@@ -1305,6 +1339,21 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
                 })
                 .await
                 .map_err(|_| Error("API listener failed".into()))
+        };
+        #[cfg(unix)]
+        let serving = async move {
+            let Some((listener, routes)) = private else {
+                return serving.await;
+            };
+            let studio = async move {
+                axum::serve(listener, routes)
+                    .with_graceful_shutdown(async move {
+                        let _ = private_stop.changed().await;
+                    })
+                    .await
+                    .map_err(|_| Error("private Studio listener failed".into()))
+            };
+            tokio::try_join!(serving, studio).map(|_| ())
         };
         let socket = async move {
             let mut sessions: futures_util::stream::FuturesUnordered<_> = sockets

@@ -11,6 +11,7 @@ dependencies = [
  "agent360-storage",
  "axum",
  "futures-util",
+ "getrandom 0.4.3",
  "hmac",
  "opentelemetry",
  "opentelemetry-otlp",
@@ -50,19 +51,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
-]
-
-[[package]]
-name = "agent360-echo-agent"
-version = "0.1.0"
-dependencies = [
- "agent360-core",
- "agent360-providers",
- "agent360-runtime",
- "agent360-sdk",
- "agent360-storage",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -141,15 +129,6 @@ version = "0.1.0"
 dependencies = [
  "agent360-core",
  "agent360-sdk",
-]
-
-[[package]]
-name = "agent360-workflow-lab"
-version = "0.1.0"
-dependencies = [
- "agent360-sdk",
- "agent360-storage",
- "serde_json",
 ]
 
 [[package]]
