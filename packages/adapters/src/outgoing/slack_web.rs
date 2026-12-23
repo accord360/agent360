@@ -392,7 +392,9 @@ impl SlackDelivery for SlackWebDelivery {
         message: &SlackMessage,
         status: agent360_core::RunStatus,
     ) -> Result<()> {
-        self.finish_status(message, status)
+        agent360_core::telemetry::observe(agent360_core::telemetry::SLACK_STATUS, || {
+            self.finish_status(message, status)
+        })
     }
     fn finish_progress_with_reason(
         &self,
@@ -400,7 +402,9 @@ impl SlackDelivery for SlackWebDelivery {
         status: agent360_core::RunStatus,
         reason: Option<agent360_core::StopReason>,
     ) -> Result<()> {
-        self.finish_status_reason(message, status, reason)
+        agent360_core::telemetry::observe(agent360_core::telemetry::SLACK_STATUS, || {
+            self.finish_status_reason(message, status, reason)
+        })
     }
     fn deliver_reply(&self, message: &SlackMessage, content: &Value, id: &str) -> Result<()> {
         self.reply_with_status(message, content, id)

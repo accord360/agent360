@@ -6,6 +6,77 @@ x-gtm-agents-build: &gtm-agents-build
   dockerfile: apps/examples/gtm-agents/Dockerfile
 
 services:
+  telemetry-init:
+    profiles: [gtm-agents, full, slack-tunnel]
+    image: postgres:17-bookworm
+    network_mode: none
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        umask 077
+        if ! test -s /telemetry-key/password; then
+          od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]' > /telemetry-key/tmp
+          test "$$(wc -c < /telemetry-key/tmp)" -eq 64
+          chown 65532:65532 /telemetry-key/tmp
+          mv /telemetry-key/tmp /telemetry-key/password
+        fi
+    volumes: [telemetry-key:/telemetry-key]
+    restart: "no"
+
+  victoria-logs:
+    profiles: [gtm-agents, full]
+    image: victoriametrics/victoria-logs:v1.53.0
+    depends_on:
+      telemetry-init:
+        condition: service_completed_successfully
+    command:
+      - -storageDataPath=/data
+      - -retentionPeriod=${AGENT360_TELEMETRY_RETENTION:-7d}
+      - -httpAuth.username=agent360
+      - -httpAuth.password=file:///telemetry-key/password
+      - -memory.allowedBytes=96MiB
+    networks: [telemetry]
+    volumes:
+      - victoria-logs-data:/data
+      - telemetry-key:/telemetry-key:ro
+    restart: unless-stopped
+
+  victoria-traces:
+    profiles: [gtm-agents, full]
+    image: victoriametrics/victoria-traces:v0.12.1
+    depends_on:
+      telemetry-init:
+        condition: service_completed_successfully
+    command:
+      - -storageDataPath=/data
+      - -retentionPeriod=${AGENT360_TELEMETRY_RETENTION:-7d}
+      - -httpAuth.username=agent360
+      - -httpAuth.password=file:///telemetry-key/password
+      - -memory.allowedBytes=96MiB
+    networks: [telemetry]
+    volumes:
+      - victoria-traces-data:/data
+      - telemetry-key:/telemetry-key:ro
+    restart: unless-stopped
+
+  victoria-metrics:
+    profiles: [gtm-agents, full]
+    image: victoriametrics/victoria-metrics:v1.148.0
+    depends_on:
+      telemetry-init:
+        condition: service_completed_successfully
+    command:
+      - -storageDataPath=/data
+      - -retentionPeriod=${AGENT360_TELEMETRY_RETENTION:-7d}
+      - -httpAuth.username=agent360
+      - -httpAuth.password=file:///telemetry-key/password
+      - -memory.allowedBytes=96MiB
+    networks: [telemetry]
+    volumes:
+      - victoria-metrics-data:/data
+      - telemetry-key:/telemetry-key:ro
+    restart: unless-stopped
+
   example-gtm-agents-postgres:
     profiles: [gtm-agents, full, slack-tunnel]
     image: postgres:17-bookworm
@@ -30,6 +101,8 @@ services:
     build: *gtm-agents-build
     command: [start-api, "0.0.0.0:3600", --slack-mode, "${AGENT360_GTM_AGENTS_SLACK_MODE:-http}"]
     depends_on:
+      telemetry-init:
+        condition: service_completed_successfully
       example-gtm-agents-postgres:
         condition: service_healthy
         restart: true
@@ -38,6 +111,14 @@ services:
       AGENT360_EXAMPLE_RUN_TIMEOUT_MS: "${AGENT360_EXAMPLE_RUN_TIMEOUT_MS:-120000}"
       AGENT360_EXAMPLE_MODEL: "${AGENT360_EXAMPLE_MODEL:-gemini-3.1-flash-lite}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      AGENT360_TRACE_CAPACITY: "${AGENT360_TRACE_CAPACITY:-20000}"
+      AGENT360_VICTORIA: "1"
+      OTEL_SERVICE_NAME: agent360-gtm
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://victoria-logs:9428/insert/opentelemetry/v1/logs
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://victoria-traces:10428/insert/opentelemetry/v1/traces
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: http://victoria-metrics:8428/opentelemetry/v1/metrics
+      OTEL_METRIC_EXPORT_INTERVAL: "10000"
+      OTEL_EXPORTER_OTLP_TIMEOUT: "2000"
       AGENT360_GTM_PRIVATE_STUDIO: "1"
       AGENT360_EXAMPLE_STUDIO_TOKEN: "${AGENT360_EXAMPLE_STUDIO_TOKEN:-}"
       AGENT360_EXAMPLE_TOKEN: "${AGENT360_EXAMPLE_TOKEN:-agent360-local-demo-only}"
@@ -54,9 +135,11 @@ services:
     ports:
       - "127.0.0.1:${AGENT360_GTM_AGENTS_API_PORT:-8000}:3600"
     volumes:
+      - telemetry-key:/telemetry-key:ro
       - gtm-studio-state:/studio-state
       - gtm-studio-ipc:/studio-ipc
     networks:
+      telemetry: {}
       database: {}
       edge:
         # Existing ngrok containers keep their original upstream until recreated.
@@ -79,6 +162,7 @@ services:
         condition: service_healthy
     environment:
       AGENT360_SOURCE_PROJECT: gtm-agents-demo
+      AGENT360_GATEWAY_LOGS: "1"
       AGENT360_STUDIO_LABEL: GTM Agents
       AGENT360_PUBLIC_API: http://127.0.0.1:${AGENT360_GTM_AGENTS_API_PORT:-8000}
       HOST: 0.0.0.0
@@ -153,6 +237,11 @@ services:
     restart: "no"
 
 networks:
+  telemetry:
+    internal: true
+    ipam:
+      config:
+        - subnet: "${AGENT360_TELEMETRY_SUBNET:-10.245.222.48/28}"
   database:
     internal: true
   edge:
@@ -160,6 +249,10 @@ networks:
   database-client:
 
 volumes:
+  telemetry-key:
+  victoria-logs-data:
+  victoria-traces-data:
+  victoria-metrics-data:
   postgres-data:
   gtm-studio-ipc:
   gtm-studio-state:

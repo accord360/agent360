@@ -4,6 +4,23 @@ Studio is a separate React application in [apps/studio-web](../apps/studio-web).
 It connects to one configured application server. Runs and PostgreSQL connections
 belong to that server. Closing the browser does not stop a run.
 
+## Navigation and diagnostics
+
+Dashboard lives at `/`. Browse `/agents`, `/workflows`, `/steps`, `/tools`,
+`/triggers` or `/triggered-workflows`. Component links use `component`, `tab`,
+`step` and `q` search parameters. Open `/runs` or bookmark `/runs/<runId>`
+with optional `?view=operations` or `?view=events`. Old root bookmarks with
+a category, component or `#runs` migrate after sign-in. An unknown URL returns
+a 404 page with a link to Dashboard.
+
+TanStack Start uses the shared `src/routes/_studio.tsx` session layout.
+Feature UI and its styles live under `src/components`. Use `src/api` for
+typed calls and server functions. Only the server gateway owns the session
+map, origin checks and application transport. Keep source access helpers
+in server-only modules. Vite regenerates the router tree.
+
+See [observability](OBSERVABILITY.md) for Dashboard metrics and run diagnostics.
+
 ## GTM Compose sign-in
 
 Start either [GTM Compose profile](../README.md#gtm-compose-profiles).
@@ -264,7 +281,8 @@ common credential patterns. Pattern checks cannot identify every secret.
 
 Each accepted root event gets a trace. Distinct messages in one thread have
 separate roots. Retries and resumes use persisted correlation. Trusted upstream
-context is linked. Use **Runs & traces** to inspect local spans. Set
+context is linked. GTM Compose uses the private Victoria services.
+For an application without these services, use **Runs & traces** to inspect local spans. Set
 AGENT360_TRACE_CAPACITY from 0 (off) to 100000 spans. Restart or eviction may
 leave only the durable run record.
 

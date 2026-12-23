@@ -4,6 +4,10 @@ use agent360_sdk::{AgentContext, Error, ModelProvider, ModelRequest, ModelRespon
 /// Qualifies leads and recommends a sales follow-up.
 #[agent360_sdk::agent]
 pub(crate) fn gtm(input: String, context: &AgentContext<'_>) -> Result<String> {
+    if let Some(answer) = super::follow_up::answer(&input, context.invocation) {
+        context.invocation.check_control()?;
+        return agent360_sdk::observe(agent360_sdk::telemetry::operation::POLICY, || Ok(answer));
+    }
     context.complete(&input)
 }
 
@@ -21,7 +25,7 @@ impl ModelProvider for GtmFixture {
                 if !intake.qualifying {
                     return Ok(ModelResponse::text(
                         &request.model,
-                        "Offline GTM demo. I can qualify a lead from a company name, seat count and monthly USD budget. The demo uses a local pricing example. Open-ended chat requires the Gemini provider.",
+                        "Offline GTM demo. To qualify a lead, please share the company name, seat count and monthly USD budget. The demo uses a local pricing example. Open-ended chat requires the Gemini provider.",
                     ));
                 }
                 let Some(lead) = intake.lead() else {
@@ -59,6 +63,7 @@ pub(crate) fn build(
         .shared_tool(qualification)
         .build()?;
     let mut registration = gtm::register(agent.into_options());
+    registration.agent_mut().policy.thread_scoped_history = true;
     registration.agent_mut().name = "GTM Bot".into();
     Ok(MessageAgent::new(registration)
         .surface((crate::constants::WEB.into(), ChatSurface::Web))

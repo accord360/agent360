@@ -200,12 +200,12 @@ pub fn execute_report_with_context(
                 None,
             );
             let response = {
-                let mut signal = execution.child(telemetry::MODEL);
-                let result = provider.complete(&request)?;
-                invocation.check_control()?;
-                result.validate(provider.descriptor().id)?;
-                signal.success();
-                result
+                telemetry::observe_model(telemetry::MODEL, |_| {
+                    let result = provider.complete(&request)?;
+                    invocation.check_control()?;
+                    result.validate(provider.descriptor().id)?;
+                    Ok(result)
+                })?
             };
             let calls: Vec<_> = response
                 .content
@@ -227,15 +227,23 @@ pub fn execute_report_with_context(
             // Validate the full batch before performing the first effect.
             let mut indices = Vec::new();
             for (id, name, arguments) in &calls {
+                let mut check = execution.child(telemetry::TOOL_VALIDATE);
                 if !seen_ids.insert(id.clone()) {
+                    check.reason(telemetry::Reason::ToolDuplicate);
                     return Err(Error("duplicate tool call ID".into()));
                 }
                 let index = request
                     .tools
                     .iter()
                     .position(|t| t.name == *name)
-                    .ok_or_else(|| Error(format!("unknown tool: {name}")))?;
-                tools[index].validate_input(arguments)?;
+                    .ok_or_else(|| {
+                        check.reason(telemetry::Reason::ToolUnknown);
+                        Error(format!("unknown tool: {name}"))
+                    })?;
+                tools[index]
+                    .validate_input(arguments)
+                    .inspect_err(|_| check.reason(telemetry::Reason::ToolInvalid))?;
+                check.success();
                 indices.push(index);
             }
             request.messages.push(response.assistant_message());
@@ -243,7 +251,11 @@ pub fn execute_report_with_context(
                 invocation.check_control()?;
                 emit(AgentPhase::ToolStarted, Some(&name));
                 let mut signal = execution.child(telemetry::TOOL);
+                let _scope = signal.enter_context();
                 let result = tools[index].invoke_with_context(arguments.clone(), invocation);
+                if result.is_err() {
+                    signal.reason(telemetry::Reason::ToolFailed);
+                }
                 emit(
                     if result.is_ok() {
                         AgentPhase::ToolSucceeded
@@ -267,6 +279,7 @@ pub fn execute_report_with_context(
                     .push(Message::tool_result(id, name, output));
             }
         }
+        execution.reason(telemetry::Reason::CallLimit);
         Err(Error("model call limit reached".into()))
     })();
     let result = match invocation.check_control() {

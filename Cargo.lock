@@ -10,6 +10,7 @@ dependencies = [
  "agent360-core",
  "agent360-storage",
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "getrandom 0.4.3",
  "hmac",

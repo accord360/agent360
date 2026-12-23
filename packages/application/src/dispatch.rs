@@ -148,6 +148,8 @@ pub struct AgentPolicy {
     pub optional_surfaces: BTreeSet<String>,
     pub allowed_subagents: BTreeSet<String>,
     pub short_term_messages: usize,
+    /// Keep only the contiguous history of successful private turns from this origin.
+    pub thread_scoped_history: bool,
     pub tool_history: ToolHistoryPolicy,
     pub long_term: Option<LongTermMemory>,
     pub strategy: AgentStrategy,
@@ -165,6 +167,7 @@ impl Default for AgentPolicy {
             optional_surfaces: BTreeSet::new(),
             allowed_subagents: BTreeSet::new(),
             short_term_messages: 0,
+            thread_scoped_history: false,
             tool_history: ToolHistoryPolicy::default(),
             long_term: None,
             strategy: AgentStrategy::DefaultLoop,
@@ -915,7 +918,9 @@ impl<S: RunStore> Application<'_, S> {
         } else {
             vec![]
         };
-        signal.outcome(if run.status == RunStatus::Succeeded {
+        signal.outcome(if run.status == RunStatus::Queued {
+            telemetry::QUEUED
+        } else if run.status == RunStatus::Succeeded {
             telemetry::SUCCESS
         } else if run.status == RunStatus::Cancelled {
             telemetry::CANCELLED
@@ -1143,6 +1148,38 @@ impl<S: RunStore> Application<'_, S> {
                     .rev()
                     .take(policy.short_term_messages)
                     .collect();
+                if policy.thread_scoped_history && context.explicit_reply {
+                    // History is newest first. A linked surface, an unfinished turn or an
+                    // unavailable record is a boundary, never a reason to use older facts.
+                    let mut verified = BTreeSet::new();
+                    let keep = history
+                        .iter()
+                        .take_while(|item| {
+                            let run_id = match item {
+                                ConversationHistory::Message { message } => &message.run_id,
+                                ConversationHistory::Tool { run_id, .. } => run_id,
+                            };
+                            if run_id == &context.run_id || verified.contains(run_id) {
+                                return true;
+                            }
+                            let Ok(previous) = self.graph_run(run_id) else {
+                                return false;
+                            };
+                            let origin = &previous.context;
+                            previous.status == RunStatus::Succeeded
+                                && origin.explicit_reply
+                                && !origin.shared_reply
+                                && origin.caller == context.caller
+                                && origin.user_id == context.user_id
+                                && origin.conversation == context.conversation
+                                && origin.addressed_agent == context.addressed_agent
+                                && origin.reply_surface == context.reply_surface
+                                && origin.reply_thread == context.reply_thread
+                                && verified.insert(run_id.clone())
+                        })
+                        .count();
+                    history.truncate(keep);
+                }
                 history.reverse();
                 // Avoid including controls, tokens or a duplicate UI tree in the agent prompt.
                 for item in &mut history {
@@ -1277,6 +1314,7 @@ impl<S: RunStore> Application<'_, S> {
                     serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?
                 } else {
                     let mut model_signal = execution.child(telemetry::MODEL);
+                    let _model_scope = model_signal.enter_context();
                     let response=self.providers.get(provider).ok_or_else(||Error("router provider missing".into()))?.complete(&ModelRequest{control:context.control.clone(),
                         model:model.clone(),messages:vec![Message::text(Role::System,format!("{}\nSelect one allowed agent and selected context as JSON: {:?}", component.agent.as_ref().map(|agent| agent.instructions.as_str()).unwrap_or(""), policy.allowed_subagents)),Message::text(Role::User,selected)],tools:vec![],options: Default::default(), extensions:Value::Null})?;
                     let text = response

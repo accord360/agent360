@@ -55,7 +55,15 @@ impl SlackAdapter {
         };
         for reply in &result.messages {
             if reply.author != verified_caller.id() {
-                delivery.deliver_reply(&message, &reply.content, &reply.id)?;
+                let mut signal = app
+                    .run_trace_context(&result.run.id)
+                    .map(|parent| telemetry::Operation::continue_from(telemetry::REPLY, &parent))
+                    .unwrap_or_else(|| telemetry::Operation::start(telemetry::REPLY));
+                let _scope = signal.enter_context();
+                delivery
+                    .deliver_reply(&message, &reply.content, &reply.id)
+                    .inspect_err(|e| signal.reason(telemetry::Reason::from_error(e)))?;
+                signal.success();
             }
         }
         if let Err(_error) = delivery.finish_progress_with_reason(

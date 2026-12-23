@@ -56,5 +56,6 @@ pub mod prelude {
 }
 
 pub use agent360_core::telemetry::vocabulary as telemetry;
+pub use agent360_core::telemetry::{Reason as DiagnosticReason, observe, policy_fallback};
 
 pub use sequence::{IsolatedStep, StepDefinition, TypedIsolatedStep};

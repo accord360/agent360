@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Presentation } from "../src/ReactChat";
+import { Presentation } from "../src/components/agents/ReactChat";
 const value = {
   root: {
     kind: "Card",

@@ -67,6 +67,7 @@ impl StudioAccess {
 }
 pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
     Router::new()
+        .route("/v1/admin/harness-metrics", get(harness_metrics::<S>))
         .route("/v1/admin/runs", get(runs::<S>))
         .route("/v1/admin/runs/{id}/trace", get(trace::<S>))
         .route("/v1/admin/runs/{id}/events", get(history_stream::<S>))
@@ -659,6 +660,16 @@ impl RunSearch {
                 .is_none_or(|end| run["created_ms"].as_u64().is_some_and(|t| t < end))
     }
 }
+async fn harness_metrics<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+) -> Reply {
+    let a = access(&state, &headers)?;
+    if !a.traces || a.components.is_some() {
+        return Err(forbidden());
+    }
+    Ok(Json(crate::observability::victoria::dashboard().await))
+}
 async fn runs<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
     headers: HeaderMap,
@@ -668,15 +679,18 @@ async fn runs<S: RunStore + 'static>(
     if !a.traces || a.components.is_some() {
         return Err(forbidden());
     }
-    query(move || {
+    let Json(mut data) = query(move || {
         let offset = page.offset.unwrap_or(0);
         let limit = page.limit.unwrap_or(100).clamp(1, 200);
-        let runs = state
+        let mut runs = state
             .app
             .search_studio_runs(&a.caller, offset, limit, |r| page.matches(r))?;
+        crate::observability::diagnostics(&mut runs);
         Ok(json!({"next":(runs.len()==limit).then(||offset.saturating_add(limit)),"runs":runs}))
     })
-    .await
+    .await?;
+    crate::observability::victoria::page(&mut data).await;
+    Ok(Json(data))
 }
 // Aggregate only the retained signals of the already authorized trace.
 fn retained_metrics(signals: &[agent360_core::telemetry::Signal]) -> serde_json::Value {
@@ -747,7 +761,7 @@ async fn trace<S: RunStore + 'static>(
     if !a.traces || a.components.is_some() {
         return Err(forbidden());
     }
-    query(move || {
+    let Json(mut data)=query(move || {
         let (ctx, mut result) = state.app.studio_trace(&a.caller, &id)?;
         let mut signals = ctx
             .as_ref()
@@ -785,6 +799,7 @@ async fn trace<S: RunStore + 'static>(
             }
             result["steps"] = Value::Object(steps);
         }
+        crate::observability::diagnostics(std::slice::from_mut(&mut result));
         result["metrics"] = retained_metrics(&signals);
         result["logs"] = signals
             .iter()
@@ -793,14 +808,19 @@ async fn trace<S: RunStore + 'static>(
                     "event": agent360_core::telemetry::vocabulary::event::COMPLETED,
                     "time_ms":s.started_ms.saturating_add((s.duration_seconds * 1000.0) as u64),
                     "run_id":s.run_id, "span_id":s.context.span_id, "trace_id":s.context.trace_id,
-                    "operation":s.operation, "outcome":s.outcome, "trigger":s.trigger
+                    "operation":s.operation, "outcome":s.outcome, "reason":s.reason, "trigger":s.trigger
                 })
             })
             .collect::<serde_json::Value>();
         result["spans"] = json!(signals);
         Ok(result)
     })
-    .await
+    .await?;
+    crate::observability::victoria::enrich(&mut data).await;
+    if data["stores"]["spans"].as_u64().unwrap_or_default() > 0 {
+        data["metrics"] = crate::observability::victoria::measurements(&data["spans"]);
+    }
+    Ok(Json(data))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -971,6 +991,7 @@ mod tests {
 fn retained_measurements_group_only_bounded_dimensions() {
     use agent360_core::telemetry::{self, Signal, TraceContext};
     let sample = Signal {
+        reason: None,
         started_ms: 0,
         run_id: Some("private-run".into()),
         trigger: None,

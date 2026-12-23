@@ -1,3 +1,4 @@
+mod follow_up;
 pub(crate) mod gtm;
 pub(crate) mod hr;
 mod lead_intake;

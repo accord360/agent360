@@ -1,0 +1,84 @@
+import { useEffect, useState } from "react";
+import { api, type Detail, type Rights } from "../../api";
+import { TestPanel } from "./TestPanel";
+import { StepTest } from "../workflows/StepTest";
+export function ComponentTest({
+  detail,
+  rights,
+}: {
+  detail: Detail;
+  rights: Rights;
+}) {
+  const [modelError, setModelError] = useState("");
+  const [model, setModel] = useState<Detail>();
+  const { kind, id } = detail.component;
+  useEffect(() => {
+    let current = true;
+    if (kind === "agent" && detail.model && rights.execute)
+      api<Detail>({ action: "detail", key: "model/" + id })
+        .then((d) => {
+          if (current) setModel(d);
+        })
+        .catch(() => {
+          if (current)
+            setModelError(
+              "Direct model testing is unavailable. Check model access and reload.",
+            );
+        });
+    return () => {
+      current = false;
+    };
+  }, [detail, rights.execute]);
+  if (kind === "step") return <StepTest detail={detail} />;
+  function panel(d: Detail) {
+    const type = d.component.kind,
+      sample = d.test_input;
+    const disabledReason = !rights.execute
+      ? "Execute permission required."
+      : sample == null
+        ? type === "workflow"
+          ? "Only approved pure workflows without approvals or external calls can run here."
+          : "This component is not enabled for isolated testing or your access is limited."
+        : undefined;
+    return (
+      <TestPanel
+        kind={type}
+        disabledReason={disabledReason}
+        initialInput={
+          typeof sample === "string"
+            ? sample
+            : JSON.stringify(sample ?? {}, null, 2)
+        }
+        onRun={async (input) =>
+          (
+            await api<{ output: unknown }>({
+              action: "test-component",
+              key: type + "/" + id,
+              base: d.generation,
+              config: { input },
+            })
+          ).output
+        }
+      />
+    );
+  }
+  return (
+    <>
+      {kind === "agent" && (
+        <p>
+          Agent tests use published instructions and enabled tools. Direct model
+          tests send the input alone. Both may use the configured provider and
+          incur charges. No chat message is posted.
+        </p>
+      )}
+      {panel(detail)}
+      {modelError && <p role="alert">{modelError}</p>}
+      {model && (
+        <>
+          <h3>Selected model · {detail.model}</h3>
+          {panel(model)}
+        </>
+      )}
+    </>
+  );
+}

@@ -1251,3 +1251,59 @@ fn callback_discards_result_when_deadline_expires_during_execution() {
     );
     assert_eq!(invoked.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn gemini_parse_diagnostics_keep_correlation_and_exclude_payloads() {
+    use telemetry::*;
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<Signal>>);
+    impl TelemetrySink for Capture {
+        fn record(&self, signal: Signal) {
+            self.0.lock().unwrap().push(signal)
+        }
+    }
+    let sink = Arc::new(Capture::default());
+    assert!(install(sink.clone()).is_ok());
+    for (finish, reason) in [
+        ("STOP", None),
+        ("OTHER", Some(Reason::GeminiFinishOther)),
+        (
+            "MALFORMED_FUNCTION_CALL",
+            Some(Reason::GeminiMalformedFunctionCall),
+        ),
+        (
+            "UNEXPECTED_TOOL_CALL",
+            Some(Reason::GeminiUnexpectedToolCall),
+        ),
+    ] {
+        let mut body = answer("gemini");
+        body["candidates"][0]["finishReason"] = json!(finish);
+        body["candidates"][0]["content"]["parts"][0]["text"] = json!("private-payload");
+        let server = Server::new(vec![(200, body)]);
+        let ctx = TraceContext::fresh();
+        let _guard = ctx.enter();
+        let result = provider("gemini", server.config.clone()).complete(&request());
+        assert_eq!(result.is_ok(), reason.is_none());
+        if finish == "MALFORMED_FUNCTION_CALL" {
+            assert_eq!(
+                result.as_ref().unwrap_err().detail,
+                Some("malformed_function_call")
+            );
+        }
+        let signals = sink.0.lock().unwrap();
+        let matching: Vec<_> = signals
+            .iter()
+            .filter(|s| s.context.trace_id == ctx.trace_id)
+            .collect();
+        assert!(
+            matching
+                .iter()
+                .any(|s| s.operation == PROVIDER_HTTP && s.outcome == SUCCESS)
+        );
+        assert!(matching.iter().any(|s| s.operation == PROVIDER_PARSE
+            && s.reason == reason
+            && s.parent_span_id.as_ref() == Some(&ctx.span_id)));
+        let encoded = serde_json::to_string(&matching).unwrap();
+        assert!(!encoded.contains("private-payload") && !encoded.contains("offline-secret"));
+    }
+}

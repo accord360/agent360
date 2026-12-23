@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { execute } from "../src/gateway.server";
+import { execute } from "../src/api/gateway.server";
 
 test("offline and limited connections isolate sessions, stale replies and source writes", async () => {
   const env = { ...process.env };

@@ -246,41 +246,16 @@ small,
     flex-wrap: wrap;
   }
 }
-.turn,
-.span-row {
+.turn {
   display: grid;
   grid-template-columns: minmax(110px, 18%) 1fr auto;
   align-items: center;
   gap: 12px;
   margin: 10px 0;
 }
-.span-row {
-  grid-template-columns: minmax(120px, 32%) 1fr 72px;
-  font-size: 13px;
-  line-height: 1.45;
-}
-.track {
-  height: 12px;
-  position: relative;
-  background: var(--a360-muted-surface);
-  border-radius: 4px;
-}
-.track i {
-  position: absolute;
-  height: 100%;
-  min-width: 3px;
-  border-radius: 4px;
-}
-.span-row small {
-  text-align: right;
-}
 @media (max-width: 600px) {
   .turn {
     grid-template-columns: 1fr;
-  }
-  .span-row {
-    gap: 5px;
-    grid-template-columns: 110px 1fr 58px;
   }
 }
 .brand img {

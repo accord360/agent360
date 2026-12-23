@@ -138,5 +138,6 @@ pub(crate) mod tests {
 }
 
 mod otel;
-pub(crate) use otel::recent;
+pub(crate) mod victoria;
 pub use otel::{TelemetryGuard, start_telemetry};
+pub(crate) use otel::{diagnostics, recent};

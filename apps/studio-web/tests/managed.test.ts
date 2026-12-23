@@ -1,4 +1,4 @@
-import { execute } from "../src/gateway.server";
+import { execute } from "../src/api/gateway.server";
 import { expect, test } from "bun:test";
 import { controlPlane, type Project, type Deployment } from "../src/managed";
 import type { Component } from "../src/api";

@@ -11,6 +11,7 @@ struct Histogram {
 }
 #[derive(Default)]
 struct State {
+    reasons: BTreeMap<(&'static str, &'static str, Reason), u64>,
     operations: BTreeMap<(&'static str, &'static str), Histogram>,
     inflight: BTreeMap<&'static str, u64>,
     retries: BTreeMap<&'static str, u64>,
@@ -22,9 +23,19 @@ pub(super) fn global() -> &'static Metrics {
     static METRICS: OnceLock<Metrics> = OnceLock::new();
     METRICS.get_or_init(Metrics::default)
 }
-pub(crate) fn operation(name: &str) -> &'static str {
+pub fn operation(name: &str) -> &'static str {
     // Callers can define arbitrary operation names. Only this fixed vocabulary becomes labels.
     [
+        POLICY,
+        PROVIDER_HTTP,
+        PROVIDER_PARSE,
+        TOOL_VALIDATE,
+        SLACK_QUEUE,
+        SLACK_STATUS,
+        SLACK_WORK,
+        REPLY,
+        ADMIN,
+        RETRY,
         RUN,
         WORKFLOW,
         STEP,
@@ -57,11 +68,13 @@ pub(crate) fn operation(name: &str) -> &'static str {
     .find(|known| *known == name)
     .unwrap_or("other")
 }
-pub(crate) fn outcome(name: &str) -> &'static str {
-    [SUCCESS, FAILURE, PAUSED, REJECTED, CANCELLED]
-        .into_iter()
-        .find(|known| *known == name)
-        .unwrap_or("other")
+pub fn outcome(name: &str) -> &'static str {
+    [
+        SUCCESS, FAILURE, PAUSED, REJECTED, CANCELLED, QUEUED, FALLBACK,
+    ]
+    .into_iter()
+    .find(|known| *known == name)
+    .unwrap_or("other")
 }
 impl Metrics {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -77,6 +90,12 @@ impl Metrics {
         let name = operation(signal.operation);
         let inflight = state.inflight.entry(name).or_default();
         *inflight = inflight.saturating_sub(1);
+        if let Some(reason) = signal.reason {
+            *state
+                .reasons
+                .entry((name, outcome(signal.outcome), reason))
+                .or_default() += 1;
+        }
         let histogram = state
             .operations
             .entry((name, outcome(signal.outcome)))
@@ -99,6 +118,10 @@ impl Metrics {
              # HELP agent360_retries_total Scheduled retries.\n# TYPE agent360_retries_total counter\n\
              # HELP agent360_connections Active transport connections.\n# TYPE agent360_connections gauge\n",
         );
+        text.push_str("# HELP agent360_diagnostics_total Classified outcomes.\n# TYPE agent360_diagnostics_total counter\n");
+        for ((operation, outcome, reason), count) in &state.reasons {
+            writeln!(text, r#"agent360_diagnostics_total{{operation="{operation}",outcome="{outcome}",reason="{}"}} {count}"#,reason.code()).unwrap();
+        }
         for ((operation, outcome), histogram) in &state.operations {
             let labels = format!("operation=\"{operation}\",outcome=\"{outcome}\"");
             writeln!(
@@ -134,6 +157,7 @@ impl Metrics {
             )
             .unwrap();
         }
+
         for (metric, values) in [
             ("agent360_operations_in_flight", &state.inflight),
             ("agent360_retries_total", &state.retries),
@@ -149,7 +173,10 @@ impl Metrics {
 pub fn render() -> String {
     global().render()
 }
+
 pub fn retry(name: &'static str) {
+    let mut scheduled = Operation::start(RETRY);
+    scheduled.outcome(QUEUED);
     *global().state().retries.entry(operation(name)).or_default() += 1;
 }
 /// Held only while the WebSocket is alive; cancellation also decrements the gauge.
@@ -176,6 +203,7 @@ mod tests {
     fn histogram_counts_failures_and_bounds_untrusted_labels() {
         let metrics = Metrics::default();
         let mut signal = Signal {
+            reason: None,
             started_ms: 0,
             run_id: None,
             trigger: None,
@@ -203,6 +231,11 @@ mod tests {
         assert!(text.contains("le=\"0.005\"} 0"));
         assert!(text.contains("le=\"0.025\"} 1"));
         assert!(text.contains("agent360_operations_in_flight{operation=\"agent360.http\"} 0"));
+        signal.operation = POLICY;
+        signal.reason = Some(Reason::QualificationMissing);
+        signal.outcome = FALLBACK;
+        metrics.completed(&signal);
+        assert!(metrics.render().contains(r#"agent360_diagnostics_total{operation="agent360.policy",outcome="fallback",reason="qualification_missing"} 1"#));
         signal.operation = "xapp-private-token";
         signal.outcome = "private user input";
         metrics.completed(&signal);

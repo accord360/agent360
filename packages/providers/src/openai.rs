@@ -129,12 +129,12 @@ impl ModelProvider for OpenAiProvider {
         }
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, self.key.bearer(p)?);
-        decode(
-            p,
-            &self
-                .transport
-                .post(&["chat", "completions"], headers, &body, r.control.as_ref())?,
-        )
+        let value =
+            self.transport
+                .post(&["chat", "completions"], headers, &body, r.control.as_ref())?;
+        agent360_core::telemetry::observe_model(agent360_core::telemetry::PROVIDER_PARSE, |_| {
+            decode(p, &value)
+        })
     }
 }
 fn decode(p: &str, v: &Value) -> ModelResult<ModelResponse> {

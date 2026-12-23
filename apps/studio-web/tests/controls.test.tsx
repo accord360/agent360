@@ -4,7 +4,7 @@ import {
   ControlEditor,
   controlIssue,
   type Settings,
-} from "../src/ControlEditor";
+} from "../src/components/workflows/ControlEditor";
 import { stepLibrary } from "../src/stepLibrary";
 function placement(control: Record<string, unknown>) {
   return {

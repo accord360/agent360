@@ -120,11 +120,12 @@ impl ModelProvider for AnthropicProvider {
         let mut headers = HeaderMap::new();
         headers.insert("x-api-key", self.key.header());
         headers.insert("anthropic-version", self.version.clone());
-        decode(
-            &self
-                .transport
-                .post(&["messages"], headers, &body, r.control.as_ref())?,
-        )
+        let value = self
+            .transport
+            .post(&["messages"], headers, &body, r.control.as_ref())?;
+        agent360_core::telemetry::observe_model(agent360_core::telemetry::PROVIDER_PARSE, |_| {
+            decode(&value)
+        })
     }
 }
 fn decode_content(blocks: &[Value]) -> ModelResult<(Vec<ContentBlock>, bool)> {

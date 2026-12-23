@@ -42,7 +42,12 @@ async fn observe_request(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let mut operation = telemetry::Operation::start(telemetry::HTTP);
+    let admin = request.uri().path().starts_with("/v1/admin/");
+    let mut operation = telemetry::Operation::start(if admin {
+        telemetry::ADMIN
+    } else {
+        telemetry::HTTP
+    });
     let trace = operation.context();
     // Always replace this internal propagation header, never trust a caller-supplied value.
     request.headers_mut().insert(
@@ -65,12 +70,25 @@ async fn observe_request(
         "HEAD" => "HEAD",
         _ => "OTHER",
     };
-    let response = operation.in_context(next.run(request)).await;
+    let mut response = operation.in_context(next.run(request)).await;
+    if admin {
+        response.headers_mut().insert(
+            "x-agent360-trace-id",
+            trace.trace_id.parse().expect("generated hex"),
+        );
+    }
     let status = response.status();
     if status.is_success() || status.is_redirection() {
         operation.success();
     } else if status.is_client_error() {
         operation.outcome(telemetry::REJECTED);
+        operation.reason(match status.as_u16() {
+            401 => telemetry::Reason::Unauthorized,
+            403 => telemetry::Reason::Forbidden,
+            _ => telemetry::Reason::HttpClient,
+        });
+    } else {
+        operation.reason(telemetry::Reason::HttpServer);
     }
     operation.span().in_scope(|| {
         tracing::info!(
@@ -1031,7 +1049,23 @@ async fn accept_slack_event<S: RunStore + 'static>(
                     trigger,
                     message,
                 };
-                if !delivery.record_work(work.clone())? {
+                let queue = app
+                    .run_trace_context(&work.run_id)
+                    .map(|parent| {
+                        telemetry::Operation::continue_from(telemetry::SLACK_QUEUE, &parent)
+                    })
+                    .unwrap_or_else(|| telemetry::Operation::start(telemetry::SLACK_QUEUE));
+                let mut queue = queue;
+                let durable = {
+                    let _scope = queue.enter_context();
+                    delivery.record_work(work.clone())?
+                };
+                queue.outcome(if durable {
+                    telemetry::QUEUED
+                } else {
+                    telemetry::SUCCESS
+                });
+                if !durable {
                     let adapter = crate::incoming::api::slack::SlackAdapter {
                         surface: work.surface,
                         trigger: work.trigger,
@@ -1064,6 +1098,11 @@ fn drain_slack<S: RunStore>(
 ) -> Result<()> {
     let mut count = 0;
     for work in delivery.pending_work()? {
+        let mut worker = app
+            .run_trace_context(&work.run_id)
+            .map(|parent| telemetry::Operation::continue_from(telemetry::SLACK_WORK, &parent))
+            .unwrap_or_else(|| telemetry::Operation::start(telemetry::SLACK_WORK));
+        let _scope = worker.enter_context();
         let run = app.graph_run(&work.run_id)?;
         if run.status == agent360_core::RunStatus::WaitingForApproval {
             if delivery
@@ -1073,6 +1112,7 @@ fn drain_slack<S: RunStore>(
                 tracing::warn!("Slack progress cleanup failed");
             }
             request_slack_approvals(app, delivery, &work.message, &run, 0)?;
+            worker.outcome(telemetry::PAUSED);
             continue;
         }
         if matches!(
@@ -1087,6 +1127,9 @@ fn drain_slack<S: RunStore>(
                 continue;
             }
             delivery.finish_work(&work.run_id)?;
+            if run.status == agent360_core::RunStatus::Cancelled {
+                worker.outcome(telemetry::CANCELLED);
+            }
             count += 1;
         } else {
             let caller = app.resolve_surface_user(
@@ -1102,6 +1145,7 @@ fn drain_slack<S: RunStore>(
                 && done.run.status == agent360_core::RunStatus::Succeeded
             {
                 delivery.finish_work(&work.run_id)?;
+                worker.success();
                 count += 1;
             }
         }
@@ -1307,6 +1351,7 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
                 .map_err(|_| Error("cannot protect Studio socket".into()))?;
             let routes: Router = admin::routes::<S>()
+                .layer(axum::middleware::from_fn(observe_request))
                 .layer(DefaultBodyLimit::max(constants::MAX_HTTP_BODY))
                 .with_state(HttpState {
                     app: app.clone(),

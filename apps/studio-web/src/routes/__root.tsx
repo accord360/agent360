@@ -7,8 +7,10 @@ import {
 import { productPalettes, ThemeRoot } from "@accord360/ui";
 import { I18nProvider } from "@accord360/ui/i18n";
 import "../style.css";
+import { NotFound } from "../components/NotFound";
 
 export const Route = createRootRoute({
+  notFoundComponent: NotFound,
   head: () => ({
     links: [
       { rel: "manifest", href: "/site.webmanifest" },

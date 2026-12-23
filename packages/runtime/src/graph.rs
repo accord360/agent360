@@ -224,6 +224,7 @@ impl Session<'_> {
     }
     fn update<T>(&self, edit: impl FnOnce(&mut GraphRun) -> Result<T>) -> Result<T> {
         let mut signal = self.trace.child(telemetry::CHECKPOINT);
+        let _scope = signal.enter_context();
         let mut guard = self
             .state
             .lock()
@@ -496,6 +497,7 @@ fn walk(
             return Err(Error("graph transition limit exceeded".into()));
         }
         let mut step_signal = session.trace.child(telemetry::STEP);
+        let _scope = step_signal.enter_context();
         let node = graph
             .nodes
             .get(&current)
@@ -733,6 +735,7 @@ fn walk(
                         Ok(())
                     })?;
                     if retry {
+                        telemetry::metrics::retry(telemetry::STEP);
                         step_signal.outcome(telemetry::FAILURE);
                         continue;
                     }

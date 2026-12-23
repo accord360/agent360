@@ -49,7 +49,8 @@ def main():
 
         config = profile_config('gtm-agents')
         expected = {'example-gtm-agents-postgres', 'example-gtm-agents-harness',
-                    'example-gtm-agents-studio-web', 'ngrok', 'slack-tunnel-check'}
+                    'example-gtm-agents-studio-web', 'ngrok', 'slack-tunnel-check',
+                    'telemetry-init', 'victoria-traces', 'victoria-logs', 'victoria-metrics'}
         if set(config['services']) != expected:
             raise RuntimeError('Unexpected GTM Compose services')
         full = profile_config('full')
@@ -75,6 +76,13 @@ def main():
                               for name in ['example-gtm-agents-postgres', 'example-gtm-agents-harness']}
         config['services']['example-gtm-agents-postgres']['ports'] = []
         api = config['services']['example-gtm-agents-harness']
+        # No connection to live telemetry or credentials in the isolated persistence test.
+        config['networks'].pop('telemetry')
+        api['networks'].pop('telemetry')
+        api['depends_on'].pop('telemetry-init')
+        api['volumes'] = [v for v in api['volumes'] if v['target'] != '/telemetry-key']
+        api['environment'] = {k:v for k,v in api['environment'].items()
+                              if not k.startswith(('AGENT360_VICTORIA','OTEL_'))}
         api.pop('build', None)
         api['image'] = args.image
         api['ports'] = [{'target': 3600, 'published': str(port), 'host_ip': '127.0.0.1',

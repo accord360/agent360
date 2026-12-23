@@ -1,0 +1,36 @@
+.harness-activity {
+  margin-top: 20px;
+  min-width: 0;
+}
+.metric-scroll {
+  margin-top: 16px;
+  overflow: auto;
+  max-height: 360px;
+}
+.metric-scroll table {
+  width: 100%;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  border-collapse: collapse;
+}
+.metric-scroll :is(td, th) {
+  text-align: left;
+  padding: 9px 12px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--a360-border);
+}
+.metric-scroll tr :is(th, td):nth-child(n + 3) {
+  text-align: right;
+}
+.metric-scroll thead th {
+  position: sticky;
+  top: 0;
+  background: var(--a360-muted-surface);
+}
+.metric-scroll [data-outcome="failure"],
+.metric-scroll [data-outcome="rejected"] {
+  color: var(--a360-danger);
+}
+.metric-scroll [data-outcome="success"] {
+  color: var(--a360-success);
+}

@@ -1030,14 +1030,15 @@ mod tests {
         let store = Arc::new(MemoryRunStore::default());
         let app = Application::from_config(configuration(store, false)?)?;
         let caller = VerifiedCaller::new(DEMO_OWNER)?;
+        connections::slack::bind_fixture(&app, &caller)?;
         let send = |id: &str, thread: &str, text: &str| {
             app.dispatch(
                 agent360_sdk::IncomingEvent {
                     trigger: USER_MESSAGE.into(),
                     event_id: id.into(),
                     target: Some(GTM.into()),
-                    surface: Some(WEB.into()),
-                    thread: Some(thread.into()),
+                    surface: Some(SLACK.into()),
+                    thread: Some(json!([FIXTURE_WORKSPACE, "D1", thread]).to_string()),
                     conversation: None,
                     payload: json!(text),
                 },
@@ -1056,6 +1057,73 @@ mod tests {
                 .unwrap()
                 .to_owned()
         };
+        let capabilities = send("caps", "form", "What can you do?")?;
+        assert!(answer(&capabilities).contains("monthly USD budget"));
+        let qualified = send(
+            "form-1",
+            "form",
+            "Northwind Labs\nSeats - 100\nBudget - 5000 USD",
+        )?;
+        assert!(answer(&qualified).contains("2500"));
+        let accepted = send("form-yes", "form", "Yes please")?;
+        let agenda = answer(&accepted);
+        assert!(
+            agenda.contains("Internal demo agenda for Northwind Labs"),
+            "expected the verified agenda"
+        );
+        assert!(agenda.contains("2500") && agenda.contains("100 seats"));
+        let recap = send("form-recap", "form", "What was the estimate?")?;
+        assert!(answer(&recap).contains("2500"));
+        let conversation = app.conversation(&caller, accepted.conversation.as_deref().unwrap())?;
+        let history = serde_json::to_value(&conversation.history).unwrap();
+        assert_eq!(
+            history
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry["kind"] == "tool")
+                .count(),
+            1
+        );
+        let wrong = VerifiedCaller::new("another-operator")?;
+        assert!(app.conversation(&wrong, &conversation.id).is_err());
+        let isolated_yes = send("form-isolated", "other", "Yes please")?;
+        assert!(!answer(&isolated_yes).contains("2500"));
+        let correction = send("form-change", "form", "What if we need 150 seats?")?;
+        assert!(answer(&correction).contains("reassess"));
+        assert!(!answer(&correction).contains("2500"));
+        let stale = send("form-stale", "form", "Yes please")?;
+        assert!(!answer(&stale).contains("2500"));
+        let negative = send(
+            "form-decline",
+            "small",
+            "Qualify SmallCo: 3 seats and USD 10 monthly budget",
+        )?;
+        assert!(answer(&negative).contains("not qualified"));
+        let review = send("form-review", "small", "Yes, please!")?;
+        assert!(answer(&review).contains("Internal review for SmallCo"));
+        assert!(!answer(&review).contains("demo agenda"));
+        let unrelated = send("new-topic", "small", "What can you do?")?;
+        assert!(!answer(&unrelated).contains("SmallCo"));
+        assert!(!answer(&send("after-topic", "small", "Yes")?).contains("SmallCo"));
+        let linked = send(
+            "form-link",
+            "base",
+            "Qualify Alpine: 20 seats and USD 600 monthly budget",
+        )?;
+        app.link_surface(
+            &caller,
+            linked.conversation.as_deref().unwrap(),
+            SLACK,
+            &json!([FIXTURE_WORKSPACE, "D1", "linked"]).to_string(),
+        )?;
+        assert!(!answer(&send("form-other", "linked", "Yes please")?).contains("Alpine"));
+        let isolated = send(
+            "form-2",
+            "unrelated",
+            "Northwind Labs\nSeats - 100\nBudget - 5000 USD",
+        )?;
+        assert!(answer(&isolated).contains("monthly budget"));
         let first = send("intake-1", "intake", "Qualify Acme")?;
         assert!(answer(&first).contains("seat count"));
         assert!(answer(&first).contains("monthly budget"));

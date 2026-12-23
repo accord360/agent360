@@ -11,7 +11,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { sync, allowed } from "../src/source-sync.server";
+import { sync, allowed } from "../src/api/source-sync.server";
 import type { Command } from "../src/api";
 const token = "fixture-only-developer-12345",
   url = new URL("http://127.0.0.1:3612");
@@ -220,7 +220,7 @@ test("selected historical fields preserve unrelated edits and require an unchang
 });
 test("failed atomic replacement discards staging and leaves the source intact", async () => {
   const fs = await import("node:fs");
-  const { apply } = await import("../src/source-sync.server");
+  const { apply } = await import("../src/api/source-sync.server");
   const original = readFileSync(path, "utf8");
   const files = fs.readdirSync(root + "/src");
   expect(() =>

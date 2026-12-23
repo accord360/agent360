@@ -398,6 +398,35 @@ original DM**. Check for a reply/thread badge rather than only new top-level
 messages. A healthy API or successful direct Gemini call alone does not prove
 Slack event receipt, sender authorization or reply delivery.
 
+## Qualification in a thread
+
+After the bot asks for the company, seat count and monthly USD budget,
+a reply can contain one field per line.
+
+```text
+Northwind Labs
+Seats - 100
+Budget - 5000 USD
+```
+
+With no preceding monthly USD question, use `Monthly budget - 5000 USD`.
+Conflicting figures, non-USD amounts and other billing periods need clarification.
+A complete form proposes a single typed `qualify_lead` call through the configured
+tool registry. The tool supplies the decision and illustrative price. If Gemini
+reports a malformed function call, the agent discards its arguments. It may
+propose a fresh call only on a user turn with confirmed facts and permission.
+It never retries after a tool result.
+
+In a private conversation a short acceptance such as “Yes, please” can
+continue a verified assessment. Qualified leads get an internal demo agenda.
+Other leads get a review plan. A recap quotes only the saved assessment.
+This path makes no provider or tool calls and sends no invitations.
+The short-term window holds eight history entries including tool exchanges.
+A changed request, unrelated topic, missing result or different user or
+thread ends reuse. To update a lead, confirm the company, seat count
+and monthly USD budget together. Inspect [run diagnostics](../../../docs/OBSERVABILITY.md)
+for provider and policy outcomes.
+
 ## Compose
 
 Run from the repository root. In the private root `.env` set

@@ -675,6 +675,20 @@ impl<'a, S: RunStore> Application<'a, S> {
         }
         Ok(results)
     }
+    /// Internal adapter correlation only. Never trust transport-supplied identifiers here.
+    pub fn run_trace_context(&self, id: &str) -> Option<agent360_core::telemetry::TraceContext> {
+        use agent360_core::telemetry;
+        let key = telemetry::propagation_key(&self.settings.application, id);
+        let saved = self
+            .runtime
+            .store()
+            .state_store()?
+            .load(telemetry::TRACE_SCOPE, &key)
+            .ok()??;
+        let ctx: telemetry::TraceContext = serde_json::from_value(saved.value).ok()?;
+        telemetry::TraceContext::parse(&ctx.header())
+    }
+
     pub fn graph_run(&self, id: &str) -> Result<GraphRun> {
         let store = self
             .runtime

@@ -110,29 +110,31 @@ impl Transport {
         body: &Value,
         control: Option<&agent360_core::ExecutionControl>,
     ) -> ModelResult<Value> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| self.error(Kind::Transport))?;
-        runtime.block_on(async {
-            let request = self.post_async(segments, headers, body);
-            tokio::pin!(request);
-            loop {
-                if let Some(control) = control
-                    && let Err(error) = control.check()
-                {
-                    return Err(
-                        self.error(match agent360_core::StopReason::from_error(&error) {
-                            Some(agent360_core::StopReason::Cancelled) => Kind::Cancelled,
-                            _ => Kind::DeadlineExceeded,
-                        }),
-                    );
+        agent360_core::telemetry::observe_model(agent360_core::telemetry::PROVIDER_HTTP, |_| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| self.error(Kind::Transport))?;
+            runtime.block_on(async {
+                let request = self.post_async(segments, headers, body);
+                tokio::pin!(request);
+                loop {
+                    if let Some(control) = control
+                        && let Err(error) = control.check()
+                    {
+                        return Err(self.error(
+                            match agent360_core::StopReason::from_error(&error) {
+                                Some(agent360_core::StopReason::Cancelled) => Kind::Cancelled,
+                                _ => Kind::DeadlineExceeded,
+                            },
+                        ));
+                    }
+                    tokio::select! {
+                        result = &mut request => return result,
+                        _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                    }
                 }
-                tokio::select! {
-                    result = &mut request => return result,
-                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-                }
-            }
+            })
         })
     }
     async fn post_async(

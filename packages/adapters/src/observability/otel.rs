@@ -69,19 +69,25 @@ pub fn start_telemetry() -> Result<TelemetryGuard> {
         return Err(Error("AGENT360_TRACE_CAPACITY must be 0..100000".into()));
     }
     let mut guard = TelemetryGuard(None);
-    let export = if std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").is_ok_and(|s| !s.trim().is_empty())
+    let export = if super::victoria::enabled()
+        || std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").is_ok_and(|s| !s.trim().is_empty())
     {
+        use opentelemetry_otlp::WithHttpConfig;
+        let headers = super::victoria::headers()?;
         let resource = Resource::builder().build();
         let spans = opentelemetry_otlp::SpanExporter::builder()
             .with_http()
+            .with_headers(headers.clone())
             .build()
             .map_err(unavailable)?;
         let records = opentelemetry_otlp::LogExporter::builder()
             .with_http()
+            .with_headers(headers.clone())
             .build()
             .map_err(unavailable)?;
         let measures = opentelemetry_otlp::MetricExporter::builder()
             .with_http()
+            .with_headers(headers.clone())
             .build()
             .map_err(unavailable)?;
         let traces = SdkTracerProvider::builder()
@@ -119,6 +125,7 @@ pub fn start_telemetry() -> Result<TelemetryGuard> {
         None
     };
     if capacity > 0 || export.is_some() {
+        tracing::info!(target:"agent360",capacity,otlp=export.is_some(),"trace recording configured");
         let bridge = Arc::new(Bridge {
             capacity,
             export,
@@ -144,6 +151,36 @@ pub(crate) fn recent(trace_id: &str) -> Vec<Signal> {
         .cloned()
         .collect()
 }
+/// One bounded pass for an authorized page. Prefer the most specific diagnostic.
+pub(crate) fn diagnostics(rows: &mut [serde_json::Value]) {
+    use agent360_core::telemetry as t;
+    let Some(bridge) = BRIDGE.get() else { return };
+    let Ok(signals) = bridge.signals.lock() else {
+        return;
+    };
+    let mut issues = std::collections::HashMap::new();
+    for s in signals.iter() {
+        let Some(reason) = s.reason else { continue };
+        let rank = match (s.operation, s.outcome) {
+            (t::PROVIDER_PARSE, _) => 5,
+            (t::PROVIDER_HTTP, _) => 4,
+            (t::TOOL | t::TOOL_VALIDATE | t::DELIVERY | t::REPLY | t::MODEL, _) => 3,
+            (_, t::FALLBACK) => 2,
+            _ => continue,
+        };
+        let entry = issues
+            .entry(s.context.trace_id.as_str())
+            .or_insert((rank, s, reason));
+        if entry.0 <= rank {
+            *entry = (rank, s, reason);
+        }
+    }
+    for row in rows {
+        if let Some((_, s, reason)) = row["trace_id"].as_str().and_then(|id| issues.get(id)) {
+            row["diagnostic"] = serde_json::json!({"operation":s.operation,"reason":reason,"outcome":s.outcome,"span":s.context.span_id});
+        }
+    }
+}
 impl TelemetrySink for Bridge {
     fn record(&self, s: Signal) {
         if let Some(export) = &self.export {
@@ -155,6 +192,7 @@ impl TelemetrySink for Bridge {
             if signals.len() == self.capacity {
                 signals.pop_front();
             }
+
             signals.push_back(s)
         }
     }
@@ -204,7 +242,15 @@ impl Export {
         if let Some(kind) = s.trigger {
             log.add_attribute(attribute::TRIGGER_KIND, kind)
         }
-        if let Some(id) = &s.run_id {
+        if let Some(reason) = s.reason {
+            labels.push(KeyValue::new(attribute::REASON, reason.code()));
+            log.add_attribute(attribute::REASON, reason.code());
+        }
+        if let Some(id) = s
+            .run_id
+            .as_ref()
+            .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
             labels.push(KeyValue::new(attribute::RUN_ID, id.clone()));
             log.add_attribute(attribute::RUN_ID, id.clone());
         }
@@ -249,6 +295,7 @@ mod retention_tests {
             };
             for started_ms in 0..5 {
                 bridge.record(Signal {
+                    reason: None,
                     started_ms,
                     run_id: None,
                     trigger: None,

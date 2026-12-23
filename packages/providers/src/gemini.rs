@@ -67,7 +67,10 @@ impl ModelProvider for GeminiProvider {
                 let raw = array(&c.data, "parts", p)?;
                 let ids: Vec<String> = serde_json::from_value(c.data["ids"].clone())
                     .map_err(|_| error(p, ProviderErrorKind::InvalidRequest))?;
-                let (decoded, real_ids) = decode_parts(raw, &ids)?;
+                let (decoded, real_ids) =
+                    telemetry::observe_model(telemetry::PROVIDER_PARSE, |op| {
+                        decode_parts(raw, &ids, op)
+                    })?;
                 if decoded != m.content {
                     return Err(error(p, ProviderErrorKind::InvalidRequest));
                 }
@@ -160,12 +163,13 @@ impl ModelProvider for GeminiProvider {
             &body,
             r.control.as_ref(),
         )?;
-        decode(&v, r)
+        telemetry::observe_model(telemetry::PROVIDER_PARSE, |op| decode(&v, r, op))
     }
 }
 fn decode_parts(
     raw: &[Value],
     fallback_ids: &[String],
+    op: &mut telemetry::Operation,
 ) -> ModelResult<(Vec<ContentBlock>, BTreeMap<String, bool>)> {
     let p = "gemini";
     let mut content = vec![];
@@ -181,6 +185,7 @@ fn decode_parts(
                 "text" | "functionCall" | "thought" | "thoughtSignature"
             )
         }) {
+            op.reason(telemetry::Reason::GeminiUnknownPart);
             return Err(error(p, ProviderErrorKind::UnsupportedContent));
         }
         if part.get("thought").is_some_and(|v| !v.is_boolean())
@@ -223,6 +228,7 @@ fn decode_parts(
                 arguments,
             });
         } else if !part["thoughtSignature"].is_string() {
+            op.reason(telemetry::Reason::GeminiEmptyPart);
             return Err(error(p, ProviderErrorKind::UnsupportedContent));
         }
     }
@@ -231,7 +237,11 @@ fn decode_parts(
     }
     Ok((content, ids))
 }
-fn decode(v: &Value, r: &ModelRequest) -> ModelResult<ModelResponse> {
+fn decode(
+    v: &Value,
+    r: &ModelRequest,
+    op: &mut telemetry::Operation,
+) -> ModelResult<ModelResponse> {
     let p = "gemini";
     if !v["promptFeedback"]["blockReason"].is_null() {
         return Err(error(p, ProviderErrorKind::Refused));
@@ -253,10 +263,21 @@ fn decode(v: &Value, r: &ModelRequest) -> ModelResult<ModelResponse> {
         "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" => {
             FinishReason::Refused
         }
-        _ => FinishReason::Other,
+        reason => {
+            op.reason(match reason {
+                "MALFORMED_FUNCTION_CALL" => telemetry::Reason::GeminiMalformedFunctionCall,
+                "UNEXPECTED_TOOL_CALL" => telemetry::Reason::GeminiUnexpectedToolCall,
+                _ => telemetry::Reason::GeminiFinishOther,
+            });
+            FinishReason::Other
+        }
     };
     // Fail unsuccessful outcomes even if content is absent.
     if finish != FinishReason::Stop {
+        if c["finishReason"] == "MALFORMED_FUNCTION_CALL" {
+            return Err(error(p, ProviderErrorKind::UnsupportedContent)
+                .with_detail("malformed_function_call"));
+        }
         return Err(error(
             p,
             match finish {
@@ -305,7 +326,7 @@ fn decode(v: &Value, r: &ModelRequest) -> ModelResult<ModelResponse> {
             ids.push(id);
         }
     }
-    let (content, _) = decode_parts(parts, &ids)?;
+    let (content, _) = decode_parts(parts, &ids, op)?;
     let has_calls = content
         .iter()
         .any(|b| matches!(b, ContentBlock::ToolCall { .. }));

@@ -5,6 +5,18 @@ use std::{
     time::Instant,
 };
 
+pub const POLICY: &str = "agent360.policy";
+pub const PROVIDER_HTTP: &str = "agent360.provider.http";
+pub const PROVIDER_PARSE: &str = "agent360.provider.parse";
+pub const TOOL_VALIDATE: &str = "agent360.tool.validate";
+pub const SLACK_QUEUE: &str = "agent360.slack.queue";
+pub const SLACK_STATUS: &str = "agent360.slack.status";
+pub const SLACK_WORK: &str = "agent360.slack.work";
+pub const REPLY: &str = "agent360.reply";
+pub const ADMIN: &str = "agent360.admin";
+pub const RETRY: &str = "agent360.retry";
+pub const QUEUED: &str = "queued";
+pub const FALLBACK: &str = "fallback";
 pub const RUN: &str = "agent360.run";
 pub const WORKFLOW: &str = "agent360.workflow";
 pub const STEP: &str = "agent360.step";
@@ -34,6 +46,8 @@ pub const STORAGE_WRITE: &str = "agent360.storage.write";
 pub const SCHEDULER: &str = "agent360.scheduler";
 pub const REJECTED: &str = "rejected";
 pub const CANCELLED: &str = "cancelled";
+mod diagnostics;
+pub use diagnostics::{Reason, observe_model, policy_fallback};
 pub mod metrics;
 pub mod vocabulary;
 thread_local! {
@@ -138,6 +152,7 @@ impl TraceContext {
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Signal {
+    pub reason: Option<Reason>,
     pub started_ms: u64,
     pub run_id: Option<String>,
     pub trigger: Option<&'static str>,
@@ -171,6 +186,7 @@ pub fn install(sink: Arc<dyn TelemetrySink>) -> Result<(), Arc<dyn TelemetrySink
     SINK.set(sink)
 }
 pub struct Operation {
+    reason: Option<Reason>,
     run_id: Option<String>,
     trigger: Option<&'static str>,
     link: Option<TraceContext>,
@@ -209,12 +225,20 @@ impl Operation {
         parent: Option<String>,
         span: Option<&tracing::Span>,
     ) -> Self {
+        let name = metrics::operation(name);
+        let context = if valid_hex(&context.trace_id, 32) && valid_hex(&context.span_id, 16) {
+            context
+        } else {
+            TraceContext::fresh()
+        };
+        let parent = parent.filter(|id| valid_hex(id, 16));
         let trace = tracing::info_span!(parent:span.and_then(tracing::Span::id),SIGNAL,operation=name,trace_id=%context.trace_id,span_id=%context.span_id,parent_span_id=parent.as_deref().unwrap_or(""));
         metrics::global().started(name);
         Self {
             context,
             parent,
             name,
+            reason: None,
             started_ms: crate::unix_time_ms(),
             run_id: None,
             trigger: None,
@@ -240,9 +264,13 @@ impl Operation {
         } else {
             Self::initialize_dispatch(root)
         };
-        operation.link = upstream;
+        operation.link =
+            upstream.filter(|ctx| valid_hex(&ctx.trace_id, 32) && valid_hex(&ctx.span_id, 16));
         operation.run_id = Some(run_id);
-        operation.trigger = Some(trigger);
+        operation.trigger = match trigger {
+            "user_message" | "webhook" | "cron" => Some(trigger),
+            _ => None,
+        };
         operation
     }
     pub fn context(&self) -> TraceContext {
@@ -269,6 +297,9 @@ impl Operation {
     pub fn outcome(&mut self, outcome: &'static str) {
         self.outcome = outcome;
     }
+    pub fn reason(&mut self, reason: Reason) {
+        self.reason = Some(reason);
+    }
     pub fn success(&mut self) {
         self.outcome = SUCCESS;
     }
@@ -280,6 +311,7 @@ pub fn current_context() -> Option<TraceContext> {
 impl Drop for Operation {
     fn drop(&mut self) {
         let signal = Signal {
+            reason: self.reason,
             started_ms: self.started_ms,
             run_id: self.run_id.take(),
             trigger: self.trigger,
@@ -295,11 +327,11 @@ impl Drop for Operation {
         };
         self.span.in_scope(|| {
             if signal.outcome == FAILURE || signal.outcome == REJECTED {
-                tracing::warn!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
+                tracing::warn!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,reason=signal.reason.map(Reason::code).unwrap_or(""),linked_trace_id=signal.link.as_ref().map(|t| t.trace_id.as_str()).unwrap_or(""),duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
             } else if matches!(signal.operation, STORAGE_READ | STORAGE_WRITE | IDENTITY | SCHEDULER) {
-                tracing::debug!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
+                tracing::debug!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,reason=signal.reason.map(Reason::code).unwrap_or(""),linked_trace_id=signal.link.as_ref().map(|t| t.trace_id.as_str()).unwrap_or(""),duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
             } else {
-                tracing::info!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
+                tracing::info!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,reason=signal.reason.map(Reason::code).unwrap_or(""),linked_trace_id=signal.link.as_ref().map(|t| t.trace_id.as_str()).unwrap_or(""),duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
             }
         });
         metrics::global().completed(&signal);
@@ -320,9 +352,7 @@ pub fn observe<T>(name: &'static str, work: impl FnOnce() -> crate::Result<T>) -
     if result.is_ok() {
         operation.success();
     } else if let Err(error) = &result {
-        operation
-            .span
-            .in_scope(|| tracing::warn!(reason = failure_reason(error), "operation failed"));
+        operation.reason(Reason::from_error(error));
     }
     result
 }
@@ -336,9 +366,7 @@ pub async fn observe_async<T>(
     if result.is_ok() {
         operation.success();
     } else if let Err(error) = &result {
-        operation
-            .span
-            .in_scope(|| tracing::warn!(reason = failure_reason(error), "operation failed"));
+        operation.reason(Reason::from_error(error));
     }
     result
 }

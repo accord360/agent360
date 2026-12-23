@@ -1,0 +1,716 @@
+import {
+  Button,
+  Checkbox,
+  RegistryButton,
+  Textarea,
+  TextField,
+} from "@accord360/ui";
+import {
+  ArrowLeft,
+  ChevronRight,
+  FileText,
+  GitCompare,
+  History,
+  MessageSquare,
+  Network,
+  Radio,
+  SlidersHorizontal,
+  Workflow,
+} from "lucide-react";
+import { api } from "../api";
+import { sections } from "../navigation";
+import { AgentChat } from "./agents/AgentChat";
+import { AgentModel } from "./agents/AgentSettings";
+import { AgentSurfaces } from "./agents/AgentSurfaces";
+import { AgentVersions } from "./agents/AgentVersions";
+import { Instructions } from "./agents/Instructions";
+import { Collection, KindIcon, label } from "./Collection";
+import { RegisteredSettings } from "./RegisteredSettings";
+import { ComponentTest } from "./shared/ComponentTest";
+import { SchemaField } from "./shared/SchemaField";
+import { Source } from "./source/Source";
+import { Sync } from "./source/Sync";
+import { address, category, useSession, type DraftReview } from "./Studio";
+import { BuiltinDetail } from "./workflows/BuiltinSteps";
+import { ControlEditor, type Settings } from "./workflows/ControlEditor";
+import { TriggerSettings } from "./workflows/Triggers";
+import { StepUsage, WorkflowView } from "./workflows/WorkflowView";
+function display(value: unknown) {
+  return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+}
+export function CatalogPage() {
+  const {
+    unsaved,
+    app,
+    rights,
+    components,
+    go,
+    group,
+    search,
+    error,
+    busy,
+    selected,
+    detail,
+    settings,
+    versions,
+    notice,
+    setNotice,
+    tab,
+    sequence,
+    prompt,
+    editingPrompt,
+    editor,
+    editorKey,
+    draft,
+    setDraft,
+    review,
+    setReview,
+    dirty,
+    otherDirty,
+    model,
+    setModel,
+    schemaKey,
+    resetSchema,
+    changingModel,
+    invalidSchema,
+    editing,
+    setEditing,
+    setSourceDirty,
+    abandon,
+    run,
+    refresh,
+    c,
+    references,
+    builtin,
+    items,
+    navigate,
+    selectedGroup,
+    preference,
+    canEdit,
+    editable,
+    name,
+    binding,
+    displayName,
+    visitTab,
+    catalog,
+  } = useSession().editor;
+  return (
+    <div
+      className={
+        selected && tab === "Chat" ? "workbench chatting" : "workbench"
+      }
+    >
+      <div className="section-title">
+        {selected ? (
+          <Button
+            variant="ghost"
+            onClick={() => navigate(group, "", search, true)}
+          >
+            <ArrowLeft size={16} />
+            Back to {selectedGroup.title}
+          </Button>
+        ) : (
+          <h1>
+            {selectedGroup.title}
+            <span aria-hidden="true" className="collection-count">
+              {items(group).length}
+            </span>
+          </h1>
+        )}
+        <small>Generation {app.generation}</small>
+      </div>
+      {error && <div role="alert">{error}</div>}
+      {notice && <p role="status">{notice}</p>}
+      <div>
+        {!selected ? (
+          <Collection
+            catalog={components}
+            allowed={rights.edit}
+            key={preference}
+            preference={preference}
+            title={selectedGroup.title}
+            icon={selectedGroup.icon}
+            items={items(group)}
+            search={search}
+            onSearch={(q) => {
+              void go({
+                to: sections[group],
+                search: { q: q || undefined },
+                replace: true,
+              });
+            }}
+            href={(key) =>
+              address(category(key), key, category(key) === group ? search : "")
+            }
+            select={(key) =>
+              navigate(
+                category(key),
+                key,
+                category(key) === group ? search : "",
+              )
+            }
+          />
+        ) : builtin ? (
+          <BuiltinDetail
+            key={selected}
+            definition={builtin}
+            catalog={components}
+            select={(key) => navigate(category(key), key, search)}
+          />
+        ) : c && detail ? (
+          <section className="panel editor">
+            <header className="component-header">
+              <KindIcon kind={binding ? "route" : c.kind} />
+              <div>
+                <h2>{displayName}</h2>
+                {c.kind === "agent" && (
+                  <small>
+                    {c.config.internal ? "Internal" : "Surface-enabled"} ·{" "}
+                  </small>
+                )}
+                <small>
+                  {binding?.caption ??
+                    (displayName === name ? c.kind : name) +
+                      " · " +
+                      app.release}
+                </small>
+              </div>
+              {binding?.destination && (
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    navigate(
+                      category(binding.destination!),
+                      binding.destination!,
+                    )
+                  }
+                >
+                  Open workflow
+                </Button>
+              )}
+              {!binding && (
+                <span className="environment">
+                  {c.kind === "trigger"
+                    ? "Registered"
+                    : unsaved
+                      ? "Modified"
+                      : canEdit
+                        ? "Active"
+                        : "Read only"}
+                </span>
+              )}
+            </header>
+            <div className="tabs">
+              {(binding
+                ? ["Settings", "Graph"]
+                : c.kind === "trigger"
+                  ? ["Settings"]
+                  : [
+                      "Settings",
+                      ...(c.kind === "workflow" ? ["Graph"] : []),
+                      "Test",
+                      ...(c.kind === "agent" &&
+                      c.config.internal !== true &&
+                      rights.execute
+                        ? ["Chat"]
+                        : []),
+                      ...(prompt ? ["Instructions"] : []),
+                      ...(c.kind === "agent" ? ["Surfaces"] : []),
+                      "Versions",
+                      "References",
+                      ...(rights.source_sync ? ["Source"] : []),
+                    ]
+              ).map((t) => (
+                <RegistryButton
+                  variant="ghost"
+                  aria-pressed={tab === t}
+                  key={t}
+                  onClick={() => {
+                    visitTab(t);
+                  }}
+                >
+                  {t === "Instructions" && <FileText size={14} />}
+                  {t === "Graph" && <Workflow size={14} />}
+                  {t === "Versions" && <History size={14} />}
+                  {t === "Settings" && <SlidersHorizontal size={14} />}
+                  {t === "Chat" && <MessageSquare size={14} />}
+                  {t === "Surfaces" && <Radio size={14} />}
+                  {t === "References" && <Network size={14} />}
+                  {t}
+                </RegistryButton>
+              ))}
+            </div>
+            {c.kind === "agent" &&
+              c.config.internal !== true &&
+              rights.execute && (
+                <AgentChat
+                  key={selected}
+                  agent={c.id}
+                  model={detail.model}
+                  displayName={displayName}
+                  visible={tab === "Chat"}
+                />
+              )}
+            {c.kind === "agent" && tab === "Surfaces" && (
+              <AgentSurfaces
+                key={selected + ":" + detail.generation}
+                detail={detail}
+                rights={rights}
+                blocked={unsaved || busy}
+                environment={app.workspace.environment}
+                published={async () => {
+                  await refresh();
+                  setNotice("Surface published.");
+                }}
+              />
+            )}
+            {tab === "Graph" && (
+              <WorkflowView
+                key={selected}
+                graph={detail.graph}
+                rights={rights}
+                refresh={refresh}
+                open={(k) => navigate(category(k), k)}
+              />
+            )}
+            {tab === "Test" && (
+              <ComponentTest
+                key={selected + detail.generation}
+                detail={detail}
+                rights={rights}
+              />
+            )}
+            {tab === "Settings" && c.kind === "step" && (
+              <>
+                <StepUsage
+                  id={c.id}
+                  items={components}
+                  open={(k, step) =>
+                    navigate(
+                      category(k),
+                      k,
+                      k.startsWith("step/") ? search : "",
+                      false,
+                      false,
+                      step,
+                    )
+                  }
+                />
+              </>
+            )}
+            {c.kind === "trigger" && (
+              <TriggerSettings
+                key={selected}
+                items={components}
+                detail={detail}
+                preference={preference}
+                allowed={rights.edit}
+                open={(k) => navigate(category(k), k)}
+              />
+            )}
+            {tab === "Settings" &&
+              (binding || c.kind === "workflow" || c.kind === "tool") && (
+                <RegisteredSettings
+                  output={detail.tool_output_schema}
+                  key={selected}
+                  component={c}
+                  binding={binding}
+                  items={components}
+                  allowed={rights.edit}
+                  storage={"studio.proposal." + preference + "." + selected}
+                  open={(k) => navigate(category(k), k)}
+                />
+              )}
+            {!(binding || c.kind === "workflow" || c.kind === "tool") &&
+              c.kind !== "trigger" &&
+              (tab === "Settings" || editingPrompt) &&
+              editor && (
+                <>
+                  {!editingPrompt && c.kind === "agent" && detail.model && (
+                    <AgentModel
+                      key={selected + ":" + detail.generation}
+                      model={model}
+                      select={setModel}
+                      detail={detail}
+                      rights={rights}
+                      blocked={!editing || dirty || otherDirty || busy}
+                      published={async () => {
+                        await refresh();
+                        setNotice("Model published.");
+                      }}
+                    />
+                  )}
+                  {c.kind === "step" &&
+                    !draft.control &&
+                    (detail.step_schema ? (
+                      <section>
+                        <h3>Step schemas · v{String(c.config.version)}</h3>
+                        <p>
+                          Changes apply to every registration listed above for
+                          this version. Leave a schema blank to keep the
+                          registered contract alone. Tests use published
+                          schemas.
+                        </p>
+                      </section>
+                    ) : (
+                      <p>
+                        Schema access requires permission for every workflow and
+                        step sharing this version.
+                      </p>
+                    ))}
+                  {!editingPrompt && canEdit && !editing && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => setEditing(true)}
+                    >
+                      Edit settings
+                    </Button>
+                  )}
+                  {Object.entries(draft)
+                    .sort(
+                      ([a], [b]) =>
+                        Number(a.endsWith("_schema")) -
+                        Number(b.endsWith("_schema")),
+                    )
+                    .map(([k, v]) => {
+                      const field = editor.component.schema.properties?.[k];
+                      function change(value: unknown) {
+                        setDraft({ ...draft, [k]: value });
+                        setReview(undefined);
+                        setNotice("");
+                      }
+                      if (c.kind === "step" && draft.control)
+                        return k === "control" ? (
+                          <ControlEditor
+                            key={k}
+                            settings={draft as unknown as Settings}
+                            disabled={!editable || busy}
+                            change={change}
+                          />
+                        ) : null;
+                      if (k === "internal" && c.kind === "agent")
+                        return (
+                          <div className="agent-exposure" key={k}>
+                            <label>
+                              <Checkbox
+                                checked={!!v}
+                                disabled={
+                                  !field || !editable || busy || changingModel
+                                }
+                                onCheckedChange={(v) => change(v === true)}
+                              />
+                              Internal
+                            </label>
+                            <small>
+                              {v
+                                ? "Surface messages are blocked. Authorized workflow calls remain available."
+                                : "Authorized surfaces and workflow calls are allowed."}
+                            </small>
+                          </div>
+                        );
+                      if (field?.type === "json-schema")
+                        return (
+                          <SchemaField
+                            key={k + schemaKey}
+                            step={c.kind === "step"}
+                            name={k}
+                            value={v}
+                            change={change}
+                            disabled={!editable || busy || changingModel}
+                          />
+                        );
+                      if (editingPrompt && k === "text")
+                        return (
+                          <Instructions
+                            key={editorKey}
+                            value={String(v)}
+                            editable={editable && !!field}
+                            busy={busy}
+                            change={change}
+                          />
+                        );
+                      return (
+                        <label key={k}>
+                          {k === "name"
+                            ? "Display name"
+                            : k === "max_model_calls"
+                              ? "Max model calls"
+                              : k.replaceAll("_", " ")}
+                          {!editable || !field ? (
+                            <pre>{display(v)}</pre>
+                          ) : k === "name" && field.type === "string" ? (
+                            <TextField
+                              value={String(v)}
+                              disabled={busy || changingModel}
+                              maxLength={128}
+                              onChange={(e) => change(e.target.value)}
+                            />
+                          ) : field.type === "string" ? (
+                            <Textarea
+                              rows={11}
+                              disabled={busy}
+                              value={String(v)}
+                              onChange={(e) => change(e.target.value)}
+                            />
+                          ) : field.type === "integer" ? (
+                            <TextField
+                              disabled={busy || changingModel}
+                              type="number"
+                              min={1}
+                              max={field.maximum}
+                              value={Number(v)}
+                              onChange={(e) => change(Number(e.target.value))}
+                            />
+                          ) : (
+                            <Checkbox
+                              disabled={busy}
+                              checked={Boolean(v)}
+                              onCheckedChange={(v) => change(v === true)}
+                            />
+                          )}
+                        </label>
+                      );
+                    })}
+                  {!Object.keys(draft).length && (
+                    <p>
+                      Registered by the application. See References for
+                      connected components.
+                    </p>
+                  )}
+                  {rights.source_sync && (!dirty || review) && editable && (
+                    <Sync
+                      key={editorKey + editor.generation + (review?.id ?? "")}
+                      component={editorKey}
+                      generation={editor.generation}
+                      id={review?.id}
+                    />
+                  )}
+                  {rights.source_sync && c.kind === "agent" && detail.model && (
+                    <Sync
+                      key={"model/" + c.id + detail.generation}
+                      component={"model/" + c.id}
+                      generation={detail.generation}
+                    />
+                  )}
+                  {rights.source_sync &&
+                    c.kind === "agent" &&
+                    c.references
+                      .filter((k) => k.startsWith("agent-tool/"))
+                      .map((k) => (
+                        <Sync
+                          key={k + detail.generation}
+                          component={k}
+                          generation={detail.generation}
+                        />
+                      ))}
+                  {review && (
+                    <section>
+                      <h3>Review changes · {app.workspace.environment}</h3>
+                      {Object.keys(draft)
+                        .filter(
+                          (k) =>
+                            JSON.stringify(draft[k]) !==
+                            JSON.stringify(editor.component.config[k]),
+                        )
+                        .map((k) => (
+                          <div className="diff" key={k}>
+                            <div>
+                              <small>Active</small>
+                              <pre>{display(editor.component.config[k])}</pre>
+                            </div>
+                            <div>
+                              <small>Draft</small>
+                              <pre>{display(draft[k])}</pre>
+                            </div>
+                          </div>
+                        ))}
+                      {review.simulation && (
+                        <section aria-label="Isolated preview">
+                          <h4>Isolated preview</h4>
+                          {review.simulation.kind ===
+                            "offline-request-echo" && (
+                            <p>
+                              This offline fixture echoes the request. No live
+                              model was called.
+                            </p>
+                          )}
+                          <small>Fixture input</small>
+                          <pre>{review.simulation.input}</pre>
+                          <small>Fixture output</small>
+                          <pre>{review.simulation.output}</pre>
+                        </section>
+                      )}
+                    </section>
+                  )}
+                  {canEdit && !changingModel && (
+                    <footer>
+                      <Button
+                        disabled={(!dirty && !editing) || busy}
+                        variant="secondary"
+                        onClick={() => {
+                          setEditing(false);
+                          setDraft(editor.component.config);
+                          resetSchema((n) => n + 1);
+                          setReview(undefined);
+                        }}
+                      >
+                        Reset
+                      </Button>
+                      {otherDirty && (
+                        <small>
+                          Finish or reset changes in the other tab before
+                          publishing.
+                        </small>
+                      )}
+                      {!review ? (
+                        <Button
+                          loading={busy}
+                          disabled={!dirty || changingModel || invalidSchema}
+                          onClick={() =>
+                            run(async () => {
+                              const request = sequence.current;
+                              const result = await api<{ id: string }>({
+                                action: "save",
+                                key: editorKey,
+                                base: editor.generation,
+                                config: draft,
+                              });
+                              await api({
+                                action: "validate",
+                                id: result.id,
+                              });
+                              const preview = rights.preview
+                                ? await api<Pick<DraftReview, "simulation">>({
+                                    action: "preview",
+                                    id: result.id,
+                                  })
+                                : undefined;
+                              if (request === sequence.current)
+                                setReview({
+                                  id: result.id,
+                                  simulation: preview?.simulation,
+                                });
+                            })
+                          }
+                        >
+                          <GitCompare size={16} />
+                          Review and save
+                        </Button>
+                      ) : (
+                        <Button
+                          loading={busy}
+                          disabled={
+                            !rights.publish || otherDirty || changingModel
+                          }
+                          onClick={() =>
+                            run(async () => {
+                              await api({
+                                action: "publish",
+                                id: review.id,
+                              });
+                              await refresh();
+                              setNotice(
+                                "Published to " + app.workspace.environment,
+                              );
+                            })
+                          }
+                        >
+                          Publish to {app.workspace.environment}
+                        </Button>
+                      )}
+                    </footer>
+                  )}
+                </>
+              )}
+            {tab === "Versions" && c.kind === "agent" && (
+              <AgentVersions
+                key={selected + ":" + detail.generation}
+                agent={c.id}
+                base={detail.generation}
+                blocked={unsaved || busy}
+                environment={app.workspace.environment}
+                rights={rights}
+                publish={(source) =>
+                  run(async () => {
+                    await api({
+                      action: "restore-agent",
+                      id: c.id,
+                      base: detail.generation,
+                      source,
+                    });
+                    await refresh();
+                    setNotice(
+                      "Restored generation " +
+                        source +
+                        " as a new agent version.",
+                    );
+                  })
+                }
+              />
+            )}
+            {tab === "Source" && rights.source_sync && (
+              <Source
+                key={selected + detail.generation}
+                component={selected}
+                generation={detail.generation}
+                dirty={setSourceDirty}
+              />
+            )}
+            {tab === "Versions" && c.kind !== "agent" && (
+              <>
+                {detail.step_schema && (
+                  <h3>Step schema history · v{String(c.config.version)}</h3>
+                )}
+                {!versions.length && (
+                  <p>Version history requires persistent storage.</p>
+                )}
+                {versions.map((v) => (
+                  <section key={v.revision}>
+                    <b>
+                      Revision {v.revision} · {v.origin}
+                    </b>
+                    <pre>{display(v.descriptor.config)}</pre>
+                    {editable && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          if (abandon()) {
+                            setDraft(v.descriptor.config);
+                            resetSchema((n) => n + 1);
+                            setReview(undefined);
+                            visitTab("Settings");
+                          }
+                        }}
+                      >
+                        Restore as draft
+                      </Button>
+                    )}
+                  </section>
+                ))}
+              </>
+            )}
+            {tab === "References" && (
+              <>
+                {!references.length && <p>No linked components.</p>}
+                {references.map((k) => (
+                  <RegistryButton
+                    variant="ghost"
+                    key={k}
+                    className="item"
+                    onClick={() => navigate(category(k), k)}
+                  >
+                    {label(k)}
+                    <ChevronRight size={15} />
+                  </RegistryButton>
+                ))}
+              </>
+            )}
+          </section>
+        ) : (
+          <p>Select a component to inspect it.</p>
+        )}
+      </div>
+    </div>
+  );
+}

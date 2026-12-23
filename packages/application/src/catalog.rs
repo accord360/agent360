@@ -910,7 +910,9 @@ impl<S: RunStore> Application<'_, S> {
                 .load(agent360_core::telemetry::TRACE_SCOPE, &key)?
                 .and_then(|state| serde_json::from_value::<TraceContext>(state.value).ok())
                 .map(|ctx| ctx.trace_id);
-            records.push(json!({"id":id,"trace_id":trace_id,"created_ms":run.created_ms,"workflow":run.workflow,"status":run.status,"release":run.release,"generation":run.context.config_generation,"agent":run.context.addressed_agent,"parent":run.context.parent_run}));
+            let mut row = run_summary(&run, false);
+            row["trace_id"] = json!(trace_id);
+            records.push(row);
         }
         records.retain(filter);
         records.sort_by(|a, b| {
@@ -963,11 +965,69 @@ impl<S: RunStore> Application<'_, S> {
             .ok_or_else(missing)?
             .load(agent360_core::telemetry::TRACE_SCOPE, &key)?
             .and_then(|v| serde_json::from_value(v.value).ok());
-        Ok((
-            trace,
-            json!({"controls":control_summary(&run),"messaging":self.workflow_at(&run.workflow,&run.release,run.context.explicit_reply).ok().and_then(|graph|messaging_summary(&run,graph,|step|self.messaging_child_statuses(id,step,caller).ok())),"id":id,"parent":run.context.parent_run,"workflow":run.workflow,"status":run.status,"events":run.events,"generation":run.context.config_generation,"release":run.release}),
-        ))
+        let mut detail = run_summary(&run, true);
+        detail["events"] = json!(run.events);
+        detail["controls"] = json!(control_summary(&run));
+        detail["messaging"] = json!(
+            self.workflow_at(&run.workflow, &run.release, run.context.explicit_reply)
+                .ok()
+                .and_then(|graph| messaging_summary(&run, graph, |step| self
+                    .messaging_child_statuses(id, step, caller)
+                    .ok()))
+        );
+        Ok((trace, detail))
     }
+}
+
+// Legacy records may have timed attempts but no run timestamp or retained spans.
+fn run_summary(run: &crate::GraphRun, detail: bool) -> Value {
+    use agent360_core::RunStatus;
+    let attempts = run
+        .steps
+        .values()
+        .flat_map(|s| s.attempt_history.iter().map(move |a| (&s.node, a)));
+    let start = run
+        .created_ms
+        .or_else(|| attempts.clone().map(|(_, a)| a.started_unix_ms).min());
+    let last = attempts
+        .clone()
+        .filter_map(|(_, a)| a.finished_unix_ms)
+        .max();
+    let duration = if matches!(
+        run.status,
+        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
+    ) {
+        start.zip(last).and_then(|(s, e)| e.checked_sub(s))
+    } else {
+        None
+    };
+    let source = match run.context.reply_surface.as_deref() {
+        Some("slack") => Some("Slack"),
+        Some("web") => Some("Web"),
+        _ if run.context.parent_run.is_some() => Some("Workflow"),
+        _ => None,
+    };
+    let mut result = json!({"id":run.id,"created_ms":start,"time_from_attempt":run.created_ms.is_none()&&start.is_some(),"duration_ms":duration,"source":source,"workflow":run.workflow,"status":run.status,"release":run.release,"generation":run.context.config_generation,"agent":run.context.addressed_agent,"parent":run.context.parent_run});
+    if run.status == RunStatus::Failed {
+        let failed = attempts
+            .clone()
+            .filter(|(_, a)| a.error.is_some() || a.outcome == "failed")
+            .max_by_key(|(_, a)| a.started_unix_ms);
+        result["failed_step"] = json!(failed.map(|(node, _)| node));
+        // Never serialize the stored error. Older provider errors have no finer classification.
+        result["reason"] = json!(match run.error.as_deref() {
+            Some("gemini provider: UnsupportedContent") => "gemini_unsupported_content",
+            _ if run.stop_reason == Some(agent360_core::StopReason::DeadlineExceeded) =>
+                "deadline_exceeded",
+            _ => "operation_failed",
+        });
+    }
+    if detail {
+        let mut rows:Vec<_>=attempts.map(|(node,a)|json!({"node":node,"number":a.number,"start":a.started_unix_ms,"end":a.finished_unix_ms,"outcome":a.outcome})).collect();
+        rows.sort_by_key(|r| r["start"].as_u64());
+        result["attempts"] = json!(rows);
+    }
+    result
 }
 
 fn control_summary(run: &crate::GraphRun) -> Vec<Value> {

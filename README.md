@@ -47,7 +47,9 @@ LangChain dependencies.
 
 Choose a profile explicitly. Both start `example-gtm-agents-postgres`,
 `example-gtm-agents-harness`, `example-gtm-agents-studio-web`, `slack-tunnel-check`
-and `ngrok`. Configure [signed Slack HTTP](apps/examples/gtm-agents/README.md#compose)
+and `ngrok`, plus a one-shot credential initializer and private VictoriaLogs,
+VictoriaTraces and VictoriaMetrics services. See the [diagnostics guide](docs/OBSERVABILITY.md).
+Configure [signed Slack HTTP](apps/examples/gtm-agents/README.md#compose)
 with the GTM bot token, signing secret, public HTTPS origin and `NGROK_AUTHTOKEN`
 in the private root `.env`. Disable Socket Mode in Slack.
 Building Studio requires GitHub Packages read access for `@accord360/ui`.

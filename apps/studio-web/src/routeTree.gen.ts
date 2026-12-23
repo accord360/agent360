@@ -9,50 +9,258 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
+import { Route as StudioRouteImport } from './routes/_studio'
+import { Route as StudioIndexRouteImport } from './routes/_studio.index'
+import { Route as StudioAgentsRouteImport } from './routes/_studio.agents'
+import { Route as StudioRunsRouteImport } from './routes/_studio.runs'
+import { Route as StudioStepsRouteImport } from './routes/_studio.steps'
+import { Route as StudioToolsRouteImport } from './routes/_studio.tools'
+import { Route as StudioTriggeredWorkflowsRouteImport } from './routes/_studio.triggered-workflows'
+import { Route as StudioTriggersRouteImport } from './routes/_studio.triggers'
+import { Route as StudioWorkflowsRouteImport } from './routes/_studio.workflows'
+import { Route as StudioRunsRunIdRouteImport } from './routes/_studio.runs.$runId'
 
-const IndexRoute = IndexRouteImport.update({
+const StudioRoute = StudioRouteImport.update({
+  id: '/_studio',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StudioIndexRoute = StudioIndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioAgentsRoute = StudioAgentsRouteImport.update({
+  id: '/agents',
+  path: '/agents',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioRunsRoute = StudioRunsRouteImport.update({
+  id: '/runs',
+  path: '/runs',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioStepsRoute = StudioStepsRouteImport.update({
+  id: '/steps',
+  path: '/steps',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioToolsRoute = StudioToolsRouteImport.update({
+  id: '/tools',
+  path: '/tools',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioTriggeredWorkflowsRoute =
+  StudioTriggeredWorkflowsRouteImport.update({
+    id: '/triggered-workflows',
+    path: '/triggered-workflows',
+    getParentRoute: () => StudioRoute,
+  } as any)
+const StudioTriggersRoute = StudioTriggersRouteImport.update({
+  id: '/triggers',
+  path: '/triggers',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioWorkflowsRoute = StudioWorkflowsRouteImport.update({
+  id: '/workflows',
+  path: '/workflows',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioRunsRunIdRoute = StudioRunsRunIdRouteImport.update({
+  id: '/$runId',
+  path: '/$runId',
+  getParentRoute: () => StudioRunsRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
+  '/': typeof StudioIndexRoute
+  '/agents': typeof StudioAgentsRoute
+  '/runs': typeof StudioRunsRouteWithChildren
+  '/steps': typeof StudioStepsRoute
+  '/tools': typeof StudioToolsRoute
+  '/triggered-workflows': typeof StudioTriggeredWorkflowsRoute
+  '/triggers': typeof StudioTriggersRoute
+  '/workflows': typeof StudioWorkflowsRoute
+  '/runs/$runId': typeof StudioRunsRunIdRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
+  '/agents': typeof StudioAgentsRoute
+  '/runs': typeof StudioRunsRouteWithChildren
+  '/steps': typeof StudioStepsRoute
+  '/tools': typeof StudioToolsRoute
+  '/triggered-workflows': typeof StudioTriggeredWorkflowsRoute
+  '/triggers': typeof StudioTriggersRoute
+  '/workflows': typeof StudioWorkflowsRoute
+  '/': typeof StudioIndexRoute
+  '/runs/$runId': typeof StudioRunsRunIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
+  '/_studio': typeof StudioRouteWithChildren
+  '/_studio/agents': typeof StudioAgentsRoute
+  '/_studio/runs': typeof StudioRunsRouteWithChildren
+  '/_studio/steps': typeof StudioStepsRoute
+  '/_studio/tools': typeof StudioToolsRoute
+  '/_studio/triggered-workflows': typeof StudioTriggeredWorkflowsRoute
+  '/_studio/triggers': typeof StudioTriggersRoute
+  '/_studio/workflows': typeof StudioWorkflowsRoute
+  '/_studio/': typeof StudioIndexRoute
+  '/_studio/runs/$runId': typeof StudioRunsRunIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/'
+  fullPaths:
+    | '/'
+    | '/agents'
+    | '/runs'
+    | '/steps'
+    | '/tools'
+    | '/triggered-workflows'
+    | '/triggers'
+    | '/workflows'
+    | '/runs/$runId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/'
-  id: '__root__' | '/'
+  to:
+    | '/agents'
+    | '/runs'
+    | '/steps'
+    | '/tools'
+    | '/triggered-workflows'
+    | '/triggers'
+    | '/workflows'
+    | '/'
+    | '/runs/$runId'
+  id:
+    | '__root__'
+    | '/_studio'
+    | '/_studio/agents'
+    | '/_studio/runs'
+    | '/_studio/steps'
+    | '/_studio/tools'
+    | '/_studio/triggered-workflows'
+    | '/_studio/triggers'
+    | '/_studio/workflows'
+    | '/_studio/'
+    | '/_studio/runs/$runId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
+  StudioRoute: typeof StudioRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
+    '/_studio': {
+      id: '/_studio'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof StudioRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_studio/': {
+      id: '/_studio/'
       path: '/'
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof StudioIndexRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/agents': {
+      id: '/_studio/agents'
+      path: '/agents'
+      fullPath: '/agents'
+      preLoaderRoute: typeof StudioAgentsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/runs': {
+      id: '/_studio/runs'
+      path: '/runs'
+      fullPath: '/runs'
+      preLoaderRoute: typeof StudioRunsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/steps': {
+      id: '/_studio/steps'
+      path: '/steps'
+      fullPath: '/steps'
+      preLoaderRoute: typeof StudioStepsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/tools': {
+      id: '/_studio/tools'
+      path: '/tools'
+      fullPath: '/tools'
+      preLoaderRoute: typeof StudioToolsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/triggered-workflows': {
+      id: '/_studio/triggered-workflows'
+      path: '/triggered-workflows'
+      fullPath: '/triggered-workflows'
+      preLoaderRoute: typeof StudioTriggeredWorkflowsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/triggers': {
+      id: '/_studio/triggers'
+      path: '/triggers'
+      fullPath: '/triggers'
+      preLoaderRoute: typeof StudioTriggersRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/workflows': {
+      id: '/_studio/workflows'
+      path: '/workflows'
+      fullPath: '/workflows'
+      preLoaderRoute: typeof StudioWorkflowsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/runs/$runId': {
+      id: '/_studio/runs/$runId'
+      path: '/$runId'
+      fullPath: '/runs/$runId'
+      preLoaderRoute: typeof StudioRunsRunIdRouteImport
+      parentRoute: typeof StudioRunsRoute
     }
   }
 }
 
+interface StudioRunsRouteChildren {
+  StudioRunsRunIdRoute: typeof StudioRunsRunIdRoute
+}
+
+const StudioRunsRouteChildren: StudioRunsRouteChildren = {
+  StudioRunsRunIdRoute: StudioRunsRunIdRoute,
+}
+
+const StudioRunsRouteWithChildren = StudioRunsRoute._addFileChildren(
+  StudioRunsRouteChildren,
+)
+
+interface StudioRouteChildren {
+  StudioAgentsRoute: typeof StudioAgentsRoute
+  StudioRunsRoute: typeof StudioRunsRouteWithChildren
+  StudioStepsRoute: typeof StudioStepsRoute
+  StudioToolsRoute: typeof StudioToolsRoute
+  StudioTriggeredWorkflowsRoute: typeof StudioTriggeredWorkflowsRoute
+  StudioTriggersRoute: typeof StudioTriggersRoute
+  StudioWorkflowsRoute: typeof StudioWorkflowsRoute
+  StudioIndexRoute: typeof StudioIndexRoute
+}
+
+const StudioRouteChildren: StudioRouteChildren = {
+  StudioAgentsRoute: StudioAgentsRoute,
+  StudioRunsRoute: StudioRunsRouteWithChildren,
+  StudioStepsRoute: StudioStepsRoute,
+  StudioToolsRoute: StudioToolsRoute,
+  StudioTriggeredWorkflowsRoute: StudioTriggeredWorkflowsRoute,
+  StudioTriggersRoute: StudioTriggersRoute,
+  StudioWorkflowsRoute: StudioWorkflowsRoute,
+  StudioIndexRoute: StudioIndexRoute,
+}
+
+const StudioRouteWithChildren =
+  StudioRoute._addFileChildren(StudioRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
+  StudioRoute: StudioRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

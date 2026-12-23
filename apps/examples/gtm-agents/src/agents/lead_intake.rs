@@ -1,6 +1,9 @@
 //! Conservative example-domain intake. Unknown wording is clarified, never defaulted.
 use crate::{constants::QUALIFY_LEAD, tools::LeadInput};
-use agent360_sdk::{ContentBlock, ModelProvider, ModelRequest, ModelResponse, Role};
+use agent360_sdk::{
+    ContentBlock, ModelProvider, ModelRequest, ModelResponse, ProviderErrorKind, Role, ToolChoice,
+};
+use agent360_sdk::{DiagnosticReason, policy_fallback};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -12,11 +15,18 @@ pub(crate) struct Intake {
     pub seats: Option<u32>,
     pub budget: Option<u32>,
     pub(super) qualifying: bool,
+    // Only an immediately preceding question can establish the omitted period.
+    monthly_question: bool,
+    form: bool,
 }
 impl Intake {
     pub fn from_request(request: &ModelRequest) -> Self {
         let mut intake = Self::default();
         for message in &request.messages {
+            if message.role == Role::Assistant {
+                intake.monthly_question =
+                    asks_monthly(&message.text_content().to_ascii_lowercase());
+            }
             if message.role != Role::User {
                 continue;
             }
@@ -28,6 +38,15 @@ impl Intake {
                 let history = envelope["history"].as_array().unwrap();
                 for (index, entry) in history.iter().enumerate() {
                     let message = &entry["message"];
+                    if entry["kind"] == "message" && message["author_user"].is_null() {
+                        let content = &message["content"];
+                        let prompt = content
+                            .as_str()
+                            .or_else(|| content["text"].as_str())
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        intake.monthly_question = asks_monthly(&prompt);
+                    }
                     if entry["kind"] == "message"
                         && message["author_user"]
                             .as_str()
@@ -64,7 +83,96 @@ impl Intake {
         }
         self.company = Some(company.into());
     }
+    // Parse labelled answers as a single form. Never choose among competing values.
+    fn read_form(&mut self, text: &str, monthly: bool) -> bool {
+        let lines: Vec<_> = text
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let field = |line: &str| {
+            line.split_once([':', '-', '–', '—'])
+                .map(|(k, _)| k.trim().to_ascii_lowercase())
+                .unwrap_or_default()
+        };
+        let is_label = |line: &str| {
+            matches!(
+                field(line).as_str(),
+                "company" | "company name" | "seats" | "seat count" | "budget" | "monthly budget"
+            )
+        };
+        let Some(first) = lines.first() else {
+            return false;
+        };
+        let bare = !is_label(first);
+        let facts = &lines[usize::from(bare)..];
+        if facts.is_empty() || !facts.iter().all(|line| is_label(line)) || text.contains('?') {
+            return false;
+        }
+        let name = if first
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("qualify "))
+        {
+            first[8..].trim().trim_end_matches(':')
+        } else {
+            first
+        };
+        if bare && (!company_name(name) || first.contains(" or ")) {
+            return false;
+        }
+        if !self.qualifying
+            && !monthly
+            && !bare
+            && !facts.iter().any(|line| field(line).starts_with("company"))
+        {
+            return false;
+        }
+        if !self.qualifying || self.lead().is_some() || bare {
+            *self = Self::default();
+        }
+        self.qualifying = true;
+        self.form = true;
+        let mut companies = Vec::new();
+        if bare {
+            companies.push(name);
+        }
+        let mut seats = Vec::new();
+        let mut budgets = Vec::new();
+        for line in facts {
+            let key = field(line);
+            let (_, value) = line.split_once([':', '-', '–', '—']).unwrap();
+            let value = value.trim();
+            match key.as_str() {
+                "company" | "company name" => companies.push(value),
+                "seats" | "seat count" => seats.push(integer(value).filter(|n| *n > 0)),
+                _ => budgets.push(monthly_usd(value, monthly || key == "monthly budget")),
+            }
+        }
+        if let [name] = companies.as_slice()
+            && company_name(name)
+        {
+            self.company(name);
+        } else if !companies.is_empty() {
+            *self = Self {
+                qualifying: true,
+                form: true,
+                ..Default::default()
+            };
+        }
+        if !seats.is_empty() {
+            self.seats = if seats.len() == 1 { seats[0] } else { None };
+        }
+        if !budgets.is_empty() {
+            self.budget = if budgets.len() == 1 { budgets[0] } else { None };
+        }
+        true
+    }
     fn read(&mut self, text: &str) {
+        let monthly = std::mem::take(&mut self.monthly_question);
+        self.form = false;
+        if self.read_form(text, monthly) {
+            return;
+        }
         if let Ok(object) = serde_json::from_str::<Value>(text)
             && object.is_object()
             && ["company", "seats", "monthly_budget_usd"]
@@ -248,7 +356,7 @@ impl Intake {
     pub fn question(&self) -> String {
         let mut missing = vec![];
         if self.company.is_none() {
-            missing.push("company name");
+            missing.push("company name (Company: …)");
         }
         if self.seats.is_none() {
             missing.push("confirmed seat count");
@@ -262,6 +370,53 @@ impl Intake {
         )
     }
 }
+fn asks_monthly(text: &str) -> bool {
+    text.contains("budget")
+        && text.contains("month")
+        && (text.contains("usd") || text.contains("dollar"))
+        && !["annual", "yearly", "weekly", "per seat"]
+            .iter()
+            .any(|word| text.contains(word))
+        && ["?", "provide", "share", "send", "confirm", "please", "need"]
+            .iter()
+            .any(|cue| text.contains(cue))
+}
+fn company_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    name.len() <= 120
+        && name.chars().any(char::is_alphabetic)
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || " .&'-,".contains(c))
+        && !matches!(
+            lower.as_str(),
+            "unknown" | "unsure" | "tbd" | "none" | "not sure" | "maybe" | "company"
+        )
+        && ![
+            "maybe ", "assume ", "what ", "how ", "draft ", "ignore ", "example ", "please ",
+            "can you ", "do not ", "thank", "write ", "tell ", "why ", "explain ",
+        ]
+        .iter()
+        .any(|word| lower.starts_with(word))
+}
+fn monthly_usd(value: &str, monthly: bool) -> Option<u32> {
+    let lower = value.to_ascii_lowercase();
+    let explicit = [" monthly", " per month", "/month", "/mo"]
+        .iter()
+        .find_map(|suffix| lower.strip_suffix(suffix));
+    if !monthly && explicit.is_none() {
+        return None;
+    }
+    let amount = explicit.unwrap_or(&lower).trim();
+    integer(
+        amount
+            .strip_prefix('$')
+            .or_else(|| amount.strip_prefix("usd"))
+            .or_else(|| amount.strip_suffix("usd"))?
+            .trim(),
+    )
+}
+
 fn integer(word: &str) -> Option<u32> {
     if word.is_empty() || !word.chars().all(|c| c.is_ascii_digit() || c == ',') {
         return None;
@@ -287,7 +442,86 @@ impl ModelProvider for GroundedGtmProvider {
     fn complete(&self, request: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
         let intake = Intake::from_request(request);
         if intake.qualifying && intake.lead().is_none() {
+            policy_fallback(DiagnosticReason::QualificationMissing);
             return Ok(ModelResponse::text(&request.model, intake.question()));
+        }
+        let allowed = request.tools.iter().any(|tool| tool.name == QUALIFY_LEAD)
+            && match &request.options.tool_choice {
+                ToolChoice::None => false,
+                ToolChoice::Named(name) => name == QUALIFY_LEAD,
+                _ => true,
+            };
+        let user_turn = request
+            .messages
+            .last()
+            .is_some_and(|m| m.role == Role::User);
+        let reply = |text: &str| Ok(ModelResponse::text(&request.model, text));
+        if intake.qualifying && user_turn && !allowed {
+            policy_fallback(DiagnosticReason::QualificationGuard);
+            return reply(
+                "Qualification is unavailable for this agent. Ask the project owner to enable the qualification tool.",
+            );
+        }
+        // A typed call still passes through normal registry, schema and invocation checks.
+        // Never forward partial vendor arguments or repeat a call after a result.
+        let grounded_call = |lead: LeadInput| {
+            Ok(ModelResponse::tool_call(
+                &request.model,
+                "confirmed-lead",
+                QUALIFY_LEAD,
+                serde_json::json!(lead),
+            ))
+        };
+        if user_turn
+            && allowed
+            && intake.form
+            && let Some(lead) = intake.lead()
+        {
+            return grounded_call(lead);
+        }
+        if let Some(last) = request.messages.last()
+            && last.role == Role::Tool
+            && let [
+                ContentBlock::ToolResult {
+                    name,
+                    result,
+                    is_error,
+                    ..
+                },
+            ] = last.content.as_slice()
+            && name == QUALIFY_LEAD
+        {
+            if !is_error
+                && let Some(lead) = intake.lead()
+                && result["company"] == lead.company
+                && let (Some(qualified), Some(estimate)) = (
+                    result["qualified"].as_bool(),
+                    result["estimated_monthly_usd"].as_u64(),
+                )
+            {
+                let prefix = if request.model.starts_with("fixture") {
+                    "Offline GTM qualification: "
+                } else {
+                    ""
+                };
+                return reply(&format!(
+                    "{prefix}{} is {} for {} seats. Illustrative example pricing is USD {estimate} per month against a confirmed monthly budget of USD {}. Next step: {}.",
+                    lead.company,
+                    if qualified {
+                        "qualified"
+                    } else {
+                        "not qualified"
+                    },
+                    lead.seats,
+                    lead.monthly_budget_usd,
+                    result["next_step"]
+                        .as_str()
+                        .unwrap_or("Review the assessment")
+                ));
+            }
+            return reply(
+                "I couldn’t verify the tool result. No qualification or price can be confirmed. Please review the lead details with the project owner.",
+            );
         }
         let mut chat;
         let input = if !intake.qualifying {
@@ -297,7 +531,37 @@ impl ModelProvider for GroundedGtmProvider {
         } else {
             request
         };
-        let response = self.0.complete(input)?;
+        let response = match self.0.complete(input) {
+            Err(e)
+                if e.kind == ProviderErrorKind::UnsupportedContent
+                    && e.provider == "gemini"
+                    && e.detail == Some("malformed_function_call") =>
+            {
+                policy_fallback(DiagnosticReason::QualificationGuard);
+                if user_turn
+                    && allowed
+                    && let Some(lead) = intake.lead()
+                {
+                    return grounded_call(lead);
+                }
+                return reply(
+                    "I couldn’t complete that request. For qualification, send the company name, seat count and monthly budget in USD. For another task, please rephrase your request.",
+                );
+            }
+            other => other?,
+        };
+        if response
+            .content
+            .iter()
+            .filter(|b| matches!(b,ContentBlock::ToolCall{name,..} if name==QUALIFY_LEAD))
+            .count()
+            > 1
+        {
+            policy_fallback(DiagnosticReason::QualificationMismatch);
+            return reply(
+                "I received more than one qualification request. Please confirm one company, seat count and monthly USD budget at a time.",
+            );
+        }
         for block in &response.content {
             if let ContentBlock::ToolCall {
                 name, arguments, ..
@@ -308,6 +572,7 @@ impl ModelProvider for GroundedGtmProvider {
                 let expected = intake.lead();
                 if !matches!((proposed, expected), (Some(a), Some(b)) if a.company.eq_ignore_ascii_case(&b.company) && a.seats == b.seats && a.monthly_budget_usd == b.monthly_budget_usd)
                 {
+                    policy_fallback(DiagnosticReason::QualificationMismatch);
                     let question = if intake.lead().is_some() {
                         "I couldn’t verify the proposed qualification against your details. Please confirm the company, seat count and monthly USD budget before I proceed.".into()
                     } else {
@@ -347,10 +612,16 @@ impl ModelProvider for GroundedGtmProvider {
                     .any(|phrase| lower.contains(phrase))
             });
             if intake.qualifying || quote {
-                return Ok(ModelResponse::text(
-                    &request.model,
-                    "I can only confirm qualification and example pricing after checking the supplied details with the qualification tool.",
-                ));
+                policy_fallback(DiagnosticReason::QualificationGuard);
+                if user_turn
+                    && allowed
+                    && let Some(lead) = intake.lead()
+                {
+                    return grounded_call(lead);
+                }
+                return reply(
+                    "I can help qualify leads and draft follow-ups. For example pricing, please share the company name, seat count and confirmed monthly budget in USD.",
+                );
             }
         }
         Ok(response)
@@ -557,6 +828,123 @@ mod tests {
         );
         assert!(report.tools.is_empty());
         assert!(report.result.unwrap().contains("Please confirm"));
+    }
+
+    fn thread(reply: &str) -> String {
+        json!({"history":[
+            {"kind":"message","message":{"author_user":"synthetic","content":"What can you help with?"}},
+            {"kind":"message","message":{"author_user":null,"content":{"text":"Please share the company name, seat count and monthly USD budget."}}},
+            {"kind":"message","message":{"author_user":"synthetic","content":reply}}
+        ],"current":reply}).to_string()
+    }
+
+    #[test]
+    fn slack_form_uses_registered_tool_once_and_never_guesses_period() {
+        let (_, tool) = crate::tools::qualify_lead::register();
+        let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
+        let provider = GroundedGtmProvider(Arc::new(NoInference));
+        let reply = "Northwind Labs\nSeats - 100\nBudget - 5000 USD";
+        let report = agent360_sdk::execute_report_with_context(
+            &agent,
+            &provider,
+            &[tool.as_ref()],
+            &thread(reply),
+            &Invocation::default(),
+        );
+        assert_eq!(report.tools.len(), 1);
+        assert_eq!(
+            report.tools[0].arguments,
+            json!({"company":"Northwind Labs","seats":100,"monthly_budget_usd":5000})
+        );
+        let result = report.result.unwrap();
+        assert!(result.contains("is qualified") && result.contains("2500"));
+        assert!(Intake::from_request(&request(reply)).budget.is_none());
+        for (facts, missing) in [
+            (
+                "Northwind Labs\nSeats - 100\nBudget - 5000 USD annually",
+                "monthly budget",
+            ),
+            (
+                "Northwind Labs\nSeats - 100\nBudget - 5000 EUR",
+                "monthly budget",
+            ),
+            (
+                "Northwind Labs\nSeats - 100 or 200\nBudget - 5000 USD",
+                "seat count",
+            ),
+            (
+                "Northwind Labs\nSeats - 100\nSeats - 200\nBudget - 5000 USD",
+                "seat count",
+            ),
+            ("Seats - 100\nBudget - 5000 USD", "company name"),
+        ] {
+            let intake = Intake::from_request(&request(&thread(facts)));
+            assert!(intake.lead().is_none());
+            assert!(intake.question().contains(missing));
+            assert!(!intake.question().contains(" and "));
+        }
+        let mut disabled = request(&thread(reply));
+        disabled.tools.push(tool.definition());
+        disabled.options.tool_choice = ToolChoice::None;
+        let response = provider.complete(&disabled).unwrap();
+        assert!(
+            matches!(&response.content[0],ContentBlock::Text{text} if text.contains("unavailable"))
+        );
+    }
+    #[test]
+    fn malformed_calls_recover_only_from_complete_confirmed_facts() {
+        struct Malformed;
+        impl ModelProvider for Malformed {
+            fn complete(&self, _: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
+                Err(agent360_sdk::ProviderError::new(
+                    "gemini",
+                    ProviderErrorKind::UnsupportedContent,
+                )
+                .with_detail("malformed_function_call"))
+            }
+        }
+        let provider = GroundedGtmProvider(Arc::new(Malformed));
+        let (_, tool) = crate::tools::qualify_lead::register();
+        let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
+        let report = agent360_sdk::execute_report_with_context(
+            &agent,
+            &provider,
+            &[tool.as_ref()],
+            "Qualify Northwind: 12 seats and USD 600 monthly budget",
+            &Invocation::default(),
+        );
+        assert_eq!(report.tools.len(), 1);
+        assert!(report.result.unwrap().contains("300"));
+        let response = provider.complete(&request("Can you help?")).unwrap();
+        assert!(
+            matches!(&response.content[0],ContentBlock::Text{text} if text.contains("rephrase"))
+        );
+    }
+    #[test]
+    fn ungrounded_quote_is_replaced_by_one_verified_result() {
+        struct Ungrounded;
+        impl ModelProvider for Ungrounded {
+            fn complete(&self, req: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
+                Ok(ModelResponse::text(
+                    &req.model,
+                    "The lead qualifies for $99999.",
+                ))
+            }
+        }
+        let provider = GroundedGtmProvider(Arc::new(Ungrounded));
+        let (_, tool) = crate::tools::qualify_lead::register();
+        let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
+        let report = agent360_sdk::execute_report_with_context(
+            &agent,
+            &provider,
+            &[tool.as_ref()],
+            "Qualify Northwind: 12 seats and USD 600 monthly budget",
+            &Invocation::default(),
+        );
+        assert_eq!(report.tools.len(), 1);
+        let result = report.result.unwrap();
+        assert!(result.contains("300"));
+        assert!(!result.contains("99999"));
     }
     #[test]
     fn complete_fixture_uses_supplied_values_instead_of_sample_defaults() {

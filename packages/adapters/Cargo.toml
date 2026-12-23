@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64 = "0.22"
 getrandom = "0.4"
 opentelemetry = "0.31"
 opentelemetry_sdk = "0.31"
