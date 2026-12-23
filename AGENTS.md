@@ -11,6 +11,27 @@ Read [docs/PRODUCT.md](docs/PRODUCT.md) for the product baseline and
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for setup, architecture and current limits.
 This repository is an initial scaffold, not the complete Phase 1 implementation.
 
+## Required workflow for every work item
+
+1. **Create a fresh branch from `main` before making any edits.** Run
+   `git switch -c <new-branch> main` and do all work for the item on that
+   branch, including documentation and OpenSpec edits.
+2. **Before changing any code or tests, ensure an active OpenSpec change
+   covers the work.** This applies to every code change, including bug fixes
+   and refactors. Check `openspec/changes/` for a matching active change.
+   Create or update the change only on the new feature branch. Create one
+   if none exists, or update a related change if its scope is incomplete.
+   Document the intended behavior and implementation
+   tasks before editing code. Archived changes do not count. If the scope
+   expands, update the active change before implementing the new scope.
+3. **Complete and verify the work on the feature branch.** Check the result
+   against the documented scope and run the relevant checks.
+4. **Archive the completed OpenSpec change on that branch before merging.**
+   Commit the archive and any resulting specification updates alongside the
+   work. Never archive an unfinished change.
+5. **Merge the verified branch into `main`.** Switch to `main` and merge the
+   feature branch, including its OpenSpec archive when applicable.
+
 ## Layout and boundaries
 
 - `apps/examples/`: category directory; gtm-agents/ is a runnable application crate.
@@ -67,14 +88,7 @@ variants and version constants do not imply implemented workflows or stable
 compatibility guarantees. Document deferred wiring and limitations explicitly;
 do not present scaffolding as production durability or a completed product phase.
 
-## Spec-driven development
-
-**Create an OpenSpec change before making any code changes.** Check whether
-an active change already covers the work. If it does, use that change.
-Otherwise, create one under `openspec/changes/` and document the intended
-behavior and implementation tasks before editing code or tests.
-Keep implementation within the documented scope. Update the change first
-if the scope expands.
+## OpenSpec reference
 
 OpenSpec uses the `spec-driven` schema in `openspec/config.yaml`. Shared workflow
 skills in `.agents/skills/openspec-*/` are intended for OpenCode and other clients
