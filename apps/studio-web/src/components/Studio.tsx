@@ -1,5 +1,6 @@
 import { Button, ConsoleShell, TextField } from "@accord360/ui";
 import {
+  Link,
   Outlet,
   useBlocker,
   useLocation,
@@ -11,6 +12,7 @@ import {
   Activity,
   ArrowRight,
   Bot,
+  Boxes,
   GitBranch,
   LayoutDashboard,
   LogOut,
@@ -38,6 +40,7 @@ import {
   type Rights,
   type Version,
 } from "../api";
+import type { ProjectEntry } from "../api/project-components";
 import { sections } from "../navigation";
 import { schemaIssue } from "../schemaRules";
 import { stepLibrary } from "../stepLibrary";
@@ -56,6 +59,7 @@ export type DraftReview = {
 };
 
 type Catalog = {
+  project?: ProjectEntry[];
   app: App;
   rights: Rights;
   prompts: string[];
@@ -147,6 +151,7 @@ function useWorkspace() {
     sections.findIndex((x) => x === pathname.replace(/\/$/, "")),
   );
   const search = query.q ?? "";
+  const browser = pathname === "/components" || pathname === "/components/";
   const dashboard = pathname === "/";
   const showRuns = pathname === "/runs" || pathname.startsWith("/runs/");
   const traceTab =
@@ -393,6 +398,7 @@ function useWorkspace() {
     if (!catalog || migrateBookmark(catalog)) return;
     const key =
       !dashboard &&
+      !browser &&
       !showRuns &&
       catalog.components.find(
         (i) =>
@@ -584,6 +590,8 @@ function useWorkspace() {
         },
         { label: traceTab },
       );
+  } else if (browser) {
+    path.push({ label: "Components" });
   } else if (!dashboard) {
     path.push({
       label: selectedGroup.title,
@@ -697,14 +705,22 @@ function useWorkspace() {
                 Runs &amp; traces
               </a>
             )}
-            <h3>Components</h3>
+            {catalog?.project && (
+              <Link to="/components" search={{}} className="nav">
+                <Boxes size={17} />
+                Components
+              </Link>
+            )}
+            <h3>{catalog?.project ? "Editors" : "Components"}</h3>
             {groups.map(({ title, icon: Icon }, i) => (
               <a
                 key={title}
                 href={address(i)}
                 className="nav"
                 aria-current={
-                  !showRuns && !dashboard && i === group ? "page" : undefined
+                  !showRuns && !dashboard && !browser && i === group
+                    ? "page"
+                    : undefined
                 }
                 onClick={(e) => {
                   e.preventDefault();

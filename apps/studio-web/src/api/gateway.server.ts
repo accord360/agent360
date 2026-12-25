@@ -1,3 +1,4 @@
+import { projectComponents } from "./project-components.server";
 import { title, triggeredWorkflows } from "../triggeredWorkflows";
 import type { Command, Item } from "./index";
 type Result = {
@@ -275,6 +276,17 @@ export async function execute(
         result = {
           app,
           rights,
+          project:
+            rights.read === true &&
+            !rights.managed &&
+            ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+              ? projectComponents(
+                  app,
+                  components,
+                  local,
+                  rights.full_catalog === true,
+                )
+              : undefined,
           prompts: components
             .filter((i) => i.kind === "prompt")
             .map((i) => i.key),

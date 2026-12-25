@@ -30,6 +30,7 @@ test("Studio matches direct links and returns an actionable 404", async () => {
   for (const path of [
     "/",
     "/agents",
+    "/components",
     "/workflows",
     "/triggers",
     "/triggered-workflows",
