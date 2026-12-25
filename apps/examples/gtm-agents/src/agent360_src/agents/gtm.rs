@@ -12,7 +12,6 @@ pub(crate) fn gtm(input: String, context: &AgentContext<'_>) -> Result<String> {
     context.complete(&input)
 }
 
-/// Deterministic offline replies using the same explicit lead intake as live mode.
 pub(crate) struct GtmFixture;
 impl ModelProvider for GtmFixture {
     fn complete(&self, request: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {

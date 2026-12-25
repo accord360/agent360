@@ -1,6 +1,6 @@
 import type { Item } from "./api";
 
-function identity(item: Item) {
+export function stepIdentity(item: Item) {
   return item.definition
     ? JSON.stringify([item.origin, item.definition, item.version])
     : item.key;
@@ -9,7 +9,7 @@ export function usages(items: Item[], id: string) {
   const current = items.find((i) => i.kind === "step" && i.id === id);
   return current
     ? items.filter(
-        (i) => i.kind === "step" && identity(i) === identity(current),
+        (i) => i.kind === "step" && stepIdentity(i) === stepIdentity(current),
       )
     : [];
 }
@@ -65,7 +65,7 @@ export function stepLibrary(items: Item[]): Item[] {
         ))
     )
       continue;
-    const key = identity(item);
+    const key = stepIdentity(item);
     const registrations = groups.get(key) ?? [];
     registrations.push(item);
     groups.set(key, registrations);

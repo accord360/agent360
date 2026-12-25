@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as StudioRouteImport } from './routes/_studio'
 import { Route as StudioIndexRouteImport } from './routes/_studio.index'
 import { Route as StudioAgentsRouteImport } from './routes/_studio.agents'
+import { Route as StudioComponentsRouteImport } from './routes/_studio.components'
 import { Route as StudioRunsRouteImport } from './routes/_studio.runs'
 import { Route as StudioStepsRouteImport } from './routes/_studio.steps'
 import { Route as StudioToolsRouteImport } from './routes/_studio.tools'
@@ -32,6 +33,11 @@ const StudioIndexRoute = StudioIndexRouteImport.update({
 const StudioAgentsRoute = StudioAgentsRouteImport.update({
   id: '/agents',
   path: '/agents',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioComponentsRoute = StudioComponentsRouteImport.update({
+  id: '/components',
+  path: '/components',
   getParentRoute: () => StudioRoute,
 } as any)
 const StudioRunsRoute = StudioRunsRouteImport.update({
@@ -74,6 +80,7 @@ const StudioRunsRunIdRoute = StudioRunsRunIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof StudioIndexRoute
   '/agents': typeof StudioAgentsRoute
+  '/components': typeof StudioComponentsRoute
   '/runs': typeof StudioRunsRouteWithChildren
   '/steps': typeof StudioStepsRoute
   '/tools': typeof StudioToolsRoute
@@ -84,6 +91,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/agents': typeof StudioAgentsRoute
+  '/components': typeof StudioComponentsRoute
   '/runs': typeof StudioRunsRouteWithChildren
   '/steps': typeof StudioStepsRoute
   '/tools': typeof StudioToolsRoute
@@ -97,6 +105,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_studio': typeof StudioRouteWithChildren
   '/_studio/agents': typeof StudioAgentsRoute
+  '/_studio/components': typeof StudioComponentsRoute
   '/_studio/runs': typeof StudioRunsRouteWithChildren
   '/_studio/steps': typeof StudioStepsRoute
   '/_studio/tools': typeof StudioToolsRoute
@@ -111,6 +120,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/agents'
+    | '/components'
     | '/runs'
     | '/steps'
     | '/tools'
@@ -121,6 +131,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/agents'
+    | '/components'
     | '/runs'
     | '/steps'
     | '/tools'
@@ -133,6 +144,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/_studio'
     | '/_studio/agents'
+    | '/_studio/components'
     | '/_studio/runs'
     | '/_studio/steps'
     | '/_studio/tools'
@@ -168,6 +180,13 @@ declare module '@tanstack/react-router' {
       path: '/agents'
       fullPath: '/agents'
       preLoaderRoute: typeof StudioAgentsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/components': {
+      id: '/_studio/components'
+      path: '/components'
+      fullPath: '/components'
+      preLoaderRoute: typeof StudioComponentsRouteImport
       parentRoute: typeof StudioRoute
     }
     '/_studio/runs': {
@@ -236,6 +255,7 @@ const StudioRunsRouteWithChildren = StudioRunsRoute._addFileChildren(
 
 interface StudioRouteChildren {
   StudioAgentsRoute: typeof StudioAgentsRoute
+  StudioComponentsRoute: typeof StudioComponentsRoute
   StudioRunsRoute: typeof StudioRunsRouteWithChildren
   StudioStepsRoute: typeof StudioStepsRoute
   StudioToolsRoute: typeof StudioToolsRoute
@@ -247,6 +267,7 @@ interface StudioRouteChildren {
 
 const StudioRouteChildren: StudioRouteChildren = {
   StudioAgentsRoute: StudioAgentsRoute,
+  StudioComponentsRoute: StudioComponentsRoute,
   StudioRunsRoute: StudioRunsRouteWithChildren,
   StudioStepsRoute: StudioStepsRoute,
   StudioToolsRoute: StudioToolsRoute,

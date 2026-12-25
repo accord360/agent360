@@ -1,3 +1,5 @@
+import { projectKinds, type ProjectKind } from "./api/project-components";
+
 export const sections = [
   "/agents",
   "/workflows",
@@ -7,6 +9,7 @@ export const sections = [
   "/tools",
 ] as const;
 export type StudioSearch = {
+  kind?: ProjectKind;
   component?: string;
   q?: string;
   step?: string;
@@ -15,6 +18,8 @@ export type StudioSearch = {
 };
 export function studioSearch(input: Record<string, unknown>): StudioSearch {
   const out: StudioSearch = {};
+  const kind = projectKinds.find((k) => k === input.kind);
+  if (kind) out.kind = kind;
   for (const key of ["component", "q", "step", "tab"] as const) {
     const value = input[key];
     if (typeof value === "string" && value) out[key] = value;

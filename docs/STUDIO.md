@@ -236,6 +236,30 @@ agents, workflows, steps, tools and surfaces. The application host owns
 registration and shared transports. Studio resolves only paths in the
 project's explicit source map.
 
+### Browse project components
+
+Open [Components](http://127.0.0.1:3000/components) under Workspace in GTM
+Studio. Search by name, file, workflow or attached agent. Select a group
+to see all entries and bookmark the filtered URL. Open agents, workflows,
+steps and tools in their editors. Under Surfaces, select an attached agent
+to open its Surfaces tab. The browser itself is read-only.
+
+Both GTM Compose profiles mount only the project's binding map read-only
+at `AGENT360_COMPONENT_ROOT/studio.bindings.json`. The Studio server accepts
+the default loopback connection in the local development workspace with
+read access. It matches the application name and intersects catalog keys
+with declared Rust files under `src/agent360_src`. Only full-catalog readers
+see relative paths. Source contents and prompts stay out of the browser.
+Inline steps use their workflow file. Shared definitions appear once per
+origin and version with links to their registrations. Editor counts can
+also include SDK components without a project binding.
+
+For a new component, register it in the harness and add its key and
+relative file to the binding map. Refresh Studio after updating the project.
+The map describes source locations without scanning or checking out code.
+Without a matching map the editors remain available. For local development
+`AGENT360_SOURCE_ROOT` is a fallback when `AGENT360_COMPONENT_ROOT` is unset.
+
 ### Developer source access
 
 Start a writable local API as above. In a private shell, export

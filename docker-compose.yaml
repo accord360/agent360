@@ -162,6 +162,7 @@ services:
         condition: service_healthy
     environment:
       AGENT360_SOURCE_PROJECT: gtm-agents-demo
+      AGENT360_COMPONENT_ROOT: /studio/project
       AGENT360_GATEWAY_LOGS: "1"
       AGENT360_STUDIO_LABEL: GTM Agents
       AGENT360_PUBLIC_API: http://127.0.0.1:${AGENT360_GTM_AGENTS_API_PORT:-8000}
@@ -174,6 +175,12 @@ services:
     user: "65532:65532"
     volumes:
       - gtm-studio-ipc:/studio-ipc:ro
+      - type: bind
+        source: ./apps/examples/gtm-agents/studio.bindings.json
+        target: /studio/project/studio.bindings.json
+        read_only: true
+        bind:
+          create_host_path: false
     networks: [edge]
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:3612/').then(r => process.exit(r.ok ? 0 : 1))"]
