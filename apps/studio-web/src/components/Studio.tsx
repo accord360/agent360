@@ -133,6 +133,7 @@ function selectedTab(
     detail.component.kind === "agent"
   )
     return "Chat";
+  if (tab === "tools" && detail.component.kind === "agent") return "Tools";
   if (tab === "surfaces" && detail.component.kind === "agent")
     return "Surfaces";
   if (tab === "source" && rights.source_sync) return "Source";

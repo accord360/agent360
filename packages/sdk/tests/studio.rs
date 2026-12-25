@@ -553,3 +553,54 @@ fn bounded_step_parameters_are_pinned_at_approval() -> Result<()> {
     assert_eq!(finish("after")?, Some(json!("ab")));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires disposable AGENT360_TEST_POSTGRES"]
+fn publish_tools_per_agent_and_preserve_pinned_runs() -> Result<()> {
+    struct Tools;
+    impl ModelProvider for Tools {
+        fn complete(&self, r: &ModelRequest) -> ModelResult<ModelResponse> {
+            Ok(ModelResponse::text(&r.model, r.tools.len().to_string()))
+        }
+    }
+    let db = PostgresStore::connect_local(&std::env::var("AGENT360_TEST_POSTGRES").unwrap())?;
+    let mut config = ApplicationConfig::new(db);
+    config.runtime.application = agent360_core::telemetry::TraceContext::fresh().trace_id;
+    for name in ["sales", "hr"] {
+        let agent = AgentBuilder::new(name)
+            .model(Model::new(Tools, "fixture"))
+            .tool(echo::register())
+            .build()?;
+        let registration = agent.registration();
+        if name == "sales" {
+            let graph = WorkflowBuilder::new("review")
+                .then(
+                    TypedStep::agent("reply", &registration, Effect::Pure)
+                        .review_if(true, "reviewer"),
+                )
+                .build()?;
+            config.workflows.push(("review".into(), graph));
+        }
+        config.agents.push(registration);
+    }
+    let app = Application::from_config(config)?;
+    let actor = VerifiedCaller::new("reviewer")?;
+    let key = r#"agent-tool/["sales","echo"]"#;
+    let draft = app.save_edit(&actor, 1, key.into(), json!({"enabled":false}))?;
+    let stale = app.save_edit(&actor, 1, key.into(), json!({"enabled":false}))?;
+    assert_eq!(app.invoke("sales", "a")?, "1");
+    assert_eq!(app.preview_edit(&draft)?["after"]["enabled"], false);
+    app.publish_edit(&actor, &draft.id)?;
+    assert!(app.publish_edit(&actor, &stale.id).is_err());
+    assert_eq!(app.invoke("sales", "a")?, "0");
+    assert_eq!(app.invoke("hr", "a")?, "1");
+    let pinned = app.run_workflow("review", "pinned", json!("a"), Invocation::default())?;
+    assert_eq!(pinned.status, RunStatus::WaitingForApproval);
+    let enable = app.save_edit(&actor, 2, key.into(), json!({"enabled":true}))?;
+    assert_eq!(app.invoke("sales", "a")?, "0");
+    app.publish_edit(&actor, &enable.id)?;
+    assert_eq!(app.invoke("sales", "a")?, "1");
+    app.decide("pinned", "main/0:reply", &actor, true)?;
+    assert_eq!(app.resume_workflow("pinned")?.output, Some(json!("0")));
+    Ok(())
+}

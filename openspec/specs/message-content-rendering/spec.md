@@ -92,3 +92,10 @@ Reply, Notify and Notify Group SHALL carry validated A2UI and nonempty, independ
 - **WHEN** literal or rich content reaches an authorized chat or notification destination
 - **THEN** the consumer can read plain text without interpreting A2UI, and the renderer can use A2UI without extra generation
 - **AND** each recipient has one send and one history entry, with no second text post or transfer of action grants between recipients
+
+### Requirement: Interactive surface compatibility
+The system SHALL render tool and approval events using declared surface capabilities and verify action context on submission.
+
+#### Scenario: A user opens an expired approval on a text-only surface
+- **WHEN** a user opens an expired approval on a text-only surface
+- **THEN** safe text remains readable and no decision can be submitted

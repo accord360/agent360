@@ -226,6 +226,7 @@ fn router_with_connections<S: RunStore + 'static>(
         ));
     }
     let mut routes = admin::routes::<S>()
+        .route("/v1/operator", post(operator::<S>))
         .route("/v1/metrics", axum::routing::get(metrics::<S>))
         .route(
             constants::HEALTH_ROUTE,
@@ -236,6 +237,10 @@ fn router_with_connections<S: RunStore + 'static>(
             axum::routing::get(slack_manifest::<S>),
         )
         .route(constants::WEBHOOK_ROUTE, post(webhook::<S>))
+        .route(
+            "/v1/runs/{run}/observation",
+            axum::routing::get(observation::<S>),
+        )
         .route(constants::EVENTS_ROUTE, axum::routing::get(events::<S>))
         .route(constants::RUN_ROUTE, axum::routing::get(inspect::<S>))
         .route("/v1/runs/{run}/cancel", post(cancel::<S>))
@@ -712,6 +717,68 @@ async fn webhook<S: RunStore + 'static>(
         )
     })??;
     Ok(Json(result))
+}
+async fn operator<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+    request: std::result::Result<
+        Json<agent360_application::operator::Request>,
+        axum::extract::rejection::JsonRejection,
+    >,
+) -> Response {
+    use agent360_application::operator::Failure;
+    let Ok(caller) = state.identity.verify(&headers) else {
+        return (StatusCode::UNAUTHORIZED, Json(Failure::Denied)).into_response();
+    };
+    let Ok(Json(request)) = request else {
+        return (StatusCode::BAD_REQUEST, Json(Failure::Invalid)).into_response();
+    };
+    match crate::observability::spawn_blocking(move || state.app.command(&caller, request))
+        .await
+        .unwrap_or(Err(Failure::Unavailable))
+    {
+        Ok(reply) => Json(reply).into_response(),
+        Err(error) => (
+            match error {
+                Failure::Denied => StatusCode::FORBIDDEN,
+                Failure::Conflict => StatusCode::CONFLICT,
+                Failure::Invalid => StatusCode::BAD_REQUEST,
+                Failure::Version => StatusCode::NOT_ACCEPTABLE,
+                Failure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            },
+            Json(error),
+        )
+            .into_response(),
+    }
+}
+async fn observation<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    Path(run): Path<String>,
+    headers: HeaderMap,
+) -> std::result::Result<Json<agent360_application::Observation>, ApiError> {
+    let caller = state.identity.verify(&headers).map_err(|_| {
+        ApiError(
+            StatusCode::UNAUTHORIZED,
+            Error("authentication required".into()),
+        )
+    })?;
+    let cursor = headers
+        .get("x-agent360-cursor")
+        .map(|v| {
+            serde_json::from_slice(v.as_bytes()).map_err(|_| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    Error("invalid event cursor".into()),
+                )
+            })
+        })
+        .transpose()?;
+    crate::observability::spawn_blocking(move || state.app.observe_run(&run, &caller, cursor))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(Json)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, Error("run unavailable".into())))
 }
 async fn events<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,

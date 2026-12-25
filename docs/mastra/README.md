@@ -1,8 +1,8 @@
 # Mastra surface and Agent360 Rust design
 
-[Implementation order and ownership for all 47 families](roadmap.md)
+[Implemented Rust interfaces, tests and ownership for all 47 families](roadmap.md)
 
-Review snapshot, 2026-12-23. Agent360 baseline `50e889e`. Start with the [product direction](../PRODUCT.md), [proposed design](../../openspec/changes/map-rust-capability-coverage/design.md) and [implementation checklist](../../openspec/changes/map-rust-capability-coverage/tasks.md). This is a research inventory. No proposed signature is a promise of compatibility.
+Review snapshot, 2026-12-23. Agent360 baseline `50e889e`. Start with the [product direction](../PRODUCT.md), [proposed design](../../openspec/changes/archive/2026-12-25-map-rust-capability-coverage/design.md) and [implementation checklist](../../openspec/changes/archive/2026-12-25-map-rust-capability-coverage/tasks.md). This is a research inventory. No proposed signature is a promise of compatibility.
 
 ## Find a capability
 
@@ -17,7 +17,7 @@ rg '^reference/(agents|workflows)/' docs/mastra/inventory.csv
 rg -i 'approval|recovery|checkpoint' docs/mastra/capabilities.csv
 ```
 
-## Interpret the evidence
+## Interpret the historical baseline
 
 The [official index](https://mastra.ai/llms.txt) contains 834 distinct entries across the four sections. The union with the official section exports has 1,206 paths. There are 808 in both, 26 index-only and 372 bundle-only. The reference landing page and all 463 children occur in both. Integrations have 183 entries including their overview. Docs add two bundle-only topics beyond the gateway differences. Models add 344 pages beyond the five index entries.
 

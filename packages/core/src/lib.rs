@@ -142,3 +142,5 @@ pub use authorization::{AccessRequest, Authorizer, Grant, Operation};
 
 mod capabilities;
 pub use capabilities::*;
+
+pub mod evidence;

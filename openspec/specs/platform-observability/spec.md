@@ -75,3 +75,10 @@ The SDK SHALL expose every supported public Agent360 span name, event name, inst
 #### Scenario: Prevent vocabulary drift
 - **WHEN** a new public telemetry field or instrument is emitted
 - **THEN** a contract test verifies its SDK constant, documentation, permitted signal types and generated Studio catalog entry
+
+### Requirement: Diagnostic outcome correlation
+The system SHALL attach authorized stage, duration, reason and fallback evidence to evaluation cases separately from workflow status and mark unavailable evidence explicitly.
+
+#### Scenario: A successful turn uses fallback during exporter outage
+- **WHEN** a successful turn uses fallback during exporter outage
+- **THEN** the evaluation retains the workflow result and marks absent trace evidence unavailable without inferring normal behavior

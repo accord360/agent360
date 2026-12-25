@@ -15,12 +15,14 @@ import {
   Network,
   Radio,
   SlidersHorizontal,
+  Wrench,
   Workflow,
 } from "lucide-react";
 import { api } from "../api";
 import { sections } from "../navigation";
 import { AgentChat } from "./agents/AgentChat";
 import { AgentModel } from "./agents/AgentSettings";
+import { AgentTools } from "./agents/AgentTools";
 import { AgentSurfaces } from "./agents/AgentSurfaces";
 import { AgentVersions } from "./agents/AgentVersions";
 import { Instructions } from "./agents/Instructions";
@@ -215,7 +217,7 @@ export function CatalogPage() {
                         ? ["Chat"]
                         : []),
                       ...(prompt ? ["Instructions"] : []),
-                      ...(c.kind === "agent" ? ["Surfaces"] : []),
+                      ...(c.kind === "agent" ? ["Tools", "Surfaces"] : []),
                       "Versions",
                       "References",
                       ...(rights.source_sync ? ["Source"] : []),
@@ -234,6 +236,7 @@ export function CatalogPage() {
                   {t === "Versions" && <History size={14} />}
                   {t === "Settings" && <SlidersHorizontal size={14} />}
                   {t === "Chat" && <MessageSquare size={14} />}
+                  {t === "Tools" && <Wrench size={14} />}
                   {t === "Surfaces" && <Radio size={14} />}
                   {t === "References" && <Network size={14} />}
                   {t}
@@ -251,6 +254,19 @@ export function CatalogPage() {
                   visible={tab === "Chat"}
                 />
               )}
+            {c.kind === "agent" && tab === "Tools" && (
+              <AgentTools
+                key={selected + ":" + detail.generation}
+                detail={detail}
+                rights={rights}
+                blocked={unsaved || busy}
+                environment={app.workspace.environment}
+                published={async () => {
+                  await refresh();
+                  setNotice("Tool assignment published.");
+                }}
+              />
+            )}
             {c.kind === "agent" && tab === "Surfaces" && (
               <AgentSurfaces
                 key={selected + ":" + detail.generation}

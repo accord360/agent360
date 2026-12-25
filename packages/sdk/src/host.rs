@@ -57,6 +57,9 @@ impl WorkflowBuilder {
     pub fn steps(self, nodes: impl IntoIterator<Item = Node>) -> Self {
         nodes.into_iter().fold(self, Self::step)
     }
+    pub fn compile(self) -> Result<VersionedPlan> {
+        self.build()?.compile()
+    }
     pub fn build(self) -> Result<Graph> {
         if self.duplicate {
             return Err(Error("duplicate workflow step".into()));
@@ -423,6 +426,9 @@ pub struct RunHandle<S> {
     caller: VerifiedCaller,
 }
 impl<S: RunStore + 'static> RunHandle<S> {
+    pub fn observe(&self, after: Option<EventCursor>) -> Result<Observation> {
+        self.app.observe_run(&self.id, &self.caller, after)
+    }
     pub fn inspect(&self) -> Result<GraphRun> {
         self.app.inspect_run(&self.id, &self.caller)
     }

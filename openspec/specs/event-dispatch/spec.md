@@ -89,3 +89,10 @@ omit credentials and private agent instructions.
 #### Scenario: Transport-specific manifest
 - **WHEN** an authorized caller requests the manifest before or after connecting the Slack app
 - **THEN** the HTTP configuration includes the connection's event and interactivity callback URLs, the Socket Mode configuration omits them, and unknown or Slack-disabled agents receive an error
+
+### Requirement: Durable schedule occurrences
+The system SHALL persist timezone, missed-tick policy and stable occurrence identity across worker restarts.
+
+#### Scenario: Two workers claim the same due occurrence during a clock change
+- **WHEN** two workers claim the same due occurrence during a clock change
+- **THEN** only one dispatch is admitted for that identity

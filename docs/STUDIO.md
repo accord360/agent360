@@ -502,3 +502,9 @@ Try the [SDK examples](../packages/sdk/tests/controls.rs) in a registered graph.
 4. In the Sales digest, open Collect and check that the result keys are pipeline and renewals. Set one retry if permitted. Only the complete map reaches delivery.
 
 Use **Edit settings**, review the draft and publish with the appropriate grants. Reopen the placement to verify its saved version. Existing runs retain their configuration generation. In Runs, authorized viewers can inspect the selected edge and target, completed item counts, pending approvals, retry attempts and failed branches. No branch payloads appear in these summaries.
+
+### Agent tools
+
+Open an agent’s Tools tab to see its registered assignments. Choose Enable
+or Disable, review the agent and environment, then publish. Only new runs
+use the change. See [operator commands and scope](mastra/operators.md).

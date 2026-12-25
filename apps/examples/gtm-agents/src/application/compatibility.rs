@@ -2,7 +2,8 @@
 use super::*;
 use agent360_sdk::{
     Application, ApplicationConfig, ComponentCall, Effect, Input, Invocation, RunStatus,
-    SqliteStore, StepContext, StepOptions, StorageServices, Transition, WorkflowOptions,
+    SqliteStore, StateStore, StepContext, StepOptions, StorageServices, Transition,
+    WorkflowOptions,
 };
 use serde_json::json;
 
@@ -74,6 +75,28 @@ fn positional_checkpoint_resumes_with_named_agent_step() -> Result<()> {
         assert_eq!(run.status, RunStatus::WaitingForApproval);
         run
     };
+    {
+        // New admissions must reject a different step definition, even under
+        // the same release and graph version. A rejected resume writes nothing.
+        let db = SqliteStore::open(&path)?;
+        let scope = format!("execution:{}", original.context.application);
+        let mut saved = db.load(&scope, run_id)?.unwrap();
+        let app = Application::from_config(open()?)?;
+        assert!(matches!(app.resume_workflow(run_id), Err(e) if e.0 == "workflow plan changed"));
+        assert_eq!(db.load(&scope, run_id)?.unwrap().revision, saved.revision);
+
+        // Reconstruct the wire format actually persisted by the legacy runtime.
+        // Its positional checkpoint predates structural plan pinning.
+        assert!(
+            saved
+                .value
+                .as_object_mut()
+                .unwrap()
+                .remove("plan")
+                .is_some()
+        );
+        db.compare_exchange(&scope, run_id, Some(saved.revision), saved.value)?;
+    }
     {
         let app = Application::from_config(open()?)?;
         assert!(

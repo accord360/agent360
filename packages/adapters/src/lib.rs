@@ -8,3 +8,9 @@ pub use incoming::api::{RUNS_ROUTE, RunApi};
 pub use incoming::cli::CliConfig;
 
 pub mod bootstrap;
+
+pub mod connections;
+
+pub mod operator_client;
+
+pub mod isolation;

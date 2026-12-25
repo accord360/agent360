@@ -74,3 +74,10 @@ The harness SHALL demonstrate a simulated UTC daily cron occurrence starting a p
 #### Scenario: Credential-free test command
 - **WHEN** the fixture digest command runs without Python setup or provider credentials
 - **THEN** it executes the cron-to-parent-to-children path using the local delivery sink
+
+### Requirement: Pinned workflow plans
+The system SHALL bind input schemas, branches, joins and nested steps to the admitted plan revision.
+
+#### Scenario: An incompatible plan replaces one awaiting a join
+- **WHEN** an incompatible plan replaces one awaiting a join
+- **THEN** the original plan continues or reports incompatibility without replaying completed branches

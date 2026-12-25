@@ -50,3 +50,14 @@ The harness SHALL provide a durable fixture sink with inspectable receipts and s
 #### Scenario: Fixture digest execution
 - **WHEN** the local digest fixture runs for three seeded recipients
 - **THEN** it captures only local receipts and makes no Slack, email or model requests
+
+### Requirement: Origin-bound channel adapters
+The system SHALL validate ingress authenticity and bind reply receipts to connection, thread and delivery key across retries.
+
+#### Scenario: A signed inbound event is retried after a receipt commits
+- **WHEN** a signed inbound event is retried after a receipt commits
+- **THEN** the original receipt is reused without sending another reply
+
+#### Scenario: Origin-bound channel adapters succeeds
+- **WHEN** a verified user requests an authorized delegated action in a thread
+- **THEN** the approved result returns once to that thread with a correlated receipt

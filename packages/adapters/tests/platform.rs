@@ -385,6 +385,43 @@ async fn actual_http_chat_stream_and_scoped_event_replay() {
     .unwrap();
     assert!(text.contains("event: execution"));
     assert!(text.contains("event: result"));
+    let poll = |cursor: &str, subject: &str| {
+        Request::builder()
+            .uri(format!("/v1/runs/{}/observation", result.run.id))
+            .header("authorization", subject)
+            .header("x-agent360-cursor", cursor)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let cursor =
+        json!({"application":"platform-test","run":result.run.id,"sequence":0}).to_string();
+    let response = router
+        .clone()
+        .oneshot(poll(&cursor, "Bearer fixture"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let page: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(page["kind"], "committed");
+    assert!(!page["events"].as_array().unwrap().is_empty());
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(poll(&cursor, "Bearer other"))
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let response = router
+        .clone()
+        .oneshot(poll(&page["cursor"].to_string(), "Bearer fixture"))
+        .await
+        .unwrap();
+    let page: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(page["events"], json!([]));
     let request = Request::builder()
         .uri(format!("/v1/runs/{}/events", result.run.id))
         .header("authorization", "Bearer other")
@@ -439,6 +476,55 @@ fn configured_cron_and_webhook_share_dispatch_and_dedup() {
             translate: Ok,
         });
     }
+    let file = std::env::temp_dir().join(telemetry::TraceContext::fresh().trace_id);
+    let mut durable = config(
+        Arc::new(SqliteStore::open(&file).unwrap()),
+        Arc::new(Provider::default()),
+    );
+    durable.triggers = c.triggers.clone();
+    durable.workflows = c.workflows.clone();
+    for key in ["hourly", "parallel-hourly", "hook"] {
+        durable.triggered_workflows.push(TriggeredWorkflow {
+            trigger: key.into(),
+            target: None,
+            workflow: "background".into(),
+            translate: Ok,
+        });
+    }
+    let scheduled = Application::from_config(durable).unwrap();
+    let plan = agent360_application::triggers::Schedule {
+        expression: "0 0 * * * * *".into(),
+        timezone: "UTC".into(),
+        offsets: [(-1, 0)].into(),
+        missed: agent360_application::triggers::Missed::CatchUp,
+    };
+    let gate = std::sync::Barrier::new(2);
+    let enqueue = || {
+        gate.wait();
+        scheduled.enqueue_due("hourly", &plan, 0)
+    };
+    let work = std::thread::scope(|scope| {
+        let a = scope.spawn(enqueue);
+        let b = scope.spawn(enqueue);
+        [a.join().unwrap(), b.join().unwrap()]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(work.len(), 1);
+    assert!(
+        scheduled
+            .enqueue_due("hourly", &plan, 0)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        scheduled.graph_run(&work[0]).unwrap().status,
+        RunStatus::Queued
+    );
+    drop(scheduled);
+    std::fs::remove_file(file).unwrap();
     let app = Application::from_config(c).unwrap();
     let first = app.tick(0).unwrap();
     assert_eq!(first.len(), 2);
@@ -3160,4 +3246,121 @@ fn grants_check_review_and_resume_independently() {
         app.resume_decision(id, step, &reviewer).unwrap().status,
         RunStatus::Succeeded
     );
+}
+
+#[tokio::test]
+async fn versioned_operator_clients_preserve_gaps_and_cancel_once() {
+    use agent360_application::{
+        Observation,
+        operator::{Command, Failure, Request},
+    };
+    let db = Arc::new(MemoryRunStore::default());
+    let provider = Arc::new(Provider::default());
+    let app = Arc::new(Application::from_config(config(db.clone(), provider.clone())).unwrap());
+    let caller = VerifiedCaller::new("http-caller").unwrap();
+    for id in ["a", "b", "historical"] {
+        app.enqueue_workflow(
+            "sales-flow",
+            id,
+            json!("input"),
+            Invocation {
+                caller: caller.id().into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let row = db
+        .load("execution:platform-test", "historical")
+        .unwrap()
+        .unwrap();
+    let mut historical = row.value;
+    historical["events"] = json!([{"sequence":300,"step":"work","status":"queued"}]);
+    db.compare_exchange(
+        "execution:platform-test",
+        "historical",
+        Some(row.revision),
+        historical,
+    )
+    .unwrap();
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = agent360_adapters::operator_client::Client::new(&format!(
+        "http://{}",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let server = tokio::spawn(http::serve(listener, router));
+    let mut request = Request {
+        version: 2,
+        run: "historical".into(),
+        command: Command::Observe { after: None },
+    };
+    assert_eq!(
+        client.send("fixture", &request).await.unwrap_err(),
+        Failure::Version
+    );
+    request.version = 1;
+    assert_eq!(
+        client.send("other", &request).await.unwrap_err(),
+        Failure::Denied
+    );
+    for reply in [
+        app.command(&caller, request.clone()).unwrap(),
+        client.send("fixture", &request).await.unwrap(),
+    ] {
+        assert!(matches!(
+            reply.observation,
+            Some(Observation::HistoryGap { earliest: 300, .. })
+        ));
+    }
+    request.run = "a".into();
+    request.command = Command::Cancel {
+        key: "request-1".into(),
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            client.send("fixture", &request).await.unwrap().status,
+            RunStatus::Cancelled
+        );
+    }
+    request.run = "b".into();
+    assert_eq!(
+        client.send("fixture", &request).await.unwrap_err(),
+        Failure::Conflict
+    );
+    assert_eq!(app.graph_run("b").unwrap().status, RunStatus::Queued);
+    assert!(provider.seen.lock().unwrap().is_empty());
+    server.abort();
+}
+#[test]
+fn surface_text_remains_safe_after_expiry() {
+    use agent360_application::operator::*;
+    let audience = |thread: &str| Audience {
+        actor: "operator".into(),
+        thread: thread.into(),
+        run: "run".into(),
+        surface: "web".into(),
+    };
+    let (text, action) = present(Notice::Approval, audience("one"), false, 0);
+    assert!(!text.is_empty() && action.is_none());
+    assert!(
+        present(Notice::Approval, audience("one"), true, 0)
+            .1
+            .is_none()
+    );
+    assert!(
+        present(Notice::Tool, audience("one"), true, u64::MAX)
+            .1
+            .is_none()
+    );
+    let action = present(Notice::Approval, audience("one"), true, u64::MAX)
+        .1
+        .unwrap();
+    assert!(action.submit::<()>(&audience("two"), || panic!()).is_err());
 }
