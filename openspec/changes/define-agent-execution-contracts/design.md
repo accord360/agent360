@@ -54,6 +54,23 @@ calls compatible, including custom providers. Use offline fixtures with a
 pinned adapter version and inspect evidence again after selecting a model.
 See [model operations](../../../docs/PROVIDERS.md#operation-negotiation).
 
+## Implementation notes for bounded turns and sessions
+
+`BuiltAgent::turn` and `AgentLoop::turn` bind the resources a plain agent
+definition lacks. One loop enforces [shared call limits and cooperative
+control](../../../docs/API.md#bounded-turns) for prompts and hosted agents.
+The turn outcome distinguishes the execution stop from the last provider
+finish, even when the last call was a tool. The schema check is local.
+
+[Session submission](../../../docs/API.md#concurrent-sdk-sessions) uses text
+and opaque strings for request and run IDs, as existing dispatch does. The
+host gates local sends by caller and thread across addressed agents. The
+blocking worker owns the gate. Dispatch receipts supply persistence and
+content checks. The queue has no cross-process coordination. See the
+[offline example](../../../packages/sdk/examples/turns.rs) and the
+[turn](../../../packages/sdk/tests/turns.rs) and
+[session](../../../packages/sdk/tests/sessions.rs) regressions.
+
 ## Risks / Trade-offs
 
 Buffering increases latency. Bound bytes and time per turn and reject oversized frames.

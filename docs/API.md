@@ -19,6 +19,80 @@ Use [named tools](AUTHORING.md), [model bindings](PROVIDERS.md) and
 | Custom execution | BuiltAgent::into_options or registration | #[agent], AgentRegistration, custom executor |
 | Deployment | Application::launch with an application definition | Explicit HTTP router and CLI adapter |
 
+## Bounded turns
+
+Run `cargo run --locked -p agent360-sdk --example turns` for an
+[offline comparison](../packages/sdk/examples/turns.rs) with `prompt` and `chat`.
+
+```rust
+let limits = TurnLimits { max_calls: Some(2), ..Default::default() };
+let outcome = agent.turn(TurnInput::new("hello"), limits).await?;
+if outcome.finish_reason == TurnFinishReason::BudgetExhausted {
+    // Inspect outcome.model_calls and outcome.tools.len() before deciding what to do.
+}
+```
+
+Use `BuiltAgent::turn` on Tokio or `AgentLoop::turn` synchronously. The SDK
+returns an outer error for scheduling or an incompatible strategy. The outcome
+carries a text result or execution error, the last returned model finish reason
+(if any), logical provider attempts and attempted tool exchanges. Treat those
+exchanges as private. `prompt` returns just the result. Routing and workflow
+strategies require a host.
+
+- Set per-agent defaults with `AgentBuilder::turn_limits`. The default loop
+  also enforces these in hosted chats. Each turn takes the stricter value of
+  each configured and requested limit. Omitted fields add no restriction.
+  The existing model cap (eight by default) and stricter published cap still apply.
+- `max_calls` charges one unit per model attempt including preflight and one per
+  tool invocation. `max_model_calls` and `max_tool_calls` cap each separately.
+  Zero prohibits the corresponding work. A batch must fit in full. With two total
+  calls a model can request one tool, which runs, then the turn reports
+  `BudgetExhausted` with model finish `ToolCalls`. With three, the model can
+  finish. Earlier effects remain in place. Avoid blind retries.
+- The earliest absolute `deadline_unix_ms` wins across the turn, invocation
+  and `TurnInput::with_control`. Cancellation and deadlines are cooperative.
+  A blocking provider or tool may run to completion before control is checked.
+  Limits cover a single default loop. Nested runs and transport retries have
+  separate accounting.
+- `TurnInput::with_output_schema` compiles the local bounded JSON Schema subset
+  before inference, adds a prompt instruction and checks final text locally.
+  An invalid schema fails before inference. A nonconforming response returns
+  `InvalidOutput` with no successful text. This requires no native provider
+  structured-output support.
+
+## Concurrent SDK sessions
+
+```rust
+let session = host.session("helper", caller.clone(), "thread")?
+    .busy_policy(BusyPolicy::Queue);
+let id = session.submit("hello", "request-1").await?;
+let run = host.run_handle(id, caller).inspect()?;
+```
+
+The host supplies a verified caller. Sessions bind that caller, agent and
+thread at creation. `Session` and `Chat` share the same implementation.
+Within one host, all local agents sharing a caller and thread serialize sends.
+Different callers or threads proceed independently. The default FIFO queue
+orders requests by lock acquisition attempts. Dropping a queued future removes
+its place. Dropping a started request leaves its blocking worker in control of
+the thread until dispatch returns. Dispatch rechecks current authorization
+after waiting. Already started work has its own cancellation controls.
+
+Choose `BusyPolicy::Reject` to avoid waiting behind another send. A new
+request on a busy thread returns `session busy`. An exact retry can recover
+a stored run ID even during execution. Until the run is recorded, retry the
+same key after contention clears. Inspect run status separately from acceptance.
+An ordinary submission waits for dispatch to return.
+
+Choose a nonblank, opaque request ID before sending. Keep the same text and
+ID on retries. The receipt includes application, caller, local trigger,
+agent, surface, thread and request ID. Changed text or a changed conversation
+conflicts. `Chat::send` and `prompt` generate fresh IDs. To retain receipts
+across restarts, configure shared persistent run and conversation storage.
+The FIFO queue lives in memory within one SDK host. Independent hosts,
+direct application dispatch and external adapters do not join that queue.
+Use caller-side backpressure or reject mode to limit waiting requests.
+
 ## Scoped registration discovery
 
 Run `cargo run --locked -p agent360-sdk --example registry` for an offline

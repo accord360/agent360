@@ -41,18 +41,20 @@ mod builder;
 mod host;
 mod sequence;
 pub use builder::{AgentBuilder, BuiltAgent, Model};
-pub use host::{ApplicationBuilder, Chat, Host, RunHandle, WorkflowBuilder};
+pub use host::{ApplicationBuilder, BusyPolicy, Chat, Host, RunHandle, Session, WorkflowBuilder};
 pub use sequence::{Sequence, TypedStep};
 #[doc(hidden)]
 pub use serde as __serde;
 
 /// Common authoring surface. Existing low-level exports remain available at the crate root.
 pub mod prelude {
-    pub use crate::ModelOperation;
     pub use crate::builder::{Anthropic, Bedrock, Gemini, OpenAI};
     pub use crate::{
         AgentBuilder, ApplicationBuilder, DiscoveryScope, ForEach, LongTermMemory, Model,
         RegistryKind, Result, VerifiedCaller, WorkflowBuilder, step, tool, workflow,
+    };
+    pub use crate::{
+        BusyPolicy, ModelOperation, Session, TurnFinishReason, TurnInput, TurnLimits, TurnOutcome,
     };
     pub use agent360_providers::EchoProvider;
 }

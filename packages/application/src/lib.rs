@@ -1,6 +1,7 @@
 //! Application registry and convenience facade for default-executor authoring.
 //! Custom executor authors can depend on agent360-core without this crate.
 pub use agent360_core::{Error, Executor, ModelProvider, Result, Tool, ToolDefinition, TypedTool};
+pub use agent360_core::{TurnFinishReason, TurnInput, TurnLimits, TurnOutcome};
 mod agent_schema;
 pub mod messaging;
 mod model_loop;

@@ -26,15 +26,15 @@
 
 ## 5. Bounded turn outcomes
 
-- [ ] 5.1 Define the agent contract around `Agent::turn(TurnInput, Limits) -> TurnOutcome`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/application/src/model_loop.rs`.
-- [ ] 5.2 Implement the behavior to enforce shared deadlines and call budgets across model and tool steps and return typed finish reasons and validated output. Verify with a regression test that when a tool consumes the remaining turn budget, the result reports budget exhaustion without another model request.
-- [ ] 5.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Enforce remaining budget across model and tool boundaries and preserve finish reason.
+- [x] 5.1 Define the agent contract around `Agent::turn(TurnInput, Limits) -> TurnOutcome`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/application/src/model_loop.rs`.
+- [x] 5.2 Implement the behavior to enforce shared deadlines and call budgets across model and tool steps and return typed finish reasons and validated output. Verify with a regression test that when a tool consumes the remaining turn budget, the result reports budget exhaustion without another model request.
+- [x] 5.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Enforce remaining budget across model and tool boundaries and preserve finish reason.
 
 ## 6. Concurrent session submission
 
-- [ ] 6.1 Define the session contract around `Session::submit(Message, RequestId) -> RunId`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/sdk/src/host.rs`.
-- [ ] 6.2 Implement the behavior to serialize authorized sends by thread with explicit queue or reject behavior and scoped request keys. Verify with a regression test that when an accepted message is submitted again with the same key and content, both callers receive the same run identity and only one message is appended.
-- [ ] 6.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Serialize competing sends and reject a stale grant or foreign session.
+- [x] 6.1 Define the session contract around `Session::submit(Message, RequestId) -> RunId`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/sdk/src/host.rs`.
+- [x] 6.2 Implement the behavior to serialize authorized sends by thread with explicit queue or reject behavior and scoped request keys. Verify with a regression test that when an accepted message is submitted again with the same key and content, both callers receive the same run identity and only one message is appended.
+- [x] 6.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Serialize competing sends and reject a stale grant or foreign session.
 
 ## 7. Authorized tool receipts
 
