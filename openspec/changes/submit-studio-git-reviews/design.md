@@ -14,7 +14,7 @@ Reuse the exact typed edit plan and grant checks from local editing. Require the
 
 ### Consume the repository provider extension
 
-Use the [public source provider contract](../connect-studio-project-sources/design.md) and the already selected installation, repository, immutable revision and project. Implement review writes as an optional provider extension. A customer adapter may supply this extension without Studio changes. Require explicit review support and fresh grants. A source-only connection cannot submit a patch. Keep repository discovery and authentication lifecycle in the connection change.
+Use the [public source provider contract](../archive/2026-12-26-connect-studio-project-sources/design.md) and the already selected installation, repository, immutable revision and project. Implement review writes as an optional provider extension. A customer adapter may supply this extension without Studio changes. Require explicit review support and fresh grants. A source-only connection cannot submit a patch. Keep repository discovery and authentication lifecycle in the connection change.
 
 ### Submit the reviewed tree
 

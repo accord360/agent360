@@ -12,3 +12,4 @@
 !brand/agent360/Logos/*.svg
 !brand/agent360/Web/*.png
 !brand/agent360/Web/site.webmanifest
+!apps/studio-web/source-proxy.mjs

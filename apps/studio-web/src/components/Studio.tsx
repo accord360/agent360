@@ -471,6 +471,9 @@ function useWorkspace() {
         >
           <Brand />
           <h1>Connect to your application</h1>
+          <Link className="source-link" to="/connect-project">
+            <GitBranch size={15} /> Connect project
+          </Link>
           {connections.length > 0 && (
             <RegistryChoice
               label={connections[0]?.project ? "Project" : "Server"}
@@ -648,6 +651,9 @@ function useWorkspace() {
         }
         sidebarFooter={
           <>
+            <Link className="source-link" to="/connect-project">
+              <GitBranch size={15} /> Connect project
+            </Link>
             <div className="workspace-name" title={app.application}>
               {app.application}
             </div>

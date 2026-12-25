@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as StudioRouteImport } from './routes/_studio'
+import { Route as ConnectProjectRouteImport } from './routes/connect-project'
 import { Route as StudioIndexRouteImport } from './routes/_studio.index'
 import { Route as StudioAgentsRouteImport } from './routes/_studio.agents'
 import { Route as StudioComponentsRouteImport } from './routes/_studio.components'
@@ -23,6 +24,11 @@ import { Route as StudioRunsRunIdRouteImport } from './routes/_studio.runs.$runI
 
 const StudioRoute = StudioRouteImport.update({
   id: '/_studio',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ConnectProjectRoute = ConnectProjectRouteImport.update({
+  id: '/connect-project',
+  path: '/connect-project',
   getParentRoute: () => rootRouteImport,
 } as any)
 const StudioIndexRoute = StudioIndexRouteImport.update({
@@ -79,6 +85,7 @@ const StudioRunsRunIdRoute = StudioRunsRunIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof StudioIndexRoute
+  '/connect-project': typeof ConnectProjectRoute
   '/agents': typeof StudioAgentsRoute
   '/components': typeof StudioComponentsRoute
   '/runs': typeof StudioRunsRouteWithChildren
@@ -90,6 +97,7 @@ export interface FileRoutesByFullPath {
   '/runs/$runId': typeof StudioRunsRunIdRoute
 }
 export interface FileRoutesByTo {
+  '/connect-project': typeof ConnectProjectRoute
   '/agents': typeof StudioAgentsRoute
   '/components': typeof StudioComponentsRoute
   '/runs': typeof StudioRunsRouteWithChildren
@@ -104,6 +112,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_studio': typeof StudioRouteWithChildren
+  '/connect-project': typeof ConnectProjectRoute
   '/_studio/agents': typeof StudioAgentsRoute
   '/_studio/components': typeof StudioComponentsRoute
   '/_studio/runs': typeof StudioRunsRouteWithChildren
@@ -119,6 +128,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/connect-project'
     | '/agents'
     | '/components'
     | '/runs'
@@ -130,6 +140,7 @@ export interface FileRouteTypes {
     | '/runs/$runId'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/connect-project'
     | '/agents'
     | '/components'
     | '/runs'
@@ -143,6 +154,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_studio'
+    | '/connect-project'
     | '/_studio/agents'
     | '/_studio/components'
     | '/_studio/runs'
@@ -157,6 +169,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   StudioRoute: typeof StudioRouteWithChildren
+  ConnectProjectRoute: typeof ConnectProjectRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -166,6 +179,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof StudioRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/connect-project': {
+      id: '/connect-project'
+      path: '/connect-project'
+      fullPath: '/connect-project'
+      preLoaderRoute: typeof ConnectProjectRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_studio/': {
@@ -282,6 +302,7 @@ const StudioRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   StudioRoute: StudioRouteWithChildren,
+  ConnectProjectRoute: ConnectProjectRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

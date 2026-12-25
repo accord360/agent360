@@ -1,0 +1,103 @@
+.source-connect {
+  background: var(--a360-canvas);
+  min-height: 100dvh;
+  padding: clamp(18px, 5vw, 66px) 16px;
+  overflow-wrap: anywhere;
+}
+.source-connect > div {
+  max-width: 760px;
+  margin: 0 auto;
+}
+.source-connect a,
+.source-link {
+  color: var(--a360-accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 550;
+  font-size: 14px;
+}
+.source-connect h1 {
+  font-size: 28px;
+  letter-spacing: -0.6px;
+  margin-top: 24px;
+  font-weight: 650;
+}
+.source-connect h2 {
+  font-size: 22px;
+  font-weight: 600;
+}
+.source-connect h3 {
+  font-weight: 620;
+}
+.source-connect p,
+.source-access {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--a360-muted);
+}
+.source-connect .panel {
+  padding: clamp(16px, 4vw, 32px);
+  margin-top: 24px;
+}
+.source-connect :is(.panel, fieldset, form, label, .source-inventory) {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.source-connect label {
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.source-connect .source-heading,
+.source-access,
+.source-modes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+.source-modes > * {
+  flex: 1;
+}
+.source-inventory {
+  border-top: 1px solid var(--a360-border);
+  padding-top: 20px;
+}
+.source-inventory summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 560;
+}
+.source-inventory dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 18px;
+  font-size: 13px;
+  margin-top: 14px;
+}
+.source-inventory dd,
+.source-inventory code {
+  font-family: monospace;
+  font-size: 13px;
+}
+.source-inventory li {
+  font-size: 14px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--a360-border);
+}
+.source-inventory li code,
+.source-inventory details code {
+  display: block;
+  color: var(--a360-muted);
+  margin-top: 6px;
+}
+.source-inventory svg {
+  display: inline;
+}
+.source-connect [role="alert"] {
+  color: var(--a360-danger);
+}

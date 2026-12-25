@@ -4,6 +4,10 @@ Studio is a separate React application in [apps/studio-web](../apps/studio-web).
 It connects to one configured application server. Runs and PostgreSQL connections
 belong to that server. Closing the browser does not stop a run.
 
+## Project sources
+
+Open **Connect project** at `/connect-project` to inspect a local or hosted Git revision without signing into a harness. This requires an explicitly configured [source connector](SOURCE_PROVIDERS.md). It runs independently of the existing development writer.
+
 ## Navigation and diagnostics
 
 Dashboard lives at `/`. Browse `/agents`, `/workflows`, `/steps`, `/tools`,
@@ -372,6 +376,8 @@ studio_compose() {
 }
 studio_compose up -d --build --wait example-gtm-agents-studio-web
 ```
+
+The override also enables [Connect project](SOURCE_PROVIDERS.md#local-gtm-connector-in-compose) with a separate read-only source token.
 
 This uses the existing GTM stack and its environment (including Slack HTTP
 configuration). The same override works with `--profile full`. Starting the
