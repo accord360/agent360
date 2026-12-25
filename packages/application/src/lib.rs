@@ -64,7 +64,13 @@ mod message_agent;
 pub use message_agent::MessageAgent;
 mod catalog;
 pub use agent360_core::catalog::{Descriptor, Draft, Snapshot, Workspace};
+pub use catalog::public_contract;
 
+mod sources;
+pub use sources::{
+    ProjectSources, Resource as SourceResource, SourceEntry, SourceFile, SourceManifest,
+    SourceWriter, unique_source_map, valid_source_path,
+};
 mod registry;
 pub use agent360_core::catalog::{ComponentDescriptor, RegistryKind};
 pub use registry::{DiscoveryScope, Registry};

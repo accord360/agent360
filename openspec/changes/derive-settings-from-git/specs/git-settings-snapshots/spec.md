@@ -60,3 +60,20 @@ A verified build SHALL resolve each portable setting from the reviewed SDK decla
 - **WHEN** an editor chooses to restore an earlier setting as a lasting source change
 - **THEN** Studio produces a reviewable source proposal and leaves the selected deployment unchanged
 - **AND** a direct database publish or mutation cannot substitute a new portable value for a verified one
+
+### Requirement: Preserve project definition identity in snapshots
+A verified snapshot SHALL distinguish authored definitions, references, placements and supporting records. A path change alone SHALL preserve logical identity. A change to one placement SHALL preserve unrelated components and prior release membership.
+
+#### Scenario: Change a single approval edge
+- **WHEN** a verified GTM candidate changes only the approval policy for the shared response step in the sales workflow
+- **THEN** the new snapshot includes that workflow revision, retains the unchanged HR placement and shared implementation, and exposes only permitted relationships
+- **AND** rebuilding an empty index reproduces the same component counts without promoting schemas or fixtures to authored definitions
+
+#### Scenario: Move a module between releases
+- **WHEN** a registered implementation moves without changing its stable identity
+- **THEN** previous snapshots still locate their original source and the new revision points to the new source without an additional logical component
+
+#### Scenario: Separate schema history from GTM rows
+- **WHEN** a verified build adds a qualification field or tightens a sandbox policy and an existing run writes a lead
+- **THEN** the candidate records the new contract and its consumers while the row write leaves the configuration digest unchanged
+- **AND** re-indexing cannot create, copy or erase a lead, assessment, job or report

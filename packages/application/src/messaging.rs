@@ -128,6 +128,7 @@ impl Kind {
 pub type Producer = fn(&str, &mut dyn FnMut(Content) -> Result<()>) -> Result<()>;
 /// Bind a keyed webhook directly to SDK Notify Group. Prior destinations are
 /// only used for replaying durable receipts from their exact releases.
+#[derive(Clone)]
 pub struct NotificationWebhook {
     pub trigger: String,
     pub sink: String,

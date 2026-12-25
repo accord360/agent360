@@ -8,6 +8,8 @@ Managed and self-hosted editors need to propose the same source changes as a loc
 
 - Submit the reviewed patch through a scoped branch and create or update a pull request.
 - Reconcile retries, changed heads, provider events and direct developer commits with Studio.
+- Review a shared definition and its affected registrations using one SDK plan across local and hosted repositories.
+- Include schema and policy diffs, affected consumers and migration impact in the same scoped review.
 
 ## Capabilities
 

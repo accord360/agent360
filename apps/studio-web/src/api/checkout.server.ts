@@ -34,7 +34,10 @@ export async function localSource(
     actor: rights.viewer,
     session,
     author: rights.source_author === true,
-    keys: items.map((i) => i.key),
+    sources: app.sources,
+    keys: app.sources
+      ? Object.keys(app.sources.entries)
+      : items.map((i) => i.key),
   };
   const { action, key, config, ticket } = input;
   const data = JSON.stringify({

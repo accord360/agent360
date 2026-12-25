@@ -8,6 +8,7 @@ Git review, a verified build and run-level identity must agree before a linked d
 
 - **BREAKING** for linked projects only. Activate only a verified build of the reviewed integrated commit, with its exact settings snapshot.
 - Reconcile existing overrides and drafts before cutover. Prove local, self-hosted and managed behavior with offline GTM fixtures.
+- Verify the typed GTM project from a clean checkout, including its component hierarchy, two business tables and optional isolated report workflow.
 
 ## Capabilities
 
@@ -28,17 +29,17 @@ Trusted build and deployment services, startup policy, migration tools and integ
 
 ## Implementation order
 
-The local GTM prompt round trip is complete. Continue with SDK component sources. Each row owns its own requirements, design and checklist. The last row is the original change, narrowed to rollout and end-to-end verification. The previous 42 task numbers are included for traceability. Three new checks in step 4 cover settings resolution, visibility and snapshot selection.
+The local GTM prompt round trip is complete. Step 2 completed the typed SDK declaration, GTM migration and Studio grouping. Continue with workspace selection and project storage in step 3. Each row owns its own requirements, design and checklist. The last row is the original change, narrowed to rollout and end-to-end verification. The previous 42 task numbers are included for traceability. Task totals include the new project and reporting checks. The final column preserves the original planning references only.
 
 | Order | Change | Depends on | Tasks | Previous task IDs |
 | --- | --- | --- | --- | --- |
 | 1 | [Local Studio edits](../archive/2026-12-25-edit-studio-projects-locally/proposal.md) · [Tasks](../archive/2026-12-25-edit-studio-projects-locally/tasks.md) | Completed | 10 | 1.1, 1.2, 1.3, 1.5, 2.2, 2.3, 2.4, 2.7, 2.5, 2.6 |
-| 2 | [SDK component sources](../standardize-sdk-component-sources/proposal.md) · [Tasks](../standardize-sdk-component-sources/tasks.md) | 1 | 4 | 1.4, 2.1, 2.8, 2.9 |
-| 3 | [Workspace selection and storage](../scope-workspace-project-storage/proposal.md) · [Tasks](../scope-workspace-project-storage/tasks.md) | 2 | 5 | 1.6, 1.7, 2.10, 4.10, 6.5 |
-| 4 | [Settings from Git](../derive-settings-from-git/proposal.md) · [Tasks](../derive-settings-from-git/tasks.md) | 3 | 6 | 4.1, 4.7, 4.9 |
-| 5 | [Studio project connections](../connect-studio-project-sources/proposal.md) · [Tasks](../connect-studio-project-sources/tasks.md) | 3 | 9 | New source connection scope |
-| 6 | [Remote Git reviews](../submit-studio-git-reviews/proposal.md) · [Tasks](../submit-studio-git-reviews/tasks.md) | 5 | 5 | 3.1, 3.2, 3.3, 3.4, 3.5 |
-| 7 | [Run identity and rollback](../pin-run-release-identity/proposal.md) · [Tasks](../pin-run-release-identity/tasks.md) | 4 | 7 | 5.1, 5.2, 5.3, 5.4, 4.8, 5.5, 6.3 |
-| 8 | Reviewed release activation · [Tasks](tasks.md) | 4, 6, 7 | 8 | 4.2, 4.3, 4.5, 4.6, 4.4, 6.1, 6.2, 6.4 |
+| 2 | [SDK component sources](../archive/2026-12-25-standardize-sdk-component-sources/proposal.md) · [Tasks](../archive/2026-12-25-standardize-sdk-component-sources/tasks.md) | Completed | 22 | 1.4, 2.1, 2.8, 2.9 |
+| 3 | [Workspace selection and storage](../scope-workspace-project-storage/proposal.md) · [Tasks](../scope-workspace-project-storage/tasks.md) | 2 | 13 | 1.6, 1.7, 2.10, 4.10, 6.5 |
+| 4 | [Settings from Git](../derive-settings-from-git/proposal.md) · [Tasks](../derive-settings-from-git/tasks.md) | 3 | 8 | 4.1, 4.7, 4.9 |
+| 5 | [Studio project connections](../connect-studio-project-sources/proposal.md) · [Tasks](../connect-studio-project-sources/tasks.md) | 3 | 11 | New source connection scope |
+| 6 | [Remote Git reviews](../submit-studio-git-reviews/proposal.md) · [Tasks](../submit-studio-git-reviews/tasks.md) | 5 | 7 | 3.1, 3.2, 3.3, 3.4, 3.5 |
+| 7 | [Run identity and rollback](../pin-run-release-identity/proposal.md) · [Tasks](../pin-run-release-identity/tasks.md) | 4 | 9 | 5.1, 5.2, 5.3, 5.4, 4.8, 5.5, 6.3 |
+| 8 | Reviewed release activation · [Tasks](tasks.md) | 4, 6, 7 | 10 | 4.2, 4.3, 4.5, 4.6, 4.4, 6.1, 6.2, 6.4 |
 
-After workspace selection, settings snapshots and repository connections can proceed independently. Remote reviews consume the optional review extension of a connected repository provider. Run identity can use verified fixture snapshots while remote review work is pending. Keep production Git cutover disabled until the last change passes.
+The default project preserves the existing eight workflows. The optional ninth demonstrates scoped writes to `leads` and `lead_qualifications` and isolated report generation. Step 2 owns its portable declarations and offline contract tests. Step 3 owns durable storage, migrations, runtime workspaces and sandbox execution. Steps 4–8 consume these contracts. After workspace selection, settings snapshots and repository connections can proceed independently. Remote reviews consume the optional review extension of a connected repository provider. Run identity can use verified fixture snapshots while remote review work is pending. Keep production Git cutover disabled until the last change passes.

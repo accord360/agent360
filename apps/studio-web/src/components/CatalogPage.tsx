@@ -18,6 +18,7 @@ import {
   Wrench,
   Workflow,
 } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import { api } from "../api";
 import { sections } from "../navigation";
 import { AgentChat } from "./agents/AgentChat";
@@ -101,6 +102,16 @@ export function CatalogPage() {
   const sourceKeys = [
     selected,
     ...(promptKey ? [promptKey] : []),
+    ...(rights.checkout?.writers
+      ? Object.keys(rights.checkout.paths).filter(
+          (k) =>
+            c?.kind === "agent" &&
+            (k === "model/" + c.id ||
+              k === "restore/" + c.id ||
+              (["binding", "agent-tool"].includes(k.split("/")[0]) &&
+                JSON.parse(k.split("/")[1])[0] === c.id)),
+        )
+      : []),
     "configuration/defaults",
   ];
   const mappedPrompt = !!(
@@ -145,6 +156,20 @@ export function CatalogPage() {
         {!selected ? (
           <Collection
             catalog={components}
+            createTrigger={
+              selectedGroup.title === "Triggers" &&
+              rights.checkout?.writable &&
+              rights.checkout.paths["registration/triggers"]
+                ? () =>
+                    void go({
+                      to: "/components",
+                      search: {
+                        kind: "trigger",
+                        component: "registration/triggers",
+                      },
+                    })
+                : undefined
+            }
             allowed={rights.edit}
             key={preference}
             preference={preference}
@@ -271,6 +296,38 @@ export function CatalogPage() {
                   displayName={displayName}
                   visible={tab === "Chat"}
                 />
+              )}
+            {rights.linked &&
+              rights.checkout?.writers &&
+              ["Tools", "Surfaces", "Settings", "Versions"].includes(tab) && (
+                <div className="git-actions">
+                  {sourceKeys
+                    .filter(
+                      (k) =>
+                        rights.checkout?.paths[k] &&
+                        (tab === "Tools"
+                          ? k.startsWith("agent-tool/")
+                          : tab === "Surfaces"
+                            ? k.startsWith("binding/")
+                            : tab === "Versions"
+                              ? k.startsWith("restore/")
+                              : k === "configuration/defaults" ||
+                                k.startsWith("model/")),
+                    )
+                    .map((k) => (
+                      <Link key={k} to="/components" search={{ component: k }}>
+                        {k.startsWith("restore/")
+                          ? "Restore version through Git"
+                          : "Edit in Git · " + k}
+                      </Link>
+                    ))}
+                  {c.kind === "trigger" &&
+                    rights.checkout.paths["registration/triggers"] && (
+                      <Link to="/components" search={{ component: selected }}>
+                        Review trigger registration
+                      </Link>
+                    )}
+                </div>
               )}
             {c.kind === "agent" && tab === "Tools" && (
               <AgentTools

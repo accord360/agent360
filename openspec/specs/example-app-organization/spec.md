@@ -9,11 +9,11 @@ implementations that developers can find, test and explicitly register.
 
 ### Requirement: Locate implementations by responsibility and configuration in one place
 
-GTM SHALL group component sources by kind under `src/agent360_src/`. Agent modules SHALL own prompt defaults, policy and surface selections. Web and Slack declarations SHALL live under `surfaces/`. Workflow modules SHALL own topology and review settings. A single application index outside the component tree SHALL compose the typed declarations with shared transports, storage, triggers and launch settings.
+GTM SHALL group component sources by kind under `src/agent360_src/`. Agent modules SHALL own prompt defaults, policy and surface selections. Web and Slack declarations SHALL live under `channels/` and preserve their runtime surface IDs. Workflow modules SHALL own topology and review settings. `project.rs` SHALL compose typed component exports. The host outside the tree SHALL supply launch settings and authorized bindings.
 
 #### Scenario: Add a workflow definition
 - **WHEN** an author adds an executable workflow entry under workflows/
-- **THEN** the central index references its typed declaration and the workflow module shows the ordered steps and approvals
+- **THEN** the project references its typed declaration and the workflow module shows the ordered steps and approvals
 
 #### Scenario: Find enabled channels
 - **WHEN** a developer opens the GTM and HR agent sources
@@ -21,7 +21,7 @@ GTM SHALL group component sources by kind under `src/agent360_src/`. Agent modul
 
 #### Scenario: Browse component sources
 - **WHEN** an author opens `src/agent360_src/`
-- **THEN** the author sees agents, workflows, steps, tools and surfaces in sibling folders, with only components and their prompt files in those folders
+- **THEN** the author sees agents, workflows, steps, tools and channels in sibling folders, with each definition owning its associated inputs
 - **AND** every file in agents outside prompts exports an agent
 
 #### Scenario: Resolve Studio source paths
@@ -30,8 +30,8 @@ GTM SHALL group component sources by kind under `src/agent360_src/`. Agent modul
 
 ### Requirement: Explicit typed application composition
 
-Application assembly SHALL use typed registration outputs and supplied storage
-capabilities through the public SDK and shared bootstrap. Duplicate identifiers
+Each project component SHALL construct its typed export through the public SDK.
+Application assembly SHALL use those exports and shared bootstrap. Duplicate identifiers
 and unresolved agent, workflow, policy or trigger references SHALL fail validation.
 A dedicated triggers/ or services/ category collection SHALL not be required.
 
@@ -48,7 +48,8 @@ A dedicated triggers/ or services/ category collection SHALL not be required.
 #### Scenario: Wire storage services
 
 - **WHEN** the application launches with a configured or supplied backend
-- **THEN** bootstrap provides distinct run, conversation, memory and Slack state capabilities without making the application own storage construction
+- **THEN** bootstrap invokes the registered storage component with approved bindings to build or validate the selected store and supply run, conversation, memory and Slack state capabilities
+- **AND** the host manages lifecycle and authorized access without duplicating the component's provider policy or opening an additional store
 
 ### Requirement: Reuse typed steps across workflows
 

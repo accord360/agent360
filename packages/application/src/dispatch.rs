@@ -154,6 +154,7 @@ pub struct LongTermMemory {
 }
 #[derive(Debug, Clone, Default)]
 pub struct LoopPolicy {
+    pub working: Option<crate::knowledge::WorkingPolicy>,
     pub limits: crate::TurnLimits,
     pub tools: crate::ToolPolicy,
     pub processors: crate::Processors,
@@ -372,6 +373,12 @@ impl<S: RunStore> Application<'_, S> {
             .values()
             .filter_map(|component| component.agent.as_ref().map(|agent| &agent.policy))
         {
+            if let Some(working) = &policy.execution.working {
+                working.validate()?;
+                if self.memory.is_none() {
+                    return Err(Error("working memory requires a store".into()));
+                }
+            }
             if !policy.surfaces.is_disjoint(&policy.optional_surfaces)
                 || policy
                     .surfaces

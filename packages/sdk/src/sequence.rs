@@ -49,6 +49,10 @@ impl<I, O> TypedStep<I, O> {
 impl TypedStep<String, String> {
     /// Choose a registered agent by its stable key, independently of its display name.
     pub fn agent(id: impl Into<String>, agent: &AgentRegistration<'_>, effect: Effect) -> Self {
+        Self::agent_key(id, agent.key(), effect)
+    }
+    /// A forward reference checked against the project during graph validation.
+    pub fn agent_key(id: impl Into<String>, agent: &str, effect: Effect) -> Self {
         Self {
             node: Node {
                 id: id.into(),
@@ -56,7 +60,7 @@ impl TypedStep<String, String> {
                 input: Input::Root,
                 output: Contract::typed::<String>(),
                 task: Arc::new(tasks::CallTask(ComponentCall::Agent {
-                    key: agent.key().to_owned(),
+                    key: agent.to_owned(),
                 })),
                 next: Transition::End,
                 effect,

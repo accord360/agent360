@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSettings {
+    /// Optional, validated ownership index from the application build.
+    pub project_sources: Option<crate::ProjectSources>,
     /// Root workflow wall-clock budget. None explicitly disables the default deadline.
     pub run_timeout_ms: Option<u64>,
     /// Project-owned component defaults, validated against registered contracts on startup.
@@ -24,6 +26,7 @@ pub struct RuntimeSettings {
 impl Default for RuntimeSettings {
     fn default() -> Self {
         Self {
+            project_sources: None,
             run_timeout_ms: Some(120_000),
             source_defaults: Default::default(),
             studio_tests: Default::default(),

@@ -1,0 +1,790 @@
+//! Explicit, project-local composition. Only validated declarations reach a host.
+use super::resources::{Binding, Factory};
+use crate::*;
+use serde_json::Value;
+use std::{collections::BTreeMap, sync::Arc};
+
+/// Compile-time source evidence. Prefer project_source!("agents/helper.rs").
+/// Contents are private and never serialized as part of the public index.
+#[derive(Clone, Copy)]
+pub struct ProjectSource {
+    pub(super) path: &'static str,
+    pub(super) text: &'static str,
+}
+impl ProjectSource {
+    pub const fn new(path: &'static str, text: &'static str) -> Self {
+        Self { path, text }
+    }
+}
+
+/// Non-executable extensions declare a public schema and explicitly typed dependencies.
+pub struct ProjectResource {
+    kind: String,
+    id: String,
+    version: u32,
+    source: ProjectSource,
+    pub(super) binding: Option<Binding>,
+    pub(super) schema: Value,
+    pub(super) references: Vec<String>,
+    pub(super) writer: Option<SourceWriter>,
+    pub(super) reason: Option<String>,
+}
+impl ProjectResource {
+    pub fn new(kind: &str, id: &str, source: ProjectSource, schema: Value) -> Self {
+        Self {
+            kind: kind.into(),
+            id: id.into(),
+            version: 1,
+            source,
+            binding: None,
+            schema: public_contract(schema),
+            references: vec![],
+            writer: None,
+            reason: None,
+        }
+    }
+    pub fn version(mut self, version: u32) -> Self {
+        self.version = version;
+        self
+    }
+    pub fn requires(mut self, kind: &str, id: &str) -> Self {
+        self.references.push(format!("{kind}/{id}"));
+        self
+    }
+    pub fn read_only(mut self, reason: &str) -> Self {
+        self.reason = Some(reason.into());
+        self.writer = None;
+        self
+    }
+    pub fn writer(mut self, writer: SourceWriter) -> Self {
+        self.writer = Some(writer);
+        self
+    }
+}
+
+/// References are resolved by kind within one project, irrespective of declaration order.
+pub struct ProjectAgent {
+    id: String,
+    source: ProjectSource,
+    pub(super) prompt: ProjectSource,
+    pub(super) model: String,
+    pub(super) memory: Option<String>,
+    tools: Vec<String>,
+    pub(super) processors: Vec<String>,
+    policy: AgentPolicy,
+    max_calls: Option<usize>,
+    pub(super) route: Option<String>,
+    handler: Option<fn(AgentOptions) -> AgentRegistration<'static>>,
+    display: Option<String>,
+    pub(super) resources: Vec<String>,
+    pub(super) test_model: bool,
+}
+impl ProjectAgent {
+    pub fn new(id: &str, source: ProjectSource, prompt: ProjectSource, model: &str) -> Self {
+        Self {
+            id: id.into(),
+            source,
+            prompt,
+            model: model.into(),
+            memory: None,
+            tools: vec![],
+            processors: vec![],
+            policy: Default::default(),
+            max_calls: None,
+            route: None,
+            handler: None,
+            display: None,
+            resources: vec![],
+            test_model: false,
+        }
+    }
+    /// Use a registered message workflow in place of the implicit SDK local chat.
+    pub fn on_message(
+        mut self,
+        workflow: &str,
+        handler: fn(AgentOptions) -> AgentRegistration<'static>,
+    ) -> Self {
+        self.route = Some(workflow.into());
+        self.handler = Some(handler);
+        self
+    }
+    pub fn display_name(mut self, name: &str) -> Self {
+        self.display = Some(name.into());
+        self
+    }
+    pub fn thread_scoped_history(mut self) -> Self {
+        self.policy.thread_scoped_history = true;
+        self
+    }
+    pub fn studio_models(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.policy
+            .studio_models
+            .extend(ids.into_iter().map(Into::into));
+        self
+    }
+    /// Expose this agent's resolved provider as a direct Studio test target.
+    pub fn test_model(mut self) -> Self {
+        self.test_model = true;
+        self
+    }
+    /// Declare additional source dependencies used by a custom handler.
+    pub fn uses(mut self, kind: &str, id: &str) -> Self {
+        self.resources.push(format!("{kind}/{id}"));
+        self
+    }
+    pub fn tool(mut self, id: &str) -> Self {
+        self.tools.push(id.into());
+        self
+    }
+    pub fn surface(mut self, id: &str) -> Self {
+        self.policy.surfaces.insert(id.into());
+        self
+    }
+    pub fn specialist(mut self, id: &str) -> Self {
+        self.policy.allowed_subagents.insert(id.into());
+        self
+    }
+    pub fn memory(mut self, id: &str) -> Self {
+        self.memory = Some(id.into());
+        self
+    }
+    pub fn processor(mut self, id: &str) -> Self {
+        self.processors.push(id.into());
+        self
+    }
+    pub fn max_model_calls(mut self, max: usize) -> Self {
+        self.max_calls = Some(max);
+        self
+    }
+
+    fn resolve(&self, declarations: &BTreeMap<String, Declaration>) -> Result<BuiltAgent> {
+        let get = |kind: &str, id: &str| lookup(declarations, &self.id, &format!("{kind}/{id}"));
+        let Definition::Model(model) = get("model-choice", &self.model)? else {
+            unreachable!()
+        };
+        let mut model = model.as_ref().clone();
+        if let Some(route) = &self.route {
+            get("workflow", route)?;
+            if self.policy.surfaces.is_empty() {
+                return Err(Error(format!("missing inbound surfaces: {}", self.id)));
+            }
+        }
+        for key in &self.resources {
+            if !matches!(
+                lookup(declarations, &self.id, key)?,
+                Definition::Resource(_) | Definition::ReplyPolicy(_)
+            ) {
+                return Err(Error(format!("expected handler resource: {key}")));
+            }
+        }
+        let mut policy = self.policy.clone();
+        for key in &policy.surfaces {
+            get("surface", key)?;
+        }
+        for key in &policy.allowed_subagents {
+            get("agent", key)?;
+        }
+        if let Some(key) = &self.memory {
+            let Definition::Memory(memory) = get("memory-policy", key)? else {
+                unreachable!()
+            };
+            memory.apply(&mut policy);
+        }
+        for key in &self.processors {
+            let processor = match get("processor", key)? {
+                Definition::ModelProcessor(wrap) => {
+                    model.provider = wrap(model.provider);
+                    continue;
+                }
+                Definition::Processor(processor) => processor,
+                _ => return Err(Error(format!("invalid processor {key}"))),
+            };
+            let processor = processor.clone();
+            policy
+                .execution
+                .processors
+                .push(move |stage, frame: Frame<'_>| processor.apply(stage, frame));
+        }
+        let mut agent = AgentBuilder::new(&self.id)
+            .instructions(if self.handler.is_some() {
+                self.prompt.text.trim_end()
+            } else {
+                self.prompt.text
+            })
+            .model(model)
+            .policy(policy);
+        if let Some(limit) = self.max_calls {
+            agent = agent.max_model_calls(limit);
+        }
+        for id in &self.tools {
+            let Definition::Tool(tool) = get("tool", id)? else {
+                unreachable!()
+            };
+            agent = agent.shared_tool(tool.clone());
+        }
+        agent.build()
+    }
+}
+
+pub type ModelProcessor = fn(Arc<dyn ModelProvider>) -> Arc<dyn ModelProvider>;
+pub type ReplyPolicy = agent360_application::messaging::SharedPolicy;
+
+/// A reviewed webhook or schedule bound to a registered workflow.
+pub struct ProjectTrigger {
+    pub id: String,
+    pub trigger: Trigger,
+    pub workflow: String,
+    pub source: ProjectSource,
+    pub routes: ProjectSource,
+}
+pub(super) enum Definition {
+    ModelProcessor(ModelProcessor),
+    ReplyPolicy(ReplyPolicy),
+    Storage(ProjectStorage),
+    Trigger(ProjectTrigger),
+    Notification(NotificationRoute, messaging::NotificationWebhook),
+    Agent(Box<ProjectAgent>),
+    Tool(Arc<dyn Tool>),
+    Model(Box<Model>),
+    Surface(ChatSurface),
+    Workflow(Graph),
+    Step(String),
+    Processor(Arc<dyn Processor>),
+    Memory(ProjectMemory),
+    Resource(ProjectResource),
+}
+pub(super) struct Declaration {
+    pub(super) source: ProjectSource,
+    pub(super) value: Definition,
+}
+fn lookup<'a>(
+    declarations: &'a BTreeMap<String, Declaration>,
+    owner: &str,
+    key: &str,
+) -> Result<&'a Definition> {
+    declarations.get(key).map(|d| &d.value).ok_or_else(|| {
+        let actual = declarations
+            .keys()
+            .find(|k| k.split_once('/').map(|p| p.1) == key.split_once('/').map(|p| p.1));
+        match actual {
+            Some(other) => Error(format!(
+                "{owner}: wrong reference kind, expected {key}, found {other}"
+            )),
+            None => Error(format!("{owner}: missing registration {key}")),
+        }
+    })
+}
+
+pub struct ProjectBuilder {
+    id: String,
+    source: ProjectSource,
+    pub(super) declarations: Vec<(String, Declaration)>,
+    pub(super) factories: Vec<(Factory, ProjectSource)>,
+}
+impl ProjectBuilder {
+    fn add(mut self, kind: &str, id: &str, source: ProjectSource, value: Definition) -> Self {
+        self.declarations
+            .push((format!("{kind}/{id}"), Declaration { source, value }));
+        self
+    }
+    pub fn model(self, id: &str, model: Model, source: ProjectSource) -> Self {
+        self.add(
+            "model-choice",
+            id,
+            source,
+            Definition::Model(Box::new(model)),
+        )
+    }
+    pub fn tool(self, (name, tool): (String, Arc<dyn Tool>), source: ProjectSource) -> Self {
+        self.add("tool", &name, source, Definition::Tool(tool))
+    }
+    pub fn agent(self, agent: ProjectAgent) -> Self {
+        self.add(
+            "agent",
+            &agent.id.clone(),
+            agent.source,
+            Definition::Agent(Box::new(agent)),
+        )
+    }
+    pub fn surface(self, id: &str, surface: ChatSurface, source: ProjectSource) -> Self {
+        self.add("surface", id, source, Definition::Surface(surface))
+    }
+    pub fn processor(
+        self,
+        id: &str,
+        processor: impl Processor + 'static,
+        source: ProjectSource,
+    ) -> Self {
+        self.add(
+            "processor",
+            id,
+            source,
+            Definition::Processor(Arc::new(processor)),
+        )
+    }
+    pub fn model_processor(self, id: &str, wrap: ModelProcessor, source: ProjectSource) -> Self {
+        self.add("processor", id, source, Definition::ModelProcessor(wrap))
+    }
+    pub fn reply_policy(self, id: &str, policy: ReplyPolicy, source: ProjectSource) -> Self {
+        self.add("policy", id, source, Definition::ReplyPolicy(policy))
+    }
+    pub fn storage(self, requirements: ProjectStorage, source: ProjectSource) -> Self {
+        self.add(
+            "storage",
+            requirements.id,
+            source,
+            Definition::Storage(requirements),
+        )
+    }
+    pub fn triggers(mut self, routes: impl IntoIterator<Item = ProjectTrigger>) -> Self {
+        for route in routes {
+            self = self.add(
+                "trigger",
+                &route.id.clone(),
+                route.source,
+                Definition::Trigger(route),
+            );
+        }
+        self
+    }
+    pub fn notification(
+        self,
+        route: NotificationRoute,
+        hook: messaging::NotificationWebhook,
+        source: ProjectSource,
+    ) -> Self {
+        self.add(
+            "notification",
+            &hook.sink.clone(),
+            source,
+            Definition::Notification(route, hook),
+        )
+    }
+    pub fn memory(self, memory: ProjectMemory, source: ProjectSource) -> Self {
+        self.add(
+            "memory-policy",
+            &memory.id.clone(),
+            source,
+            Definition::Memory(memory),
+        )
+    }
+    /// Register ownership of a reusable TypedStep::definition. Graphs own placements.
+    pub fn step(self, id: &str, source: ProjectSource) -> Self {
+        self.named_step(id, id, source)
+    }
+    /// Keep an existing durable schema identity while giving it a portable source key.
+    pub fn named_step(self, id: &str, definition: &str, source: ProjectSource) -> Self {
+        self.add(
+            "step-definition",
+            id,
+            source,
+            Definition::Step(definition.into()),
+        )
+    }
+    pub fn workflow(self, graph: Graph, source: ProjectSource) -> Self {
+        self.add(
+            "workflow",
+            &graph.id.clone(),
+            source,
+            Definition::Workflow(graph),
+        )
+    }
+    pub fn resource(self, resource: ProjectResource) -> Self {
+        self.add(
+            &resource.kind.clone(),
+            &resource.id.clone(),
+            resource.source,
+            Definition::Resource(resource),
+        )
+    }
+
+    /// Stage every component and exercise the normal application validation on a
+    /// private memory store. No user store or previously installed host is mutated.
+    pub fn build(mut self) -> Result<Project> {
+        if !valid_id(&self.id)
+            || self.id.contains('.')
+            || self.source.path != "src/agent360_src/project.rs"
+        {
+            return Err(Error("invalid project ID or project.rs owner".into()));
+        }
+        ProjectBindings::new(&self.id, &self.declarations).validate()?;
+        let mut workflow_resources = BTreeMap::new();
+        for (factory, source) in std::mem::take(&mut self.factories) {
+            let mut bindings = ProjectBindings::new(&self.id, &self.declarations);
+            let graph = factory(&mut bindings)?;
+            workflow_resources.insert(format!("workflow/{}", graph.id), bindings.references());
+            self = self.workflow(graph, source);
+        }
+        let mut declarations = BTreeMap::new();
+        let mut sources = BTreeMap::new();
+        let mut step_keys = BTreeMap::new();
+        let mut check = |source: ProjectSource, ext: &str| -> Result<()> {
+            if !valid_source_path(source.path)
+                || !source.path.ends_with(ext)
+                || sources
+                    .insert(source.path, source.text)
+                    .is_some_and(|text| text != source.text)
+            {
+                return Err(Error(format!(
+                    "unsafe or conflicting project source: {}",
+                    source.path
+                )));
+            }
+            Ok(())
+        };
+        check(self.source, ".rs")?;
+        for (key, entry) in self.declarations {
+            let (kind, id) = key.split_once('/').unwrap();
+            if !valid_id(id)
+                || kind.len() > 64
+                || !kind.starts_with(|c: char| c.is_ascii_lowercase())
+                || !kind.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
+            {
+                return Err(Error(format!("invalid component identity: {key}")));
+            }
+            let mut ext = ".rs";
+            match &entry.value {
+                Definition::Resource(resource) => {
+                    if matches!(
+                        kind,
+                        "storage"
+                            | "agent"
+                            | "tool"
+                            | "surface"
+                            | "workflow"
+                            | "model-choice"
+                            | "memory-policy"
+                            | "processor"
+                            | "step-definition"
+                            | "agent-tool"
+                            | "step"
+                            | "prompt"
+                            | "model"
+                            | "memory"
+                            | "application"
+                            | "binding"
+                            | "route"
+                            | "provider"
+                            | "executor"
+                            | "trigger"
+                            | "step-schema"
+                            | "surface-option"
+                            | "notification"
+                            | "delivery"
+                            | "mcp"
+                    ) {
+                        return Err(Error(format!("reserved component kind: {key}")));
+                    }
+                    if resource.version != 1 {
+                        return Err(Error(format!(
+                            "unsupported version {} for {key}",
+                            resource.version
+                        )));
+                    }
+                    ext = match resource.writer {
+                        Some(SourceWriter::Json | SourceWriter::Trigger) => ".json",
+                        Some(SourceWriter::Settings) => "/settings/studio.json",
+                        Some(SourceWriter::Rust) => ".rs",
+                        Some(SourceWriter::Markdown) => {
+                            return Err(Error(format!("Markdown requires a prompt: {key}")));
+                        }
+                        None => "",
+                    };
+                }
+                Definition::Step(name) => {
+                    if name.trim().is_empty()
+                        || step_keys.insert(name.clone(), key.clone()).is_some()
+                    {
+                        return Err(Error(format!("invalid or duplicate shared step: {name}")));
+                    }
+                }
+                Definition::Trigger(t) => {
+                    if !matches!(t.trigger, Trigger::Cron { .. } | Trigger::Webhook) {
+                        return Err(Error(format!("invalid trigger {key}")));
+                    }
+                    check(t.routes, ".json")?;
+                    ext = ".json";
+                }
+                Definition::Agent(agent) => check(agent.prompt, ".md")?,
+                Definition::Tool(tool) if tool.definition().name != id => {
+                    return Err(Error(format!("tool identity mismatch: {key}")));
+                }
+                _ => {}
+            }
+            check(entry.source, ext)?;
+            if declarations.insert(key.clone(), entry).is_some() {
+                return Err(Error(format!("duplicate registration: {key}")));
+            }
+        }
+        validate_construction(&declarations)?;
+        let mut agents = vec![];
+        for (key, entry) in &declarations {
+            match &entry.value {
+                Definition::Agent(agent) => agents.push(agent.resolve(&declarations)?),
+                Definition::Trigger(t) => {
+                    lookup(&declarations, key, &format!("workflow/{}", t.workflow))?;
+                }
+                Definition::Workflow(graph) => {
+                    for node in graph.nodes.values() {
+                        if !valid_id(&node.id) {
+                            return Err(Error(format!(
+                                "invalid step identity in {key}: {}",
+                                node.id
+                            )));
+                        }
+                        if let Some(id) = shared_step(node)
+                            && !step_keys.contains_key(id)
+                        {
+                            return Err(Error(format!(
+                                "{key}: missing registration step-definition/{id}"
+                            )));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let project = Project {
+            id: self.id,
+            declarations,
+            agents,
+            step_keys,
+            workflow_resources,
+            source: self.source,
+        };
+        project.source_index()?;
+        Ok(project)
+    }
+}
+// Construction edges exclude runtime dispatch (an agent and its message workflow
+// can legitimately refer to one another). Reject cycles before building the host.
+fn validate_construction(declarations: &BTreeMap<String, Declaration>) -> Result<()> {
+    let mut edges = BTreeMap::new();
+    let mut store = None;
+    for (key, d) in declarations {
+        let deps = match &d.value {
+            Definition::Storage(s) => {
+                if store.replace(s.id).is_some() {
+                    return Err(Error("multiple primary stores".into()));
+                }
+                vec![]
+            }
+            Definition::Memory(m) => {
+                let target = format!("storage/{}", m.storage);
+                let Definition::Storage(s) = lookup(declarations, key, &target)? else {
+                    return Err(Error(format!("invalid store for {key}")));
+                };
+                m.validate(s.capabilities)?;
+                vec![target]
+            }
+            Definition::Resource(r) => {
+                if matches!(r.kind.as_str(), "table" | "sandbox" | "workspace")
+                    && r.binding.is_none()
+                {
+                    return Err(Error(format!("missing typed resource {key}")));
+                }
+                for dep in &r.references {
+                    lookup(declarations, key, dep)?;
+                }
+                if r.schema.get("type").is_none()
+                    && !matches!(
+                        r.kind.as_str(),
+                        "configuration" | "registration" | "fixtures" | "settings" | "recovery"
+                    )
+                {
+                    return Err(Error(format!("missing typed contract for {key}")));
+                }
+                r.references.clone()
+            }
+            Definition::Agent(a) => a
+                .resources
+                .iter()
+                .cloned()
+                .chain(
+                    a.policy
+                        .allowed_subagents
+                        .iter()
+                        .map(|k| format!("agent/{k}")),
+                )
+                .collect(),
+            _ => vec![],
+        };
+        edges.insert(key.as_str(), deps);
+    }
+    while !edges.is_empty() {
+        let ready: Vec<_> = edges
+            .iter()
+            .filter(|(_, deps)| deps.iter().all(|d| !edges.contains_key(d.as_str())))
+            .map(|(&key, _)| key)
+            .collect();
+        if ready.is_empty() {
+            return Err(Error(format!(
+                "cyclic component dependency: {}",
+                edges.keys().copied().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        for key in ready {
+            edges.remove(key);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn shared_step(node: &Node) -> Option<&str> {
+    if agent360_application::messaging::builtin(node).is_some() {
+        None
+    } else {
+        node.task.definition_id()
+    }
+}
+fn valid_id(id: &str) -> bool {
+    id.split('.').all(|s| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
+/// A validated, immutable registration plan. It never scans a directory for components.
+pub struct Project {
+    pub(super) id: String,
+    pub(super) source: ProjectSource,
+    pub(super) declarations: BTreeMap<String, Declaration>,
+    agents: Vec<BuiltAgent>,
+    pub(super) workflow_resources: BTreeMap<String, Vec<String>>,
+    pub(super) step_keys: BTreeMap<String, String>,
+}
+impl Project {
+    pub fn builder(id: &str, source: ProjectSource) -> ProjectBuilder {
+        ProjectBuilder {
+            id: id.into(),
+            source,
+            declarations: vec![],
+            factories: vec![],
+        }
+    }
+    pub fn source_path(&self) -> &str {
+        self.source.path
+    }
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    /// Authored identities only. Use Host::registry for executable discovery.
+    pub fn components(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.declarations.keys().map(String::as_str)
+    }
+    fn builder_for_host(&self) -> ApplicationBuilder {
+        let mut builder = ApplicationBuilder::new(&self.id);
+        for agent in &self.agents {
+            if self.agent(&agent.agent.name).route.is_none() {
+                builder = builder.agent(agent.clone());
+            }
+        }
+        for (key, entry) in &self.declarations {
+            match &entry.value {
+                Definition::Surface(surface) => {
+                    builder = builder.surface(key.split_once('/').unwrap().1, surface.clone())
+                }
+                Definition::Workflow(graph) => builder = builder.workflow(graph.clone()),
+                _ => {}
+            }
+        }
+        builder
+    }
+    fn agent(&self, id: &str) -> &ProjectAgent {
+        let Definition::Agent(a) = &self.declarations[&format!("agent/{id}")].value else {
+            unreachable!()
+        };
+        a
+    }
+    pub fn storage_requirements(&self) -> Option<StorageCapabilities> {
+        self.storage_component().map(|s| s.capabilities)
+    }
+    pub fn storage_component(&self) -> Option<ProjectStorage> {
+        self.declarations.values().find_map(|d| match d.value {
+            Definition::Storage(s) => Some(s),
+            _ => None,
+        })
+    }
+    fn install<S>(
+        &self,
+        mut config: ApplicationConfig<'static, S>,
+    ) -> Result<ApplicationConfig<'static, S>> {
+        for built in &self.agents {
+            let id = &built.agent.name;
+            let agent = self.agent(id);
+            if agent.test_model {
+                config
+                    .runtime
+                    .studio_model_providers
+                    .insert(id.clone(), agent.model.clone());
+                config
+                    .providers
+                    .push((agent.model.clone(), built.provider.clone()));
+            }
+            if let (Some(flow), Some(handler)) = (&agent.route, agent.handler) {
+                let mut registration = handler(built.clone().into_options());
+                if registration.key() != id {
+                    return Err(Error(format!("handler identity mismatch: {id}")));
+                }
+                if let Some(name) = &agent.display {
+                    registration.agent_mut().name = name.clone();
+                }
+                config.agents.push(registration);
+                config.register_agent_message_workflow(id, flow);
+            }
+        }
+        for (key, entry) in &self.declarations {
+            let id = key.split_once('/').unwrap().1;
+            match &entry.value {
+                Definition::Tool(tool) => config.tools.push((id.into(), tool.clone())),
+                Definition::ReplyPolicy(policy) => {
+                    if config.private_reply_policy.replace(*policy).is_some() {
+                        return Err(Error("multiple private reply policies".into()));
+                    }
+                }
+                Definition::Trigger(t) => {
+                    config.triggers.push((id.into(), t.trigger.clone()));
+                    config.triggered_workflows.push(TriggeredWorkflow {
+                        trigger: id.into(),
+                        target: None,
+                        workflow: t.workflow.clone(),
+                        translate: Ok,
+                    });
+                }
+                Definition::Notification(route, hook) => {
+                    config.notification_sinks.push((id.into(), route.clone()));
+                    config.notification_webhooks.push(hook.clone());
+                }
+                _ => {}
+            }
+        }
+        Ok(config)
+    }
+    /// Stage the project against the launcher's run store. The host supplies state adapters.
+    pub fn launch_config(&self, store: LaunchStore) -> Result<LaunchConfig> {
+        self.install(self.builder_for_host().run_store(store).into_config()?)
+    }
+    /// Prepare a fresh configuration for host-specific adapter and policy bindings.
+    pub fn config<S: RunStore + StateStore + 'static>(
+        &self,
+        store: Arc<S>,
+    ) -> Result<ApplicationConfig<'static, Arc<S>>> {
+        let mut builder = self.builder_for_host().storage(store.clone());
+        if self.storage_requirements().is_some_and(|caps| caps.memory) {
+            builder = builder.memory(store);
+        }
+        self.install(builder.into_config()?)
+    }
+    pub fn host(&self) -> Result<Host<Arc<MemoryRunStore>>> {
+        let store = match self.storage_component() {
+            Some(s) => s.build_offline()?,
+            None => MemoryRunStore::default(),
+        };
+        Host::from_config(self.config(Arc::new(store))?)
+    }
+    /// Catalog validation uses a scratch store, never the registered factory.
+    pub(super) fn inspection_host(&self) -> Result<Host<Arc<MemoryRunStore>>> {
+        Host::from_config(self.config(Arc::new(MemoryRunStore::default()))?)
+    }
+}

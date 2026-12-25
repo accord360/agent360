@@ -24,6 +24,14 @@ For local builds record the original HEAD and dirty state of relevant staged, un
 
 Validate retained release eligibility, current authorization, configuration availability and schema compatibility. Create a new audited activation of the old artifact and snapshot under the same concurrency guard. Preserve Git and historical execution records. A permanent source reversal follows a reviewed revert through the normal pipeline. Never undo migrations or replay external effects as a side effect of rollback.
 
+### Inspect the original definition and placement
+
+Bind the verified project manifest digest to the release tuple. Resolve a run through its pinned manifest, component key and revision. For an invocation of a reusable step, retain both the reusable definition identity and the workflow revision and node ID that selected its target. An inline step resolves through its workflow. A move or rename in the current checkout cannot rewrite the historical path, owner or approval decision.
+
+Follow source links only under current repository permissions. Display unavailable evidence explicitly on historical runs. Keep the current checkout, active release and recorded release separately labeled even when their display names agree. The browser does not need executable source bodies, repository credentials or a working checkout to inspect the safe identifiers.
+
+Record the table schema revisions and logical workspace and sandbox policies used by a report run via the manifest. Retain the original operation receipt independently of the release and recheck current authorization and safety restrictions before resuming. A pin never extends a grant or revives an expired workspace. Resolve a fresh compatible isolated job when needed. If schema, artifact evidence or a safe adapter is unavailable, block continuation pending reconciliation.
+
 ## Risks / Trade-offs
 
 Garbage collection can break pending work. Retain every referenced build or block continuation explicitly.

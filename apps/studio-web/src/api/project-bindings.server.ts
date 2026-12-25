@@ -38,8 +38,19 @@ export function readManifest(root: string, expectedProject: string) {
   const data: unknown = JSON.parse(readFileSync(manifest, "utf8"));
   check(
     record(data) &&
-      Object.keys(data).length === 3 &&
-      data.version === 1 &&
+      ((data.version === 1 && Object.keys(data).length === 3) ||
+        (data.version === 2 &&
+          Object.keys(data).every((k) =>
+            [
+              "components",
+              "project",
+              "version",
+              "system",
+              "writers",
+              "resources",
+              "references",
+            ].includes(k),
+          ))) &&
       typeof expectedProject === "string" &&
       /^[\w-]+$/.test(expectedProject) &&
       data.project === expectedProject &&
@@ -48,7 +59,9 @@ export function readManifest(root: string, expectedProject: string) {
   const entries = new Map<string, readonly string[]>();
   for (const [key, files] of Object.entries(data.components)) {
     check(
-      (/^step\/\["[\w.-]+","[\w.-]+"\]$/.test(key) ||
+      ((data.version === 2 &&
+        /^[a-z-]+\/\["[\w.-]+",(?:"[\w.-]+"|null)\]$/.test(key)) ||
+        /^step\/\["[\w.-]+","[\w.-]+"\]$/.test(key) ||
         /^[a-z][\w-]*\/[\w-]+(?:\.[\w-]+)*$/.test(key)) &&
         Array.isArray(files) &&
         files.length > 0 &&
@@ -56,6 +69,8 @@ export function readManifest(root: string, expectedProject: string) {
     );
     for (const file of files) {
       source(file);
+      if (data.version === 2)
+        check(files.length === 1 && file.startsWith("src/agent360_src/"));
     }
     entries.set(key, Object.freeze(files));
   }

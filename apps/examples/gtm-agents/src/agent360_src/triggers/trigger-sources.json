@@ -1,0 +1,9 @@
+{
+  "sources": {
+    "daily-capacity": "src/agent360_src/triggers/daily-capacity.json",
+    "lead-import": "src/agent360_src/triggers/lead-import.json",
+    "discount-request": "src/agent360_src/triggers/discount-request.json",
+    "gtm-webhook": "src/agent360_src/triggers/gtm-webhook.json"
+  },
+  "retired": []
+}

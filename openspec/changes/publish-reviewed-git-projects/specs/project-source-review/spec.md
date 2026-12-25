@@ -20,3 +20,11 @@ A linked project SHALL identify its tenant, project, application, repository, su
 #### Scenario: Preserve unlinked behavior
 - **WHEN** an existing project has not completed migration
 - **THEN** its database publication and opt-in local source sync remain available under current permissions and its releases are not labeled Git-verified
+
+### Requirement: Project declaration authority through migration
+A linked installation SHALL derive active component membership from the reviewed project's typed registration and verified build. Reconciliation SHALL preserve historical identities and distinguish operational data from source definitions.
+
+#### Scenario: Migrate a populated GTM installation
+- **WHEN** the legacy binding map, current catalog and new typed project disagree on a workflow, table contract or source owner
+- **THEN** cutover identifies the authorized differences and waits for reviewed resolution without losing prior runs, business records or drafts
+- **AND** changing a generated index or database record alone cannot install a new definition

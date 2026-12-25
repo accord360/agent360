@@ -47,3 +47,16 @@ The GTM fixture SHALL demonstrate equivalent project changes and inspectable rel
 #### Scenario: Preserve the previous execution
 - **WHEN** a pre-change GTM approval resumes after rollout and an operator subsequently rolls back
 - **THEN** the approval completes on the prior release, post-rollout records remain attributable to their original build, and a fresh run after rollback exhibits the previous behavior
+
+### Requirement: Verify GTM project composition before activation
+Activation SHALL validate the portable project declaration, derived ownership index, typed dependencies and compatible runtime resources against the reviewed build. The optional reporting variant SHALL preserve business data and enforce isolation during promotion and recovery.
+
+#### Scenario: Compare a clean GTM build across deployment modes
+- **WHEN** local, self-hosted and managed installations build the same reviewed GTM project
+- **THEN** the public components, stable keys, source owners and references agree across the SDK, CLI and Studio for equivalent grants
+- **AND** generated schemas and fixtures add no authored components, and default qualification has no reporting side effects
+
+#### Scenario: Activate reporting and recover a job
+- **WHEN** an authorized operator promotes the optional workflow with compatible tables and isolation policies and an offline report is interrupted after persistence
+- **THEN** the authorized continuation uses the pinned contract and produces one accepted report and one assessment for that operation
+- **AND** incompatible resources block activation or rollback without deleting business rows, granting host access or changing the prior serving release

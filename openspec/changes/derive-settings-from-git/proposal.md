@@ -8,6 +8,8 @@ Published database overrides can diverge from the SDK project. A verified build 
 
 - Derive immutable, searchable settings and component versions from a verified Git build.
 - Separate indexing from activation. Detect unauthorized overrides and rebuild derived data without rewriting live state.
+- Preserve the distinction between an authored definition, a use of that definition and a supporting file when building database indexes and Studio totals.
+- Index table schemas, workspace limits and sandbox policies with the consumers that depend on them. Keep business rows and job contents outside the release catalog.
 
 ## Capabilities
 

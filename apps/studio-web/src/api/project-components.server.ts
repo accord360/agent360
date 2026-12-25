@@ -41,13 +41,79 @@ export function projectComponents(
     )
   )
     return;
+  // With full access the authenticated build supplies the complete catalog.
+  // A read-only bind mount can expose a different link count on Docker Desktop.
+  // Only legacy discovery reads that file. The writer still verifies the checkout.
+  if (
+    process.env.AGENT360_SOURCE_PROJECT &&
+    app.application !== process.env.AGENT360_SOURCE_PROJECT
+  )
+    return;
+  const visible = new Map(items.map((item) => [item.key, item]));
+  if (
+    fullCatalog &&
+    app.sources?.version === 2 &&
+    app.sources.project === app.application
+  ) {
+    const entries = app.sources.entries;
+    const list = new Map<string, ProjectEntry>();
+    for (const [key, d] of Object.entries(entries)) {
+      const item = visible.get(key);
+      const kind = key.split("/")[0],
+        id = key.slice(kind.length + 1);
+      const step = kind === "step" ? pair(id) : undefined;
+      const identity = step && item ? stepIdentity(item) : key;
+      const name = step
+        ? title(item?.definition || step[1])
+        : item
+          ? projectTitle(item)
+          : title(id);
+      const entry: ProjectEntry = list.get(identity) ?? {
+        kind,
+        key,
+        name,
+        version: step ? item?.version : undefined,
+        files: [],
+        owners: [],
+        usages: [],
+        references: [],
+        reason: d.read_only ?? undefined,
+        source: true,
+        section: d.section,
+      };
+      for (const file of d.files) {
+        const path = file.path.replace(/^src\/agent360_src\//, "");
+        if (!entry.files.includes(path)) entry.files.push(path);
+      }
+      if (step) entry.usages.push({ key, name: title(step[0]) });
+      if (kind === "surface")
+        for (const [k, b] of Object.entries(entries)) {
+          if (!k.startsWith("binding/") || !b.dependencies.includes(key))
+            continue;
+          for (const a of b.dependencies.filter((x) => x.startsWith("agent/")))
+            entry.owners.push({ key: a, name: title(a.slice(6)) });
+        }
+      entry.references = [
+        ...new Set([
+          ...entry.references!,
+          ...d.dependencies,
+          ...Object.keys(entries).filter((k) =>
+            entries[k].dependencies.includes(key),
+          ),
+        ]),
+      ].filter(
+        (k) => k !== "configuration/defaults" && Object.hasOwn(entries, k),
+      );
+      list.set(identity, entry);
+    }
+    return [...list.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
   let manifest;
   try {
     manifest = readManifest(root, app.application);
   } catch {
     return;
   }
-  const visible = new Map(items.map((item) => [item.key, item]));
   const groups = new Map<string, ProjectEntry>();
   const owners = new Map<string, ProjectEntry["owners"]>();
   for (const binding of items) {
@@ -68,6 +134,8 @@ export function projectComponents(
       ?.filter(
         (path) =>
           path.startsWith("src/agent360_src/" + kind + "s/") ||
+          (kind === "surface" &&
+            path.startsWith("src/agent360_src/channels/")) ||
           (kind === "step" && path.startsWith("src/agent360_src/workflows/")),
       )
       .filter((path) => path.endsWith(".rs") && !path.includes("/prompts/"));

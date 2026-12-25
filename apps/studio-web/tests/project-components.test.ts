@@ -128,3 +128,42 @@ test("invalid map is unavailable and unrelated files never appear", () => {
     else process.env.AGENT360_COMPONENT_ROOT = prior;
   }
 });
+
+test("compiled discovery uses the authenticated build without granting file access", () => {
+  const prior = process.env.AGENT360_COMPONENT_ROOT;
+  try {
+    process.env.AGENT360_COMPONENT_ROOT = "/missing/project";
+    const application: App = {
+      ...app,
+      sources: {
+        version: 2,
+        project: app.application,
+        index_digest: "fixture",
+        entries: {
+          "memory-policy/test": {
+            section: "components",
+            writer: null,
+            version: 1,
+            read_only: "inspect",
+            registered: false,
+            schema: null,
+            dependencies: [],
+            files: [],
+          },
+        },
+      },
+    };
+    expect(
+      projectComponents(application, catalog, true, true)?.map((i) => i.key),
+    ).toEqual(["memory-policy/test"]);
+    expect(
+      projectComponents(application, catalog, true, false),
+    ).toBeUndefined();
+    expect(
+      projectComponents(application, catalog, false, true),
+    ).toBeUndefined();
+  } finally {
+    if (prior === undefined) delete process.env.AGENT360_COMPONENT_ROOT;
+    else process.env.AGENT360_COMPONENT_ROOT = prior;
+  }
+});

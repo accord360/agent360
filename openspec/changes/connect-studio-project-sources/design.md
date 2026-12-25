@@ -41,6 +41,14 @@ Scope grants, caches and cursors by tenant, provider instance, installation, pri
 4. Display the selected repository, ref, short commit with full ID available, project directory and access mode. Show deployed revision separately when a compatible runtime is attached. Keep source permissions independent of execution rights. A different deployed commit is a visible difference, while a different repository identity blocks combined operations.
 5. Issue a scoped binding for the shared planner. Refresh detects a changed base and requires renewed review. Disconnect drops cached authorization and invalidates outstanding results. Keep drafts subject to their original access controls.
 
+### Discover a project without executing it
+
+Read the selected root's workspace metadata and `src/agent360_src/project.rs` as bounded repository objects through the provider interface. Record project path, entry path, commit and object identity. A legacy project may retain its existing connection with limited discovery. Never run Cargo, macros, hooks, loaders or code in a repository to construct the tree. Never deserialize credentials from a project.
+
+A connection can show a permitted file tree and a labeled source index from the selected revision. Only separately verified build evidence matching the repository, commit, root, application and index may describe a verified component graph. If evidence is missing or stale, label the source view unverified, retain authorized browsing and block operations requiring trusted ownership. A connected deployment supplies a separate active view. Recheck the declaration, ownership and all source grants before handing off a plan. The same rules apply to a local dirty checkout, which must expose its divergence from the recorded base.
+
+Recognize the public table, workspace and sandbox definitions in verified inventories. A project connection carries no table session, mounted directory, job grant or artifact access. Keep repository workspace selection and per-run workspaces separately labeled.
+
 ## Risks / Trade-offs
 
 Provider implementations differ by product, deployment and API version. Publish a support matrix per tested variant. Fixture coverage alone cannot establish live support. Keep a read-only path when the provider lacks review features. Repository connection grants no permission to build or run code.

@@ -1,0 +1,400 @@
+//! Generate a compatibility mapping from authored definitions and the actual catalog.
+use super::registry::Definition;
+use crate::*;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    path::Path,
+    sync::Arc,
+};
+
+const INDEX: &str = "studio.bindings.json";
+fn digest(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut output = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(output, "{byte:02x}").unwrap();
+    }
+    output
+}
+fn encode(sources: &ProjectSources) -> Result<Vec<u8>> {
+    // Reviewed JSON trigger registries already enumerate the dynamic paths.
+    // Keep those entries in the compiled manifest, without a second editable list.
+    let mut map = sources.clone();
+    if map.resources.contains_key("registration/triggers")
+        && map.resources.contains_key("registration/routes")
+    {
+        for (key, writer) in &sources.writers {
+            if *writer == SourceWriter::Trigger {
+                map.components.remove(key);
+                map.writers.remove(key);
+                map.references.remove(key);
+            }
+        }
+    }
+    let mut bytes = serde_json::to_vec_pretty(&map).map_err(|e| Error(e.to_string()))?;
+    bytes.push(b'\n');
+    if bytes.len() > 65536 {
+        return Err(Error(
+            "generated project index exceeds the Studio limit".into(),
+        ));
+    }
+    Ok(bytes)
+}
+fn owner(
+    index: &mut ProjectSources,
+    key: &str,
+    source: ProjectSource,
+    writer: Option<SourceWriter>,
+) {
+    index
+        .components
+        .insert(key.into(), vec![source.path.into()]);
+    index
+        .digests
+        .entry(source.path.into())
+        .or_insert_with(|| digest(source.text.as_bytes()));
+    if let Some(writer) = writer {
+        index.writers.insert(key.into(), writer);
+    }
+}
+
+impl Project {
+    /// Derive evidence from compiled inputs. No checkout, credentials or external store is opened.
+    pub fn source_index(&self) -> Result<ProjectSources> {
+        let host = self.inspection_host()?;
+        let catalog = host.application().definitions();
+        let mut index = ProjectSources {
+            version: 2,
+            project: self.id.clone(),
+            components: BTreeMap::new(),
+            resources: BTreeMap::new(),
+            writers: BTreeMap::new(),
+            system: BTreeMap::new(),
+            digests: BTreeMap::new(),
+            references: BTreeMap::new(),
+        };
+        let defaults = self
+            .declarations
+            .get("configuration/defaults")
+            .and_then(|d| match &d.value {
+                Definition::Resource(r) if r.writer == Some(SourceWriter::Settings) => {
+                    Some(d.source)
+                }
+                _ => None,
+            });
+        for (key, d) in &self.declarations {
+            let mut resource = SourceResource {
+                version: 1,
+                schema: json!({"type":"object"}),
+                references: vec![],
+                writer: Some(SourceWriter::Rust),
+                read_only: None,
+            };
+            match &d.value {
+                Definition::Agent(agent) => {
+                    let id = key.strip_prefix("agent/").unwrap();
+                    index.references.insert(
+                        format!("model/{id}"),
+                        vec![format!("model-choice/{}", agent.model)],
+                    );
+                    if let Some(memory) = &agent.memory {
+                        index.references.insert(
+                            format!("memory/{id}"),
+                            vec![format!("memory-policy/{memory}")],
+                        );
+                    }
+                    if !agent.processors.is_empty()
+                        || !agent.resources.is_empty()
+                        || agent.memory.is_some()
+                    {
+                        index.references.insert(
+                            key.clone(),
+                            agent
+                                .processors
+                                .iter()
+                                .map(|p| format!("processor/{p}"))
+                                .chain(agent.resources.iter().cloned())
+                                .chain(
+                                    agent
+                                        .memory
+                                        .iter()
+                                        .map(|name| format!("memory-policy/{name}")),
+                                )
+                                .collect(),
+                        );
+                    }
+                    owner(
+                        &mut index,
+                        &format!("prompt/{id}"),
+                        agent.prompt,
+                        Some(SourceWriter::Markdown),
+                    );
+                    if agent.test_model {
+                        let model = &self.declarations[&format!("model-choice/{}", agent.model)];
+                        owner(
+                            &mut index,
+                            &format!("provider/{}", agent.model),
+                            model.source,
+                            Some(SourceWriter::Rust),
+                        );
+                    }
+                    if agent.route.is_some() {
+                        owner(
+                            &mut index,
+                            &format!("route/{}", json!(["user-message", id])),
+                            d.source,
+                            Some(SourceWriter::Rust),
+                        );
+                    }
+                    for kind in ["model", "memory"] {
+                        if kind == "model"
+                            && let Some(source) = defaults
+                        {
+                            owner(
+                                &mut index,
+                                &format!("model/{id}"),
+                                source,
+                                Some(SourceWriter::Settings),
+                            );
+                            continue;
+                        }
+                        owner(
+                            &mut index,
+                            &format!("{kind}/{id}"),
+                            d.source,
+                            Some(SourceWriter::Rust),
+                        );
+                    }
+                    owner(&mut index, key, d.source, Some(SourceWriter::Rust));
+                    continue;
+                }
+                Definition::Workflow(graph) => {
+                    if let Some(resources) = self.workflow_resources.get(key) {
+                        index.references.insert(key.clone(), resources.clone());
+                    }
+                    owner(&mut index, key, d.source, Some(SourceWriter::Rust));
+                    for node in graph.nodes.values() {
+                        let placement = format!("step/{}", json!([graph.id, node.id]));
+                        let source = if let Some(shared) = super::registry::shared_step(node) {
+                            let reference = self.step_keys[shared].clone();
+                            let implementation = self.declarations[&reference].source;
+                            index.references.insert(placement.clone(), vec![reference]);
+                            implementation
+                        } else {
+                            d.source
+                        };
+                        owner(&mut index, &placement, source, Some(SourceWriter::Rust));
+                    }
+                    continue;
+                }
+                Definition::Surface(_) | Definition::Tool(_) => {
+                    owner(&mut index, key, d.source, Some(SourceWriter::Rust));
+                    continue;
+                }
+                Definition::Notification(_, hook) => {
+                    owner(&mut index, key, d.source, Some(SourceWriter::Rust));
+                    owner(
+                        &mut index,
+                        &format!("trigger/{}", hook.trigger),
+                        d.source,
+                        Some(SourceWriter::Rust),
+                    );
+                    continue;
+                }
+                Definition::Trigger(t) => {
+                    let definition = format!("trigger-definition/{}", t.id);
+                    if self.declarations.contains_key(&definition) {
+                        index.references.insert(key.clone(), vec![definition]);
+                    }
+                    owner(&mut index, key, d.source, Some(SourceWriter::Trigger));
+                    owner(
+                        &mut index,
+                        &format!("route/{}", json!([t.id, null])),
+                        t.routes,
+                        Some(SourceWriter::Trigger),
+                    );
+                    continue;
+                }
+                Definition::Storage(storage) => {
+                    let caps = storage.capabilities;
+                    resource.schema = json!({"type":"object","properties":{"conversations":{"const":caps.conversations},"memory":{"const":caps.memory}}});
+                    resource.writer = None;
+                    resource.read_only = Some("Storage changes require a migration review".into());
+                }
+                Definition::Resource(r) => {
+                    resource.schema = r.schema.clone();
+                    resource.references = r.references.clone();
+                    resource.references.sort();
+                    resource.references.dedup();
+                    resource.writer = r.writer.clone();
+                    if resource.writer.is_none() {
+                        resource.read_only = Some(
+                            r.reason
+                                .clone()
+                                .unwrap_or_else(|| "No approved source writer".into()),
+                        );
+                    }
+                }
+                Definition::Memory(memory) => {
+                    resource.schema = memory.schema();
+                    resource
+                        .references
+                        .push(format!("storage/{}", memory.storage));
+                }
+                Definition::Model(_)
+                | Definition::Step(_)
+                | Definition::Processor(_)
+                | Definition::ModelProcessor(_)
+                | Definition::ReplyPolicy(_) => {}
+            }
+            owner(&mut index, key, d.source, None);
+            index.resources.insert(key.clone(), resource);
+        }
+        owner(
+            &mut index,
+            &format!("application/{}", self.id),
+            self.source,
+            Some(SourceWriter::Rust),
+        );
+        // The registry owns synthetic chat workflows. Never guess an owner for a new kind.
+        for (key, d) in &catalog {
+            if index.components.contains_key(key) {
+                continue;
+            }
+            let reason = match d.kind.as_str() {
+                "agent-tool" | "binding" => {
+                    let [agent, target]: [String; 2] = serde_json::from_str(&d.id)
+                        .map_err(|_| Error(format!("invalid relationship {key}")))?;
+                    if d.kind == "agent-tool" || target != crate::host::LOCAL {
+                        if let Some(source) = defaults {
+                            owner(&mut index, key, source, Some(SourceWriter::Settings));
+                            continue;
+                        }
+                        let source = self.declarations[&format!("agent/{agent}")].source;
+                        owner(&mut index, key, source, Some(SourceWriter::Rust));
+                        continue;
+                    }
+                    "SDK local chat binding"
+                }
+                "step-schema" if index.components.contains_key("configuration/defaults") => {
+                    continue;
+                }
+                "step-schema" => "Derived from the compiled step contract",
+                "trigger" if d.id == "user-message" => "SDK message entry point",
+                "delivery" if catalog.contains_key(&format!("notification/{}", d.id)) => {
+                    "Resolved by the notification transport"
+                }
+                "surface" | "trigger" if d.id == crate::host::LOCAL => "SDK local chat",
+                "route" | "workflow" | "step" => "SDK local chat workflow",
+                _ => return Err(Error(format!("missing project source for {key}"))),
+            };
+            index.system.insert(key.clone(), reason.into());
+        }
+        index.digests.insert(INDEX.into(), digest(&encode(&index)?));
+        host.application().validate_project_sources(&index)?;
+        Ok(index)
+    }
+
+    pub fn inspect_sources(&self, sources: &ProjectSources) -> Result<SourceManifest> {
+        self.inspection_host()?
+            .application()
+            .validate_project_sources(sources)
+    }
+
+    /// Compare the embedded build inputs with the declaration, including omitted
+    /// or extra files. No checkout is required on the deployment host.
+    pub fn compiled_sources(&self, hashes: &BTreeMap<String, String>) -> Result<ProjectSources> {
+        let index = self.source_index()?;
+        for file in index.digests.keys().chain(hashes.keys()) {
+            if index.digests.get(file) != hashes.get(file) {
+                return Err(Error(format!(
+                    "stale or unmapped source: {file}. Regenerate the Studio index from the trusted project."
+                )));
+            }
+        }
+        Ok(index)
+    }
+
+    fn checkout(&self, root: &Path) -> Result<ProjectSources> {
+        super::validate(root).map_err(|e| Error(e.to_string()))?;
+        let index = self.source_index()?;
+        for (path, expected) in &index.digests {
+            if path != INDEX && digest(&read_regular(root, path)?) != *expected {
+                return Err(Error(format!("compiled source is stale: {path}")));
+            }
+        }
+        Ok(index)
+    }
+
+    /// Explicit trusted build command. Writes only the deterministic compatibility file.
+    pub fn generate_sources(&self, root: &Path) -> Result<()> {
+        let root = root.canonicalize().map_err(|e| Error(e.to_string()))?;
+        let bytes = encode(&self.checkout(&root)?)?;
+        let output = root.join(INDEX);
+        match output.symlink_metadata() {
+            Ok(_) => {
+                if read_regular(&root, INDEX)? == bytes {
+                    return Ok(());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error(error.to_string())),
+        }
+        let temp = root.join(format!(".{INDEX}.{}.tmp", std::process::id()));
+        let mut file = fs::File::create_new(&temp).map_err(|e| Error(e.to_string()))?;
+        let result = file
+            .write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .and_then(|_| fs::rename(&temp, &output));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result.map_err(|e| Error(e.to_string()))
+    }
+
+    /// Accept only the exact generated bytes. Legacy maps can still be read by Studio
+    /// but cannot install registrations or substitute for trusted build evidence.
+    pub fn check_sources(&self, root: &Path) -> Result<ProjectSources> {
+        let root = root.canonicalize().map_err(|e| Error(e.to_string()))?;
+        let index = self.checkout(&root)?;
+        if read_regular(&root, INDEX)? != encode(&index)? {
+            return Err(Error(format!(
+                "stale or modified {INDEX}, regenerate from the project declaration"
+            )));
+        }
+        Ok(index)
+    }
+
+    /// Link the verified build to the normal application and Studio catalog.
+    pub fn verified_config<S: RunStore + StateStore + 'static>(
+        &self,
+        root: &Path,
+        store: Arc<S>,
+    ) -> Result<ApplicationConfig<'static, Arc<S>>> {
+        let index = self.check_sources(root)?;
+        let mut config = self.config(store)?;
+        config.runtime.project_sources = Some(index);
+        Ok(config)
+    }
+}
+
+fn read_regular(root: &Path, relative: &str) -> Result<Vec<u8>> {
+    let path = root.join(relative);
+    let invalid = || Error(format!("missing or unsafe project file: {relative}"));
+    let metadata = path.symlink_metadata().map_err(|_| invalid())?;
+    if !metadata.is_file() || path.canonicalize().map_err(|_| invalid())? != path {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err(invalid());
+        }
+    }
+    fs::read(path).map_err(|_| invalid())
+}

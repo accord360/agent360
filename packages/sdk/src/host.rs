@@ -69,7 +69,7 @@ impl WorkflowBuilder {
     }
 }
 
-const LOCAL: &str = "sdk-local";
+pub(crate) const LOCAL: &str = "sdk-local";
 #[derive(Default)]
 struct Bindings {
     agents: Vec<BuiltAgent>,
@@ -106,6 +106,13 @@ impl ApplicationBuilder {
     }
 }
 impl<S: RunStore + 'static> ApplicationBuilder<S> {
+    pub(crate) fn run_store<T: RunStore + 'static>(self, store: T) -> ApplicationBuilder<T> {
+        ApplicationBuilder {
+            bindings: self.bindings,
+            store,
+            conversations: self.conversations,
+        }
+    }
     /// Share the supplied database across checkpoints and scoped conversation records.
     pub fn storage<T: RunStore + StateStore + 'static>(
         self,

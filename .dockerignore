@@ -26,8 +26,10 @@
 
 # Rust include_str! assets used by the GTM harness and SDK.
 !apps/examples/gtm-agents/src/agent360_src/agents/prompts/*.md
+!apps/examples/gtm-agents/src/agent360_src/**/*.json
 !apps/examples/gtm-agents/src/agent-defaults.json
 !apps/examples/gtm-agents/src/studio.json
 !apps/examples/gtm-agents/studio.bindings.json
 !packages/application/src/messaging/schemas/*.json
 !packages/sdk/ui/ReactChat.tsx
+!packages/sdk/templates/src/agent360_src/agents/prompts/*.md

@@ -1,0 +1,6 @@
+{
+  "daily-capacity": "capacity-plan",
+  "lead-import": "lead-audit",
+  "discount-request": "discount-review",
+  "gtm-webhook": "gtm-flow"
+}

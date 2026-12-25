@@ -317,3 +317,173 @@ impl<'a> Knowledge<'a> {
             .collect())
     }
 }
+
+/// Exact, on-demand ranking over authorized facts. No vector materialization at discovery.
+#[derive(Debug, Clone)]
+pub struct SemanticRecall {
+    pub limit: usize,
+    pub dimension: usize,
+    pub index_dimension: usize,
+    pub embed: fn(&str) -> Result<Vec<f32>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WorkingPolicy {
+    pub schema: serde_json::Value,
+    pub retention_seconds: u64,
+    pub semantic: Option<SemanticRecall>,
+}
+impl WorkingPolicy {
+    pub fn validate(&self) -> Result<()> {
+        if self.schema["type"] != "object"
+            || !self.schema["properties"].is_object()
+            || self.retention_seconds == 0
+            || self.retention_seconds.checked_mul(1000).is_none()
+            || self.semantic.as_ref().is_some_and(|s| {
+                s.dimension != s.index_dimension
+                    || !(1..=4096).contains(&s.dimension)
+                    || !(1..=32).contains(&s.limit)
+            })
+            || jsonschema::validator_for(&self.schema).is_err()
+        {
+            return Err(Error(
+                "invalid working memory schema, retention or semantic index".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+pub struct WorkingMemory<'a> {
+    knowledge: Knowledge<'a>,
+    thread: &'a str,
+    policy: &'a WorkingPolicy,
+}
+
+impl<S: agent360_core::RunStore> crate::Application<'_, S> {
+    /// Host binds a verified caller and a live per-operation authorization check.
+    pub fn working_memory<'a>(
+        &'a self,
+        agent: &str,
+        caller: &crate::VerifiedCaller,
+        thread: &'a str,
+        allow: &'a dyn Fn(Access, &str, &str) -> bool,
+    ) -> Result<WorkingMemory<'a>> {
+        let policy = self
+            .policy(agent)
+            .and_then(|p| p.execution.working.as_ref())
+            .ok_or_else(invalid)?;
+        if !bounded(thread, 128) {
+            return Err(invalid());
+        }
+        let mut knowledge = Knowledge::new(
+            self.memory.as_deref().ok_or_else(invalid)?,
+            self.application_name(),
+            agent,
+            "working-v1",
+            policy.semantic.as_ref().map_or(1, |s| s.index_dimension),
+            allow,
+        )?;
+        knowledge.scope = serde_json::to_string(&(
+            "working-v1",
+            self.application_name(),
+            agent,
+            caller.id(),
+            thread,
+        ))
+        .map_err(|_| invalid())?;
+        Ok(WorkingMemory {
+            knowledge,
+            thread,
+            policy,
+        })
+    }
+}
+
+impl WorkingMemory<'_> {
+    pub fn write(
+        &self,
+        id: &str,
+        value: &serde_json::Value,
+        expires_ms: u64,
+        expected: Option<u64>,
+    ) -> Result<u64> {
+        if expires_ms
+            > unix_time_ms().saturating_add(self.policy.retention_seconds.saturating_mul(1000))
+            || !jsonschema::validator_for(&self.policy.schema)
+                .map_err(|_| invalid())?
+                .is_valid(value)
+        {
+            return Err(invalid());
+        }
+        self.knowledge
+            .write(self.thread, id, &value.to_string(), expires_ms, expected)
+    }
+    pub fn delete(&self, id: &str) -> Result<u64> {
+        self.knowledge.delete(self.thread, id)
+    }
+    pub fn read(&self, id: &str) -> Result<Option<(u64, serde_json::Value)>> {
+        let (_, state) = self.knowledge.read()?;
+        let Some(f) = state
+            .facts
+            .get(id)
+            .filter(|f| self.knowledge.visible(f, self.thread, id))
+        else {
+            return Ok(None);
+        };
+        Ok(Some((
+            f.rev,
+            serde_json::from_str(&f.text).map_err(|_| invalid())?,
+        )))
+    }
+    pub fn recall(&self, query: &str) -> Result<Vec<Citation>> {
+        let s = self.policy.semantic.as_ref().ok_or_else(invalid)?;
+        if !bounded(query, 4096) {
+            return Err(invalid());
+        }
+        let embed = |text: &str| {
+            let v = (s.embed)(text)?;
+            if !vector(&v, s.index_dimension) {
+                return Err(invalid());
+            }
+            Ok(v)
+        };
+        let (_, state) = self.knowledge.read()?;
+        let candidates = state
+            .facts
+            .iter()
+            .filter(|(id, f)| self.knowledge.visible(f, self.thread, id))
+            .take(257)
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return Ok(vec![]);
+        }
+        if candidates.len() > 256 {
+            return Err(invalid());
+        }
+        let q = embed(query)?;
+        let mut ranked = Vec::new();
+        for (id, f) in candidates {
+            let distance = embed(&f.text)?
+                .iter()
+                .zip(&q)
+                .map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2))
+                .sum();
+            ranked.push(Citation {
+                source: id.clone(),
+                revision: f.rev,
+                chunk: 0,
+                excerpt: f.text.clone(),
+                distance,
+            });
+        }
+        ranked.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        let (_, latest) = self.knowledge.read()?;
+        ranked.retain(|r| {
+            latest.facts.get(&r.source).is_some_and(|f| {
+                f.rev == r.revision && self.knowledge.visible(f, self.thread, &r.source)
+            })
+        });
+        ranked.truncate(s.limit);
+        Ok(ranked)
+    }
+}

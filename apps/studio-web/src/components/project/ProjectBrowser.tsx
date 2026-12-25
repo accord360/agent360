@@ -5,11 +5,12 @@ import {
   groupProject,
   type ProjectEntry,
   type ProjectKind,
+  type ProjectSection,
 } from "../../api/project-components";
 import { KindIcon } from "../Collection";
 import { useSession } from "../Studio";
 import "./ProjectBrowser.css";
-import { Repository } from "../source/LocalEditor";
+import { LocalEditor, Repository } from "../source/LocalEditor";
 
 const editors = {
   agent: "/agents",
@@ -18,7 +19,15 @@ const editors = {
   tool: "/tools",
 } as const;
 
-function Entry({ item }: { item: ProjectEntry }) {
+function Entry({
+  item,
+  q,
+  kind,
+}: {
+  item: ProjectEntry;
+  q?: string;
+  kind?: string;
+}) {
   const label = (
     <span>
       {item.name}
@@ -27,11 +36,11 @@ function Entry({ item }: { item: ProjectEntry }) {
   );
   return (
     <li>
-      {item.kind === "surface" ? (
+      {!Object.hasOwn(editors, item.kind) ? (
         <strong>{label}</strong>
       ) : (
         <Link
-          to={editors[item.kind]}
+          to={editors[item.kind as keyof typeof editors]}
           search={{
             component: item.key,
             tab: item.kind === "workflow" ? "graph" : undefined,
@@ -44,6 +53,59 @@ function Entry({ item }: { item: ProjectEntry }) {
       {item.files.map((file) => (
         <code key={file}>{file}</code>
       ))}
+      {item.source && (
+        <>
+          <small>{item.key}</small>
+          {!!item.references?.length && (
+            <details>
+              <summary>Related components · {item.references.length}</summary>
+              {item.references.map((k) =>
+                k.startsWith("workflow/") ? (
+                  <div key={k}>
+                    <Link
+                      to="/workflows"
+                      search={{ component: k, tab: "graph" }}
+                    >
+                      {k}
+                    </Link>
+                  </div>
+                ) : ["table", "workspace", "sandbox"].includes(
+                    k.split("/")[0],
+                  ) ? (
+                  <div key={k}>
+                    <Link
+                      to="/components"
+                      search={{ kind: k.split("/")[0], component: k }}
+                    >
+                      {k}
+                    </Link>
+                  </div>
+                ) : (
+                  <code key={k}>{k}</code>
+                ),
+              )}
+            </details>
+          )}
+          {item.reason ? (
+            <>
+              <small>{item.reason}</small>
+              <Link
+                to="/components"
+                search={{ component: item.key, kind, q, section: item.section }}
+              >
+                Inspect definition
+              </Link>
+            </>
+          ) : (
+            <Link
+              to="/components"
+              search={{ kind, component: item.key, q, section: item.section }}
+            >
+              Review source <ArrowUpRight size={14} />
+            </Link>
+          )}
+        </>
+      )}
       {item.kind === "surface" && (
         <div className="project-relations">
           {item.owners.length ? "Attached to" : "No visible attachments"}
@@ -74,10 +136,12 @@ function Entry({ item }: { item: ProjectEntry }) {
 
 export function ProjectList({
   project,
+  section,
   kind,
   search,
 }: {
   project?: ProjectEntry[];
+  section?: ProjectSection;
   kind?: ProjectKind;
   search: string;
 }) {
@@ -94,16 +158,45 @@ export function ProjectList({
         No registered project components are visible with your access.
       </p>
     );
-  const groups = groupProject(project, search);
+  const selected =
+    section ?? project.find((i) => i.kind === kind)?.section ?? "components";
+  const groups = groupProject(project, search, selected);
+  const labels = {
+    components: "Authored components",
+    settings: "Settings and relationships",
+    system: "System and development",
+  } as const;
   const total = groups.reduce((sum, g) => sum + g.entries.length, 0);
   const visible = groups.filter((g) => !kind || kind === g.kind);
   const q = search || undefined;
   return (
     <>
+      {project.some((i) => i.section) && (
+        <nav aria-label="Source sections" className="project-filters">
+          {(Object.keys(labels) as ProjectSection[]).map((s) => {
+            const count = groupProject(project, search, s).reduce(
+              (n, g) => n + g.entries.length,
+              0,
+            );
+            if (!project.some((i) => (i.section ?? "components") === s))
+              return null;
+            return (
+              <Link
+                key={s}
+                to="/components"
+                search={{ section: s, q }}
+                aria-current={selected === s ? "page" : undefined}
+              >
+                {labels[s]} <small>{count}</small>
+              </Link>
+            );
+          })}
+        </nav>
+      )}
       <nav aria-label="Component groups" className="project-filters">
         <Link
           to="/components"
-          search={{ q }}
+          search={{ section: selected, q }}
           activeOptions={{ exact: true }}
           aria-current={!kind ? "page" : undefined}
         >
@@ -113,7 +206,7 @@ export function ProjectList({
           <Link
             key={g.kind}
             to="/components"
-            search={{ kind: g.kind, q }}
+            search={{ section: selected, kind: g.kind, q }}
             activeOptions={{ exact: true }}
             aria-current={kind === g.kind ? "page" : undefined}
           >
@@ -124,7 +217,7 @@ export function ProjectList({
       {search.trim() && !visible.some((g) => g.entries.length) ? (
         <p role="status">
           No matching components.{" "}
-          <Link to="/components" search={{ kind }}>
+          <Link to="/components" search={{ section: selected, kind }}>
             Clear search
           </Link>
         </p>
@@ -143,7 +236,7 @@ export function ProjectList({
                     {preview && (
                       <Link
                         to="/components"
-                        search={{ kind: g.kind }}
+                        search={{ section: selected, kind: g.kind }}
                         aria-label={"View all " + g.title}
                       >
                         View all
@@ -154,7 +247,7 @@ export function ProjectList({
                     <ul>
                       {(preview ? g.entries.slice(0, limit) : g.entries).map(
                         (item) => (
-                          <Entry key={item.key} item={item} />
+                          <Entry key={item.key} item={item} kind={kind} q={q} />
                         ),
                       )}
                     </ul>
@@ -174,8 +267,58 @@ export function ProjectList({
 }
 
 export function ProjectBrowser() {
-  const { catalog, go, search, error } = useSession().editor;
-  const { kind } = useSearch({ from: "/_studio" });
+  const { catalog, go, search, error, refresh, setSourceDirty } =
+    useSession().editor;
+  const { kind, component, section } = useSearch({ from: "/_studio" });
+  const context = catalog.rights.checkout;
+  const descriptor = component
+    ? catalog.app.sources?.entries[component]
+    : undefined;
+  const key =
+    descriptor?.writer === "trigger" ? "registration/triggers" : component;
+  if (component && key && catalog.app.sources) {
+    const reason = descriptor?.read_only ?? context?.blocked?.[key];
+    return (
+      <div className="workbench project-browser">
+        <Link
+          to="/components"
+          search={{
+            section: section ?? descriptor?.section,
+            kind,
+            q: search || undefined,
+          }}
+        >
+          ← Project components
+        </Link>
+        <h2>{component}</h2>
+        <Repository rights={catalog.rights} app={catalog.app} selected={key} />
+        {reason ? (
+          <>
+            <p>{reason}</p>
+            {descriptor?.schema && (
+              <details>
+                <summary>Public specification</summary>
+                <pre>{JSON.stringify(descriptor.schema, null, 2)}</pre>
+              </details>
+            )}
+          </>
+        ) : context?.paths[key]?.length ? (
+          <LocalEditor
+            key={key + component}
+            owner={key}
+            context={context}
+            dirty={setSourceDirty}
+            refresh={refresh}
+          />
+        ) : (
+          <p>
+            Source unavailable. Verify writer permissions and rebuild after
+            changing registrations.
+          </p>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="workbench project-browser">
       <div className="section-title">
@@ -197,7 +340,7 @@ export function ProjectBrowser() {
               onChange={(e) =>
                 void go({
                   to: "/components",
-                  search: { kind, q: e.target.value || undefined },
+                  search: { section, kind, q: e.target.value || undefined },
                   replace: true,
                 })
               }
@@ -207,7 +350,22 @@ export function ProjectBrowser() {
       </div>
       {error && <p role="alert">{error}</p>}
       <Repository rights={catalog.rights} app={catalog.app} />
-      <ProjectList project={catalog.project} kind={kind} search={search} />
+      {context?.writable && context.paths["registration/triggers"] && (
+        <p>
+          <Link
+            to="/components"
+            search={{ component: "registration/triggers", kind: "trigger" }}
+          >
+            Create new, rename or retire a trigger
+          </Link>
+        </p>
+      )}
+      <ProjectList
+        project={catalog.project}
+        section={section}
+        kind={kind}
+        search={search}
+      />
     </div>
   );
 }

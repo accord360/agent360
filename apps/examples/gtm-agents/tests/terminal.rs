@@ -209,3 +209,64 @@ fn grouped_cli_json_and_legacy_commands_share_a_store() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn inspect_sources_exposes_contracts_without_runtime_data() {
+    let run = Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
+        .arg("inspect-sources")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let entries = &manifest["entries"];
+    for (kind, count) in [
+        ("agent", 2),
+        ("workflow", 8),
+        ("tool", 1),
+        ("memory-policy", 2),
+    ] {
+        assert_eq!(
+            entries
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(
+                    |(key, d)| key.starts_with(&format!("{kind}/")) && d["section"] == "components"
+                )
+                .count(),
+            count
+        );
+    }
+    assert_eq!(entries["prompt/gtm"]["section"], "settings");
+    assert_eq!(entries["fixtures/models"]["section"], "system");
+    assert_eq!(entries["trigger/user-message"]["section"], "system");
+    for key in [
+        "table/leads",
+        "table/lead_qualifications",
+        "workspace/lead-reports",
+        "sandbox/report-builder",
+    ] {
+        let item = &entries[key];
+        assert_eq!(item["version"], 1);
+        assert_eq!(item["registered"], false);
+        assert!(item["read_only"].is_string() && item["writer"].is_null());
+        assert!(item["schema"]["properties"].is_object());
+    }
+    assert_eq!(
+        entries["sandbox/report-builder"]["dependencies"][0],
+        "workspace/lead-reports"
+    );
+    assert_eq!(
+        entries["table/lead_qualifications"]["dependencies"][0],
+        "table/leads"
+    );
+    assert_eq!(
+        entries["sandbox/report-builder"]["schema"]["properties"]["network"]["const"],
+        false
+    );
+    assert!(entries["table/leads"]["schema"]["properties"]["id"].is_object());
+}

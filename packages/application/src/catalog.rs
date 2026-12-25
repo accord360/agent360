@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 /// Tool contracts may contain implementation annotations, sample credentials or defaults.
 /// Expose structural constraints only, including for nested and generated schemas.
-pub(crate) fn public_contract(schema: Value) -> Value {
+pub fn public_contract(schema: Value) -> Value {
     match schema {
         Value::Object(map) => Value::Object(
             map.into_iter()
@@ -368,6 +368,7 @@ impl<S: RunStore> Application<'_, S> {
     }
 
     pub(crate) fn reconcile_catalog(&self) -> Result<()> {
+        self.source_manifest()?;
         for graph in self.workflows.values() {
             for node in graph.nodes.values() {
                 if node
@@ -445,7 +446,7 @@ impl<S: RunStore> Application<'_, S> {
             _ => Err(missing()),
         }
     }
-    fn normalize_agent_settings(&self, d: &mut Descriptor) {
+    pub(crate) fn normalize_agent_settings(&self, d: &mut Descriptor) {
         if d.kind != "agent" {
             return;
         }

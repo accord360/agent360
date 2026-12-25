@@ -5,13 +5,18 @@ export const projectKinds = [
   "tool",
   "surface",
 ] as const;
-export type ProjectKind = (typeof projectKinds)[number];
+export type ProjectKind = string;
+export type ProjectSection = "components" | "settings" | "system";
 export type ProjectEntry = {
+  section?: ProjectSection;
   kind: ProjectKind;
   key: string;
   name: string;
   version?: string;
   files: string[];
+  reason?: string;
+  references?: string[];
+  source?: boolean;
   owners: { key: string; name: string }[];
   usages: { key: string; name: string }[];
 };
@@ -21,13 +26,32 @@ export const groupNames: Record<ProjectKind, string> = {
   step: "Steps",
   tool: "Tools",
   surface: "Surfaces",
+  "memory-policy": "Memory policies",
+  "model-choice": "Model definitions",
+  table: "Data tables",
+  workspace: "Workspaces",
+  sandbox: "Sandboxes",
 };
 
-export function groupProject(entries: ProjectEntry[], search: string) {
+export function groupProject(
+  entries: ProjectEntry[],
+  search: string,
+  section: ProjectSection = "components",
+) {
+  entries = entries.filter(
+    (item) => (item.section ?? "components") === section,
+  );
   const query = search.trim().toLowerCase();
-  return projectKinds.map((kind) => ({
+  return [
+    ...new Set<string>([
+      ...(section === "components" ? projectKinds : []),
+      ...entries.map((i) => i.kind).sort(),
+    ]),
+  ].map((kind) => ({
     kind,
-    title: groupNames[kind],
+    title: Object.hasOwn(groupNames, kind)
+      ? groupNames[kind]
+      : kind.replaceAll("-", " ").replace(/^./, (c) => c.toUpperCase()),
     entries: entries.filter(
       (item) =>
         item.kind === kind &&
@@ -36,6 +60,7 @@ export function groupProject(entries: ProjectEntry[], search: string) {
             item.name,
             item.key,
             ...item.files,
+            ...(item.references ?? []),
             ...item.owners.map((o) => o.name),
             ...item.usages.map((o) => o.name),
           ].some((part) => part.toLowerCase().includes(query))),

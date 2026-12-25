@@ -451,7 +451,9 @@ export async function execute(
         error:
           status === 409
             ? "The checkout, draft or review changed. Refresh source and compare again. Your saved draft is retained."
-            : "Source unavailable. Check the project, mapped files, permissions and sensitive content.",
+            : status === 422
+              ? "Invalid source change. Check the registered fields, approved values, trigger ID and workflow."
+              : "Source unavailable. Check the project, mapped files, permissions and sensitive content.",
       };
     if (status === 409 && /^(sync|source)-/.test(input.action))
       return {

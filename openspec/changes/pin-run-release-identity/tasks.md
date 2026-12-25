@@ -12,3 +12,8 @@
 - [ ] 2.2 Integrate the existing release routing and run pins with verified catalog membership. Atomically select a complete snapshot, artifact and audit event. Test concurrent promotion across environments, different secret bindings and failure before activation. Use verified release fixtures and test a mismatched worker without requiring live Git.
 - [ ] 2.3 Add audited reactivation and retention safeguards. Test rollback with pending executions and unavailable, incompatible, revoked or foreign artifacts. Exercise the documented rollback procedure without changing Git refs.
 - [ ] 2.4 Using fixture releases, resume an earlier approval, roll back and run again. Compare recorded release tuples and fixture outputs before, during and after rollout. Verify no external delivery, sensitive values or cross-tenant data appear in the evidence.
+
+## 3. Inspect the original project graph
+
+- [ ] 3.1 Pin the manifest digest, component revision and placement identity. Verify CLI, API and Studio trace inspection before and after a move, retirement, access revocation, approval resume and rollback using the shared GTM and HR step.
+- [ ] 3.2 Resume a GTM report across schema and policy changes. Verify pinned versions, live revocation, expired workspaces, receipt reuse and no duplicate rows or report delivery.

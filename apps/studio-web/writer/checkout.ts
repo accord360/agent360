@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { readManifest } from "../src/api/project-bindings.server.ts";
-import type { Checkout, SourceFile } from "../src/api/checkout.ts";
+import type { Checkout, SourceFile, Sources } from "../src/api/checkout.ts";
 
 export type Role = "prompt" | "author" | "reviewer" | "operator";
 export type Binding = {
@@ -29,6 +29,7 @@ export type Caller = {
   generation: number;
   author: boolean;
   keys: string[];
+  sources?: Sources;
 };
 export class Rejected extends Error {
   status: number;
@@ -82,16 +83,8 @@ export function select(bindings: Binding[], c: Caller) {
     check(realpathSync.native(dir) === dir && lstatSync(dir).isDirectory());
   }
   if (!b.legacy) {
-    for (const group of [
-      "agents/prompts",
-      "steps",
-      "workflows",
-      "tools",
-      "surfaces",
-    ]) {
-      const p = resolve(base, "src/agent360_src", group);
-      check(realpathSync.native(p) === p && lstatSync(p).isDirectory());
-    }
+    const dir = resolve(base, "src/agent360_src");
+    check(realpathSync.native(dir) === dir && lstatSync(dir).isDirectory());
   }
   return b;
 }
@@ -192,6 +185,42 @@ export function inspect(b: Binding, c: Caller) {
   const manifest = readManifest(base, b.application);
   const mapText = read(base, "studio.bindings.json");
   check(mapText);
+  const version = JSON.parse(mapText).version;
+  const descriptors = c.sources?.entries;
+  if (version === 2 || descriptors) {
+    check(
+      version === 2 &&
+        descriptors &&
+        c.sources?.version === 2 &&
+        c.sources.project === b.application &&
+        !b.additional,
+      409,
+    );
+    check(
+      createHash("sha256").update(mapText).digest("hex") ===
+        c.sources.index_digest,
+      409,
+    );
+    for (const [key, paths] of manifest)
+      check(descriptors[key]?.files[0]?.path === paths[0], 409);
+    manifest.clear();
+    for (const [key, d] of Object.entries(descriptors)) {
+      for (const f of d.files) {
+        check(f.path.startsWith("src/agent360_src/") && f.owners.includes(key));
+        check(
+          f.owners.every((o) =>
+            descriptors[o]?.files.some(
+              (other) => other.path === f.path && other.digest === f.digest,
+            ),
+          ),
+        );
+      }
+      manifest.set(
+        key,
+        d.files.map((f) => f.path),
+      );
+    }
+  }
   const owners = new Map<string, string[]>();
   for (const [key, files] of [
     ...manifest,
@@ -216,7 +245,7 @@ export function inspect(b: Binding, c: Caller) {
     }
   }
   const available = new Set(c.keys);
-  available.add("configuration/defaults");
+  if (!descriptors) available.add("configuration/defaults");
   const mapped = new Map<string, string[]>();
   const paths: Checkout["paths"] = Object.create(null);
   for (const [file, keys] of owners) {
@@ -226,7 +255,64 @@ export function inspect(b: Binding, c: Caller) {
       continue;
     if (b.role === "prompt" && !isPrompt(file, keys)) continue;
     mapped.set(prefix + file, keys);
-    for (const key of keys) (paths[key] ??= []).push(prefix + file);
+    for (const key of keys) {
+      if (descriptors && descriptors[key].files[0].path !== file) continue;
+      (paths[key] ??= []).push(prefix + file);
+    }
+  }
+  const writers: NonNullable<Checkout["writers"]> = Object.create(null),
+    blocked: NonNullable<Checkout["blocked"]> = Object.create(null);
+  if (descriptors) {
+    for (const [key, files] of Object.entries(paths)) {
+      const entry = descriptors[key];
+      writers[key] = entry.writer;
+      const reason = files
+        .flatMap((f) => mapped.get(f)!)
+        .map((k) => descriptors[k].read_only)
+        .find(Boolean);
+      if (reason || !entry.writer)
+        blocked[key] = reason || "No approved writer";
+      if (entry.writer === "trigger" && key !== "registration/triggers")
+        blocked[key] =
+          "Use the trigger registration editor to review all affected files.";
+    }
+    const registry = "registration/triggers";
+    if (paths[registry] && paths["registration/routes"]) {
+      const related = Object.keys(descriptors).filter(
+        (k) => descriptors[k].writer === "trigger",
+      );
+      if (
+        related.every(
+          (k) =>
+            paths[k] &&
+            paths[k].every((path) =>
+              mapped.get(path)!.every((o) => !descriptors[o].read_only),
+            ) &&
+            (k === registry || blocked[k]?.startsWith("Use the trigger")),
+        )
+      ) {
+        paths[registry] = [...new Set(related.flatMap((k) => paths[k]))];
+      } else delete paths[registry];
+    }
+    if (!paths["registration/routes"]) delete paths[registry];
+    const defaults = "configuration/defaults";
+    for (const agent of Object.keys(paths).filter((k) =>
+      k.startsWith("agent/"),
+    )) {
+      const id = agent.slice(6),
+        prompt = "prompt/" + id;
+      if (
+        paths[prompt] &&
+        paths[defaults] &&
+        !blocked[defaults] &&
+        !blocked[prompt] &&
+        !blocked[agent] &&
+        rights.code
+      ) {
+        paths["restore/" + id] = [...paths[defaults], ...paths[prompt]];
+        writers["restore/" + id] = "settings";
+      }
+    }
   }
   // Validate the entire declaration before narrowing disclosure by principal.
   const declared = new Set(
@@ -282,6 +368,7 @@ export function inspect(b: Binding, c: Caller) {
     c.generation,
     c.author,
     Object.keys(paths).sort(),
+    c.sources,
   ]);
   const context: Checkout = {
     repository,
@@ -292,11 +379,15 @@ export function inspect(b: Binding, c: Caller) {
     identity,
     changes,
     paths,
+    ...(descriptors ? { writers, blocked } : {}),
     writable: rights.prompt && branch === target,
   };
   const files = (key: string): SourceFile[] => {
     check(Object.hasOwn(paths, key));
-    check(paths[key].length <= 16);
+    check(
+      paths[key].length <=
+        (descriptors && key === "registration/triggers" ? 128 : 16),
+    );
     return paths[key].map((path) => {
       const keys = mapped.get(path)!;
       const file = path.slice(prefix.length);
@@ -316,7 +407,40 @@ export function inspect(b: Binding, c: Caller) {
       };
     });
   };
-  return { context, files, stamp: hash([identity, index, changes]), prefix };
+  function newTrigger(id: string): SourceFile {
+    check(
+      rights.code &&
+        descriptors &&
+        paths["registration/triggers"] &&
+        /^[a-z][a-z0-9-]{0,62}$/.test(id),
+    );
+    const file = "src/agent360_src/triggers/" + id + ".json";
+    const path = prefix + file;
+    check(
+      !declared.has(path) &&
+        !run("ls-files", "--", path) &&
+        read(base, file) === null,
+      409,
+    );
+    check(
+      !lstatSync(dirname(resolve(base, file)) + "/.git", {
+        throwIfNoEntry: false,
+      }),
+    );
+    return {
+      id: hash([path, id]),
+      path,
+      text: null,
+      owners: ["trigger/" + id, "registration/triggers"],
+    };
+  }
+  return {
+    context,
+    files,
+    newTrigger,
+    stamp: hash([identity, index, changes]),
+    prefix,
+  };
 }
 export function isPrompt(file: string, owners: string[]) {
   return file.endsWith(".md") && owners.every((k) => k.startsWith("prompt/"));

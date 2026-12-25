@@ -1,3 +1,4 @@
+import { SettingsInputs, TriggerInputs } from "./TypedInputs";
 import { useState, useEffect } from "react";
 import {
   Button,
@@ -7,7 +8,12 @@ import {
 } from "@accord360/ui";
 import { GitBranch, FolderGit2 } from "lucide-react";
 import { api, type App, type Rights, type Command } from "../../api";
-import type { Checkout, LocalResult, Patch } from "../../api/checkout";
+import type {
+  Checkout,
+  LocalResult,
+  Patch,
+  TriggerPlan,
+} from "../../api/checkout";
 import { Instructions } from "../agents/Instructions";
 import { Changes } from "./SourceEditor";
 import "./LocalEditor.css";
@@ -144,6 +150,11 @@ export function LocalEditor({
   visual?: boolean;
 }) {
   const [state, set] = useState<LocalResult>();
+  const [invalid, setInvalid] = useState(false);
+  const [operation, plan] = useState<TriggerPlan>();
+  const registration = owner === "registration/triggers" && !!context.writers;
+  const typed = context.writers?.[owner] === "settings";
+  const blocked = context.blocked?.[owner];
   const [edits, edit] = useState<Patch[]>([]);
   const [busy, working] = useState(false);
   const [error, fail] = useState("");
@@ -153,9 +164,11 @@ export function LocalEditor({
   const stale = !!draft && state?.base !== draft.base;
   const review = state?.ticket && state.diff?.length;
   const changedContext = !!state && state.context.identity !== context.identity;
-  const writable = context.writable && !changedContext && !busy;
+  const writable = context.writable && !blocked && !changedContext && !busy;
   function accept(r: LocalResult) {
+    setInvalid(false);
     set(r);
+    plan(r.draft?.operation);
     edit(r.draft?.edits ?? []);
     modify(false);
     dirty(false);
@@ -172,7 +185,8 @@ export function LocalEditor({
         config: {
           base: state?.base,
           revision: draft?.revision,
-          edits: action === "git-save" ? edits : undefined,
+          edits: action === "git-save" && !registration ? edits : undefined,
+          operation: action === "git-save" ? operation : undefined,
         },
       });
       if (action === "git-apply") {
@@ -182,7 +196,14 @@ export function LocalEditor({
           "Applied locally. Review the unstaged Git diff. The running application is unchanged.",
         );
         await refresh();
-        accept(await api<LocalResult>({ action: "git-open", key: owner }));
+        if (registration) {
+          plan(undefined);
+          edit([]);
+          notify(
+            "Applied locally. Rebuild to load the updated trigger registry.",
+          );
+        } else
+          accept(await api<LocalResult>({ action: "git-open", key: owner }));
       } else {
         accept(r);
         if (action === "git-save") notify("Draft saved. No files changed.");
@@ -260,11 +281,47 @@ export function LocalEditor({
           the current files below before saving a new base.
         </p>
       )}
+      {blocked && <p>{blocked}</p>}
+      {state && !review && writable && typed && (
+        <SettingsInputs
+          key={state.base + draft?.revision}
+          files={state.files}
+          invalid={setInvalid}
+          owner={owner}
+          edits={edits}
+          change={(updates) => {
+            const changed = updates.filter((e) =>
+              state.files.some((f) => e.id === f.id && f.text !== e.next),
+            );
+            edit(changed);
+            modify(true);
+            dirty(true);
+            notify("");
+          }}
+        />
+      )}
+      {state && !review && writable && registration && (
+        <TriggerInputs
+          files={state.files}
+          value={operation}
+          change={(op) => {
+            plan(op);
+            edit([]);
+            modify(true);
+            dirty(true);
+            notify("");
+          }}
+        />
+      )}
       {state?.files.map((file) => {
         const patch = edits.find((p) => p.id === file.id);
         const value = patch ? patch.next : file.text;
         const diff = state.diff?.find((f) => f.id === file.id);
-        if (review && !diff) return null;
+        if (
+          (review && !diff) ||
+          (registration && writable && !patch && !review)
+        )
+          return null;
         return (
           <div className="git-file" key={file.id}>
             <div>
@@ -292,7 +349,16 @@ export function LocalEditor({
                 {stale && patch && (
                   <Changes original={file.text ?? ""} next={patch.next ?? ""} />
                 )}
-                {value === null && patch ? (
+                {typed || registration ? (
+                  patch ? (
+                    <Changes original={file.text ?? ""} next={value ?? ""} />
+                  ) : (
+                    <details>
+                      <summary>Current source</summary>
+                      <pre>{value}</pre>
+                    </details>
+                  )
+                ) : value === null && patch ? (
                   <p>Removal proposed</p>
                 ) : visual && file.path.endsWith(".md") ? (
                   <Instructions
@@ -311,23 +377,26 @@ export function LocalEditor({
                     spellCheck={false}
                   />
                 )}
-                {!visual && writable && file.text !== null && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      update(file.id, value === null ? file.text : null)
-                    }
-                  >
-                    {value === null ? "Undo removal" : "Propose removal"}
-                  </Button>
-                )}
+                {!context.writers &&
+                  !visual &&
+                  writable &&
+                  file.text !== null && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        update(file.id, value === null ? file.text : null)
+                      }
+                    >
+                      {value === null ? "Undo removal" : "Propose removal"}
+                    </Button>
+                  )}
               </>
             )}
           </div>
         );
       })}
-      {state && context.writable && (
+      {state && context.writable && !blocked && (
         <div className="git-actions">
           {review ? (
             <>
@@ -369,13 +438,18 @@ export function LocalEditor({
               )}
               <Button
                 variant="secondary"
-                disabled={!writable || !edits.length || (!modified && !stale)}
+                disabled={
+                  !writable ||
+                  invalid ||
+                  (registration ? !operation : !edits.length) ||
+                  (!modified && !stale)
+                }
                 onClick={() => void perform("git-save")}
               >
                 {stale ? "Save against current source" : "Save draft"}
               </Button>
               <Button
-                disabled={!writable || !draft || modified || stale}
+                disabled={!writable || invalid || !draft || modified || stale}
                 onClick={() => void perform("git-review")}
               >
                 Review changes

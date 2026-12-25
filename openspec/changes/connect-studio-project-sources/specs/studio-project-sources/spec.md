@@ -65,3 +65,20 @@ The service SHALL bind tenant, provider instance, installation, repository or ch
 - **WHEN** a connection is disconnected, revoked or becomes unverifiable during a read
 - **THEN** outstanding replies cannot populate another session, privileged operations fail closed and reconnect requires fresh authorization
 - **AND** the source outage never changes a deployed release or destroys pending drafts
+
+### Requirement: Safe project entry point discovery
+The CLI and Studio SHALL identify the selected project declaration and distinguish unverified source, a verified build inventory and the active deployment. An index file or matching folder name SHALL grant no runtime or write authority.
+
+#### Scenario: Connect before the first build
+- **WHEN** an authorized local or hosted repository contains GTM source files and a project declaration without matching verified build metadata
+- **THEN** both clients can show permitted source files and an explicit unverified state without executing repository code or claiming a running component
+- **AND** an index claiming an additional agent cannot grant execution or source writes
+
+#### Scenario: Compare two different revisions
+- **WHEN** a project declaration moves or its ownership index belongs to another commit, root or application
+- **THEN** Studio separates the selected source from the deployed inventory and blocks operations relying on the stale mapping until verified evidence is available
+
+#### Scenario: Browse report resources through a read-only provider
+- **WHEN** an authorized user connects to the reporting example over any supported repository provider
+- **THEN** the source view can identify the declared tables, workspace and sandbox with their verification state
+- **AND** discovery neither opens a store nor runs a migration, mounts a workspace, launches a job or reads rows
