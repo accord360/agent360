@@ -49,8 +49,8 @@ pub use serde as __serde;
 pub mod prelude {
     pub use crate::builder::{Anthropic, Bedrock, Gemini, OpenAI};
     pub use crate::{
-        AgentBuilder, ApplicationBuilder, ForEach, LongTermMemory, Model, Result, VerifiedCaller,
-        WorkflowBuilder, step, tool, workflow,
+        AgentBuilder, ApplicationBuilder, DiscoveryScope, ForEach, LongTermMemory, Model,
+        RegistryKind, Result, VerifiedCaller, WorkflowBuilder, step, tool, workflow,
     };
     pub use agent360_providers::EchoProvider;
 }

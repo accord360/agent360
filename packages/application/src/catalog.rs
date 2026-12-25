@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 /// Tool contracts may contain implementation annotations, sample credentials or defaults.
 /// Expose structural constraints only, including for nested and generated schemas.
-fn public_contract(schema: Value) -> Value {
+pub(crate) fn public_contract(schema: Value) -> Value {
     match schema {
         Value::Object(map) => Value::Object(
             map.into_iter()

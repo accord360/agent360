@@ -305,7 +305,11 @@ impl http::IdentityVerifier for Identity {
             edit: false,
             preview: false,
             publish: false,
-            components: headers.contains_key("x-limited").then(Default::default),
+            components: if headers.contains_key("x-sales-only") {
+                Some(BTreeSet::from(["agent/sales".into()]))
+            } else {
+                headers.contains_key("x-limited").then(Default::default)
+            },
         })
     }
     fn verify(&self, headers: &HeaderMap) -> Result<VerifiedCaller> {
@@ -2927,4 +2931,57 @@ async fn sdk_discovery_stream_and_inert_preview() {
         }
         assert!(body.contains("event: result"));
     }
+}
+
+#[tokio::test]
+async fn registry_http_matches_scoped_sdk_and_masks_hidden_keys() {
+    use agent360_application::DiscoveryScope;
+    let app = Arc::new(
+        Application::from_config(config(
+            Arc::new(MemoryRunStore::default()),
+            Arc::new(Provider::default()),
+        ))
+        .unwrap(),
+    );
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let get = async |suffix: &str, token: &str| {
+        let request = Request::builder()
+            .uri(format!("/v1/admin/registry{suffix}"))
+            .header("authorization", token)
+            .header("x-sales-only", "true")
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.headers()["cache-control"], "private, no-store");
+        (
+            response.status().as_u16(),
+            to_bytes(response.into_body(), 4096).await.unwrap(),
+        )
+    };
+    assert_eq!(get("", "invalid").await.0, 401);
+    let allowed = BTreeSet::from(["agent/sales".into()]);
+    let local = app.registry(DiscoveryScope::Only(&allowed));
+    let full = app.registry(DiscoveryScope::All);
+    let workflow = full.resolve("workflow/sales-flow").unwrap();
+    assert_eq!(workflow.release, "release-1");
+    assert_eq!(workflow.version, "1");
+    assert!(local.resolve("workflow/sales-flow").is_err());
+    let sales = local.resolve("agent/sales").unwrap();
+    assert_eq!(sales.version, "release-1");
+    for (suffix, expected) in [
+        ("", json!({"components":[sales]})),
+        ("?key=agent%2Fsales", json!({"component":sales})),
+    ] {
+        let (status, body) = get(suffix, "Bearer fixture").await;
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
+    }
+    let hidden = get("?key=agent%2Fhr", "Bearer fixture").await;
+    assert_eq!(hidden.0, 404);
+    assert_eq!(hidden, get("?key=agent%2Fmissing", "Bearer fixture").await);
 }

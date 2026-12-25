@@ -28,6 +28,18 @@ Keep the current prompt and chat entry points as convenience wrappers. Compile d
 
 First end-to-end fixture — when an authorized provider sends a complete validated tool call in three fragments, the agent assembles one call and emits one correlated completion.
 
+## Implementation notes for scoped discovery and authoring
+
+The trusted host supplies a discovery scope when constructing a registry view.
+The view resolves exact catalog keys and carries release and workflow versions.
+The private HTTP projection uses existing Studio grants. Application configuration
+already represents the project manifest, so `ApplicationConfig::validate_manifest`
+provides preflight diagnostics without introducing a parallel project type.
+Keep the existing shared executable namespace. Multiple attachments may refer
+to a single tool contract, while duplicate declarations and incompatible schemas
+fail registration. See [SDK discovery](../../../docs/API.md#scoped-registration-discovery)
+and [authoring](../../../docs/AUTHORING.md#registration-and-schema-checks).
+
 ## Risks / Trade-offs
 
 Buffering increases latency. Bound bytes and time per turn and reject oversized frames.

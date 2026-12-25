@@ -101,6 +101,13 @@ pub trait Executor: Send + Sync {
     fn tool_definitions(&self) -> Vec<ToolDefinition> {
         Vec::new()
     }
+    /// Output schemas are optional for legacy and custom executors.
+    fn tool_contracts(&self) -> Vec<(ToolDefinition, Option<Value>)> {
+        self.tool_definitions()
+            .into_iter()
+            .map(|definition| (definition, None))
+            .collect()
+    }
     fn execute_report(&self, input: &str, context: &Invocation) -> ExecutionReport {
         ExecutionReport {
             result: self.execute_with_context(input, context),

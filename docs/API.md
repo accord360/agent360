@@ -19,6 +19,30 @@ Use [named tools](AUTHORING.md), [model bindings](PROVIDERS.md) and
 | Custom execution | BuiltAgent::into_options or registration | #[agent], AgentRegistration, custom executor |
 | Deployment | Application::launch with an application definition | Explicit HTTP router and CLI adapter |
 
+## Scoped registration discovery
+
+Run `cargo run --locked -p agent360-sdk --example registry` for an offline
+[host example](../packages/sdk/examples/registry.rs). A trusted host derives
+`DiscoveryScope::Only(&keys)` from verified application grants. An empty set
+shows nothing. Reserve `All` for full readers. Use a fresh view per request.
+The detached view cannot revoke a copy already returned and confers no execution
+rights. Existing direct application access and local CLI inventory remain trusted.
+
+`Host::registry` and `Application::registry` return exact, case-sensitive
+`kind/id` keys in lexical order through descriptor kind and ID. Resolve a single
+key with `registry.resolve("agent/sales")`. Agents, executors and workflows
+share the existing executable namespace. Tool keys are separate. All entries
+carry the application release. Workflow versions use the graph revision, others
+use the release. This describes registered code independently of editable Studio
+generations. Only tool entries include structural schema projections, with
+optional output. Raw instructions, settings, annotations and defaults are omitted.
+
+Studio-authenticated `GET /v1/admin/registry` returns a `components` array.
+Append `?key=agent%2Fsales` to return one `component`. The server derives
+visibility from Studio component grants. Unknown and hidden keys both return
+the same 404. This endpoint has no chat-token access or request-supplied grants.
+The list is unpaginated and intended for application-sized registries.
+
 ## Terminal and HTTP compatibility
 
 Prefix CLI operations with `gtm-agents start-cli` in the GTM example.

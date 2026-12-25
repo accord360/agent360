@@ -2,15 +2,15 @@
 
 ## 1. Scoped discovery
 
-- [ ] 1.1 Define the host contract around `Registry::resolve(Key, Scope) -> Descriptor`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/sdk/src/host.rs`.
-- [ ] 1.2 Implement the behavior to expose versioned descriptors only for authorized keys. Verify with a regression test that when a principal lists a registry containing a hidden agent, only visible descriptors appear and hidden lookup matches an unknown key.
-- [ ] 1.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Reject duplicate keys and hide unauthorized registrations across local and remote hosts.
+- [x] 1.1 Define the host contract around `Registry::resolve(Key, Scope) -> Descriptor`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/sdk/src/host.rs`.
+- [x] 1.2 Implement the behavior to expose versioned descriptors only for authorized keys. Verify with a regression test that when a principal lists a registry containing a hidden agent, only visible descriptors appear and hidden lookup matches an unknown key.
+- [x] 1.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Reject duplicate keys and hide unauthorized registrations across local and remote hosts.
 
 ## 2. Schema consistency
 
-- [ ] 2.1 Define the author contract around `Project::validate(Manifest) -> Diagnostics`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/sdk/src/authoring.rs`.
-- [ ] 2.2 Implement the behavior to derive identical schemas for equivalent builder and macro declarations. Verify with a regression test that when two components declare the same canonical key, registration fails before the host serves any component.
-- [ ] 2.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Detect conflicting registrations and preserve round-trip schema.
+- [x] 2.1 Define the author contract around `Project::validate(Manifest) -> Diagnostics`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/sdk/src/authoring.rs`.
+- [x] 2.2 Implement the behavior to derive identical schemas for equivalent builder and macro declarations. Verify with a regression test that when two components declare the same canonical key, registration fails before the host serves any component.
+- [x] 2.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Detect conflicting registrations and preserve round-trip schema.
 
 ## 3. Revocable grants
 

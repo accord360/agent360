@@ -236,6 +236,10 @@ impl<S: RunStore + 'static> Host<S> {
     pub fn shared_application(&self) -> Arc<Application<'static, S>> {
         self.0.clone()
     }
+    /// Build a discovery view using grants supplied by the trusted embedding host.
+    pub fn registry(&self, scope: DiscoveryScope<'_>) -> Registry {
+        self.0.registry(scope)
+    }
     pub fn application(&self) -> &Application<'static, S> {
         &self.0
     }

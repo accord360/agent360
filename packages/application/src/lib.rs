@@ -58,3 +58,7 @@ mod message_agent;
 pub use message_agent::MessageAgent;
 mod catalog;
 pub use agent360_core::catalog::{Descriptor, Draft, Snapshot, Workspace};
+
+mod registry;
+pub use agent360_core::catalog::{ComponentDescriptor, RegistryKind};
+pub use registry::{DiscoveryScope, Registry};

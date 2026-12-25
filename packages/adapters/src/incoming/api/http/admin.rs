@@ -78,6 +78,7 @@ pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
         .route("/v1/admin/playground", post(playground::<S>))
         .route("/v1/admin/capabilities", get(capabilities::<S>))
         .route("/v1/admin/application", get(application::<S>))
+        .route("/v1/admin/registry", get(registry::<S>))
         .route("/v1/admin/components", get(list::<S>))
         .route("/v1/admin/components/{kind}/{id}", get(detail::<S>))
         .route(
@@ -169,6 +170,32 @@ struct Page {
     offset: Option<usize>,
     limit: Option<usize>,
 }
+#[derive(Deserialize)]
+struct RegistryQuery {
+    key: Option<String>,
+}
+
+async fn registry<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+    axum::extract::Query(request): axum::extract::Query<RegistryQuery>,
+) -> Reply {
+    use agent360_application::DiscoveryScope;
+    let viewer = access(&state, &headers)?;
+    query(move || {
+        let scope = viewer
+            .components
+            .as_ref()
+            .map_or(DiscoveryScope::All, DiscoveryScope::Only);
+        let registry = state.app.registry(scope);
+        match request.key {
+            Some(key) => Ok(json!({"component":registry.resolve(&key)?})),
+            None => Ok(json!({"components":registry.list().collect::<Vec<_>>()})),
+        }
+    })
+    .await
+}
+
 async fn list<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
     headers: HeaderMap,

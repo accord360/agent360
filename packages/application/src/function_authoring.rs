@@ -9,7 +9,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData, sync::Arc};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ComponentMetadata {
     pub name: String,
     pub description: String,
@@ -225,6 +225,13 @@ struct FunctionAgent<I, O> {
     marker: PhantomData<fn(I) -> O>,
 }
 impl<I: DeserializeOwned, O: Serialize> Executor for FunctionAgent<I, O> {
+    fn tool_contracts(&self) -> Vec<(agent360_core::ToolDefinition, Option<serde_json::Value>)> {
+        self.options
+            .tools
+            .iter()
+            .map(|tool| (tool.definition(), tool.output_schema()))
+            .collect()
+    }
     fn tool_definitions(&self) -> Vec<agent360_core::ToolDefinition> {
         self.options.tools.iter().map(|t| t.definition()).collect()
     }

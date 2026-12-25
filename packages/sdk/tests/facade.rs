@@ -305,3 +305,46 @@ fn sequences_preserve_types_and_reject_ambiguous_bindings() -> Result<()> {
     assert_eq!(run.output, Some(json!("4")));
     Ok(())
 }
+
+#[test]
+fn registry_filters_before_lookup_and_keeps_local_registration_compatible() -> Result<()> {
+    let host = ApplicationBuilder::new("fixture")
+        .release("r3")
+        .agent(agent().tool(quote::register()).build()?)
+        .agent(
+            AgentBuilder::new("hidden")
+                .model(Model::new(Local, "test"))
+                .build()?,
+        )
+        .build()?;
+    let allowed = ["agent/helper".to_owned(), "tool/quote".to_owned()].into();
+    let view = host.registry(DiscoveryScope::Only(&allowed));
+    assert_eq!(
+        view.list().map(|d| d.kind.key(&d.id)).collect::<Vec<_>>(),
+        ["agent/helper", "tool/quote"]
+    );
+    assert_eq!(view.resolve("agent/helper")?.version, "r3");
+    assert_eq!(
+        view.resolve("agent/hidden").unwrap_err(),
+        view.resolve("agent/missing").unwrap_err()
+    );
+    assert_eq!(
+        view.resolve("tool/quote")?.output_schema.as_ref().unwrap()["type"],
+        "integer"
+    );
+    assert_eq!(
+        host.registry(DiscoveryScope::Only(&Default::default()))
+            .list()
+            .len(),
+        0
+    );
+    assert!(host.application().get("hidden").is_ok());
+    assert!(
+        ApplicationBuilder::new("fixture")
+            .agent(agent().build()?)
+            .agent(agent().build()?)
+            .build()
+            .is_err()
+    );
+    Ok(())
+}

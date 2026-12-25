@@ -149,6 +149,9 @@ impl<'a, S> ApplicationConfig<'a, S> {
 }
 struct Boxed<'a>(Box<dyn Executor + 'a>);
 impl Executor for Boxed<'_> {
+    fn tool_contracts(&self) -> Vec<(agent360_core::ToolDefinition, Option<serde_json::Value>)> {
+        self.0.tool_contracts()
+    }
     fn tool_definitions(&self) -> Vec<agent360_core::ToolDefinition> {
         self.0.tool_definitions()
     }
@@ -177,6 +180,9 @@ impl<'a, S: RunStore> Application<'a, S> {
         config: ApplicationConfig<'a, S>,
         workspace: crate::Workspace,
     ) -> Result<Self> {
+        if let Some(error) = config.validate_manifest().into_iter().next() {
+            return Err(error);
+        }
         let mut app = Self::new(config.store);
         app.workspace = workspace;
         app.configure(config.runtime)?;
@@ -297,7 +303,19 @@ impl<'a, S: RunStore> Application<'a, S> {
         Ok(())
     }
     pub fn register_tool(&mut self, key: impl Into<String>, tool: Arc<dyn Tool>) -> Result<()> {
-        insert(&mut self.tools, key.into(), tool)
+        let key = key.into();
+        if self.tools.contains_key(&key) {
+            return Err(Error("blank or duplicate registration key".into()));
+        }
+        self.install_tools([(
+            key.clone(),
+            crate::registry::ToolContract {
+                input: tool.definition().input_schema,
+                output: tool.output_schema(),
+            },
+        )])?;
+        self.tools.insert(key, tool);
+        Ok(())
     }
     pub fn register_provider(
         &mut self,
