@@ -32,6 +32,7 @@ import { RegisteredSettings } from "./RegisteredSettings";
 import { ComponentTest } from "./shared/ComponentTest";
 import { SchemaField } from "./shared/SchemaField";
 import { LocalEditor, Repository, SourcePicker } from "./source/LocalEditor";
+import { SettingsComparison } from "./source/SettingsComparison";
 import { Source } from "./source/Source";
 import { Sync } from "./source/Sync";
 import { address, category, useSession, type DraftReview } from "./Studio";
@@ -329,6 +330,9 @@ export function CatalogPage() {
                     )}
                 </div>
               )}
+            {tab === "Settings" && detail.reviewed && (
+              <SettingsComparison detail={detail} />
+            )}
             {c.kind === "agent" && tab === "Tools" && (
               <AgentTools
                 key={selected + ":" + detail.generation}

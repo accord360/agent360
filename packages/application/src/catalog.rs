@@ -1,8 +1,11 @@
 //! Studio discovery is a projection of the validated runtime registry.
+mod build;
+mod selection;
 use crate::{Application, ChatSurface, Trigger, VerifiedCaller};
 use agent360_core::{
     ComponentCall, Error, Invocation, Result, RunStore, catalog::*, telemetry::TraceContext,
 };
+pub use selection::GitReleases;
 use serde_json::{Value, json};
 
 /// Tool contracts may contain implementation annotations, sample credentials or defaults.
@@ -95,8 +98,11 @@ impl<S: RunStore> Application<'_, S> {
         self.catalog()
             .ok_or_else(|| Error("read-only catalog".into()))
     }
-    pub fn supports_publication(&self) -> bool {
+    pub fn supports_history(&self) -> bool {
         self.catalog().is_some()
+    }
+    pub fn supports_publication(&self) -> bool {
+        !self.git_linked() && self.catalog().is_some()
     }
     pub fn source_default(&self, key: &str) -> Option<&Value> {
         self.settings.source_defaults.get(key)
@@ -209,14 +215,20 @@ impl<S: RunStore> Application<'_, S> {
                     vec![],
                 ));
             }
+            let calls = self
+                .settings
+                .declared_call_limits
+                .get(key)
+                .copied()
+                .unwrap_or(agent.max_model_calls);
             add(editable(
                 component(
                     "agent",
                     key,
-                    json!({"name":agent.name,"max_model_calls":agent.max_model_calls}),
+                    json!({"name":agent.name,"max_model_calls":calls}),
                     refs,
                 ),
-                json!({"max_model_calls":{"type":"integer","minimum":1,"maximum":agent.max_model_calls}}),
+                json!({"max_model_calls":{"type":"integer","minimum":1,"maximum":calls}}),
             ));
         }
         for (key, t) in &self.tools {
@@ -416,6 +428,12 @@ impl<S: RunStore> Application<'_, S> {
                 }
             }
         }
+        if self.settings.call_ceilings.values().any(|v| *v == 0) {
+            return Err(invalid());
+        }
+        if let Some(view) = &self.settings.git_releases {
+            return self.check_active(view);
+        }
         if let Some(store) = self.catalog() {
             store.reconcile(&self.scope()?, &self.settings.release, &self.definitions())?;
         }
@@ -436,6 +454,27 @@ impl<S: RunStore> Application<'_, S> {
         self.with_bindings(self.raw_snapshot(generation)?)
     }
     fn raw_snapshot(&self, generation: Option<i64>) -> Result<Snapshot> {
+        if let Some(view) = &self.settings.git_releases {
+            return self.selected(view, generation);
+        }
+        if self.settings.linked_sources {
+            let registered = self.definitions();
+            let current = match self.catalog() {
+                Some(store) => store.snapshot(&self.scope()?, None)?,
+                None => None,
+            };
+            let verified = current
+                .filter(|s| s.components == registered && s.release == self.settings.release);
+            let local = verified.unwrap_or_else(|| Snapshot {
+                generation: 0,
+                release: self.settings.release.clone(),
+                components: registered,
+            });
+            if generation.is_some_and(|g| g != local.generation) {
+                return Err(git::drift());
+            }
+            return Ok(local);
+        }
         match self.catalog() {
             Some(db) => db.snapshot(&self.scope()?, generation)?.ok_or_else(missing),
             None if generation.is_none_or(|g| g == 0) => Ok(Snapshot {
@@ -521,6 +560,9 @@ impl<S: RunStore> Application<'_, S> {
     }
     /// Only persisted, active states count as agent versions.
     pub fn agent_history(&self, agent: &str) -> Result<Vec<Snapshot>> {
+        if let Some(view) = &self.settings.git_releases {
+            return self.reviewed_history(view, agent);
+        }
         let mut history = self
             .persistent_catalog()?
             .agent_history(&self.scope()?, agent)?;
@@ -541,6 +583,7 @@ impl<S: RunStore> Application<'_, S> {
         source: i64,
         permits: impl Fn(&str) -> bool,
     ) -> Result<Snapshot> {
+        self.check_writable()?;
         let store = self.persistent_catalog()?;
         let scope = self.scope()?;
         let now = store.snapshot(&scope, None)?.ok_or_else(missing)?;
@@ -598,6 +641,20 @@ impl<S: RunStore> Application<'_, S> {
         self.with_bindings(store.restore_agent(&scope, base, agent, source, actor.id())?)
     }
     pub fn component_history(&self, key: &str) -> Result<Vec<Value>> {
+        if let Some(view) = &self.settings.git_releases {
+            let mut versions = vec![];
+            for record in view.history.values().chain([&view.active]) {
+                let index = self.read_build(&record.release)?;
+                if let Some(d) = index.descriptor(key) {
+                    let mut projected = d.clone();
+                    projected.schema = d.schema["contract"].clone();
+                    versions.push(
+                        json!({"revision":record.generation,"origin":"git","descriptor":projected}),
+                    );
+                }
+            }
+            return Ok(versions);
+        }
         self.persistent_catalog()?.history(&self.scope()?, key)
     }
     pub(crate) fn pin(&self, ctx: &mut Invocation) -> Result<()> {
@@ -647,9 +704,10 @@ impl<S: RunStore> Application<'_, S> {
                 input_schema: agent.config["input_schema"].clone(),
                 output_schema: agent.config["output_schema"].clone(),
                 text: prompt.config["text"].as_str().ok_or_else(invalid)?.into(),
-                calls: agent.config["max_model_calls"]
+                calls: (agent.config["max_model_calls"]
                     .as_u64()
-                    .ok_or_else(invalid)? as usize,
+                    .ok_or_else(invalid)? as usize)
+                    .min(*self.settings.call_ceilings.get(key).unwrap_or(&usize::MAX)),
                 disabled,
             });
         }
@@ -820,6 +878,7 @@ impl<S: RunStore> Application<'_, S> {
         key: String,
         config: Value,
     ) -> Result<Draft> {
+        self.check_writable()?;
         self.validate_edit(base, &key, &config)?;
         let d = Draft {
             id: TraceContext::fresh().trace_id,
@@ -843,6 +902,7 @@ impl<S: RunStore> Application<'_, S> {
         ids: &[String],
         allowed: impl Fn(&str) -> bool,
     ) -> Result<Snapshot> {
+        self.check_writable()?;
         if ids.is_empty() || ids.len() > 64 {
             return Err(invalid());
         }

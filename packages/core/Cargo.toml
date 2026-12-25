@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 serde_json.workspace = true
+sha2 = "0.11"
 serde.workspace = true
 tracing = "0.1.44"
 getrandom = "0.4"

@@ -24,10 +24,6 @@ pub(crate) fn keyed<T: serde::de::DeserializeOwned>(
     de.end().map_err(|_| Error("trailing declaration".into()))?;
     Ok(values)
 }
-pub(crate) fn studio() -> Result<std::collections::BTreeMap<String, serde_json::Value>> {
-    keyed(include_str!("studio.json")).map_err(|_| Error("invalid Studio source defaults".into()))
-}
-
 pub(crate) fn limits() -> ProjectResource {
     let rule = serde_json::json!({"type":"integer","minimum":1,"maximum":8});
     ProjectResource::new(

@@ -71,6 +71,9 @@ Run the ignored `shared_postgres_scopes_roles_and_catalog_across_restarts` and `
 
 ## Promotion, rollback and recovery
 
+See [Git-derived settings](GIT_SETTINGS.md) for the separate component index,
+release evidence and recovery checks.
+
 Use `agent360_sdk::workspace::deployment::StorageTarget` in the trusted release
 host. This API reuses the existing release environment and its run pins. The
 GTM development CLI opens its selected binding directly and does not run a

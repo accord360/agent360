@@ -14,6 +14,16 @@ fn missing() -> Error {
 }
 
 impl PostgresStore {
+    fn legacy_transaction<T>(
+        &self,
+        scope: &str,
+        f: impl FnOnce(&mut Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        if scope.starts_with("git:v1:") {
+            return Err(stale());
+        }
+        self.transaction(scope, f)
+    }
     fn transaction<T>(
         &self,
         scope: &str,
@@ -86,9 +96,20 @@ fn snapshot(
     read(tx, scope, Some(generation))?.ok_or_else(missing)
 }
 
+mod index;
 impl CatalogStore for PostgresStore {
+    fn index_git(&self, scope: &str, candidate: &git::Verified) -> Result<()> {
+        let ns = candidate.candidate().build.namespace(scope)?;
+        self.transaction(&ns, |tx| index::insert(tx, &ns, candidate))
+    }
+    fn read_git(&self, scope: &str, release: &git::Reference) -> Result<git::Verified> {
+        let ns = release.build.namespace(scope)?;
+        self.transaction(&ns, |tx| {
+            index::load(tx, &ns, release)?.ok_or_else(git::drift)
+        })
+    }
     fn reconcile(&self, scope: &str, release: &str, definitions: &Manifest) -> Result<Snapshot> {
-        self.transaction(scope,|tx|{
+        self.legacy_transaction(scope,|tx|{
             let old=read(tx,scope,None)?;
             let mut changed=old.as_ref().is_none_or(|s|s.release!=release);
             let keys:Vec<_>=definitions.keys().cloned().collect();
@@ -195,7 +216,7 @@ impl CatalogStore for PostgresStore {
         source: i64,
         actor: &str,
     ) -> Result<Snapshot> {
-        self.transaction(scope,|tx|{
+        self.legacy_transaction(scope,|tx|{
             let mut now=read(tx,scope,None)?.ok_or_else(missing)?;
             if now.generation!=base || source>=base {return Err(stale())}
             let old=read(tx,scope,Some(source))?.ok_or_else(missing)?;
@@ -220,7 +241,7 @@ impl CatalogStore for PostgresStore {
         }).collect()
     }
     fn save_draft(&self, scope: &str, draft: &Draft) -> Result<()> {
-        self.transaction(scope,|tx|{
+        self.legacy_transaction(scope,|tx|{
             let now=read(tx,scope,None)?.ok_or_else(missing)?;
             if now.generation!=draft.base{return Err(stale())}
             if !now.components.contains_key(&draft.key){return Err(missing())}
@@ -257,7 +278,7 @@ impl CatalogStore for PostgresStore {
             .map(|d| d.id.as_str())
             .collect::<Vec<_>>()
             .join(",");
-        self.transaction(scope, |tx| {
+        self.legacy_transaction(scope, |tx| {
             let mut now = read(tx, scope, None)?.ok_or_else(missing)?;
             for draft in drafts {
                 if now.generation != draft.base {

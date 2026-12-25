@@ -164,9 +164,10 @@ async fn capabilities<S: RunStore + 'static>(
     headers: HeaderMap,
 ) -> Reply {
     let a = access(&state, &headers)?;
-    let durable = !linked() && state.app.supports_publication();
+    let linked_project = linked() || state.app.git_linked();
+    let durable = !linked_project && state.app.supports_publication();
     Ok(Json(
-        json!({"version":"v1","viewer":a.caller.id(),"read":true,"edit":durable&&a.edit,"preview":durable&&a.preview,"publish":durable&&a.publish,"traces":a.traces && a.components.is_none(),"execute":a.execute,"managed":false,"source_sync":false,"linked":linked(),"source_author":linked() && a.edit && a.preview && a.components.is_none(),"full_catalog":a.components.is_none()}),
+        json!({"version":"v1","viewer":a.caller.id(),"read":true,"edit":durable&&a.edit,"preview":durable&&a.preview,"publish":durable&&a.publish,"traces":a.traces && a.components.is_none(),"execute":a.execute,"managed":false,"source_sync":false,"linked":linked_project,"source_author":linked_project && a.edit && a.preview && a.components.is_none(),"full_catalog":a.components.is_none()}),
     ))
 }
 async fn application<S: RunStore + 'static>(
@@ -505,6 +506,7 @@ async fn detail<S: RunStore + 'static>(
         Ok(json!({
             "tool_output_schema":if d.kind=="tool"{d.config.get("output")}else{None},
             "test_input":if a.execute&&a.components.is_none(){state.app.studio_test_input(&key)}else{None},"step_schema":step_schema,"testable":testable,"choices":choices,"model":model,"graph":graph,"generation":s.generation,"component":d,"destinations":destinations,
+            "reviewed": if a.components.is_none(){state.app.reviewed_values(&key)?}else{Value::Null},
             "source_default":state.app.source_default(&key),"default":defaults
         }))
     })
@@ -521,7 +523,7 @@ async fn agent_versions<S: RunStore + 'static>(
     }
     query(move||{
         let mut versions=vec![];
-        if state.app.supports_publication(){
+        if state.app.supports_history(){
             let mut previous=None;
             for snapshot in state.app.agent_history(&agent)?.into_iter().rev(){
                 let complete=snapshot.components.keys().all(|k|a.permits(k));
@@ -578,7 +580,7 @@ async fn history<S: RunStore + 'static>(
         return Err(forbidden());
     }
     query(move || {
-        let mut versions = if state.app.supports_publication() {
+        let mut versions = if state.app.supports_history() {
             state.app.component_history(&key)?
         } else {
             vec![]
@@ -824,6 +826,9 @@ async fn trace<S: RunStore + 'static>(
             .unwrap_or_default();
         signals.sort_by_key(|s| s.started_ms);
         result["trace_id"] = json!(ctx.map(|c| c.trace_id));
+        if let Some(generation)=result["generation"].as_i64() {
+            result["pinned_settings"]=state.app.pinned_settings(generation).unwrap_or_else(|_|json!({"unavailable":true}));
+        }
         if let Some(generation) = result["generation"].as_i64()
             && let Ok(snapshot) = state.app.snapshot(Some(generation))
         {

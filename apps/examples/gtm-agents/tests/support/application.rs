@@ -1259,3 +1259,139 @@ fn selected_agent_history_survives_distinct_store_restart() -> Result<()> {
     std::fs::remove_dir_all(root).unwrap();
     Ok(())
 }
+
+fn compiled_git_fixture(changed: bool) -> Result<agent360_sdk::git::Candidate> {
+    use agent360_sdk::git::{Build, digest};
+    let mut config = configuration(Arc::new(MemoryRunStore::default()), false)?;
+    let tag = if changed { "d" } else { "c" };
+    if changed {
+        // A second offline build fixture switches only the GTM approval edge
+        // and moves one shared module, leaving the HR placement intact.
+        let graph = &mut config
+            .workflows
+            .iter_mut()
+            .find(|(id, _)| id == GTM_FLOW)
+            .unwrap()
+            .1;
+        *graph = workflows::gtm_flow::workflow(true)?;
+        let index = config.runtime.project_sources.as_mut().unwrap();
+        let old = index.components["step-definition/generate-response"][0].clone();
+        let moved = "src/agent360_src/steps/reply_text.rs";
+        for paths in index.components.values_mut() {
+            for path in paths.iter_mut().filter(|s| **s == old) {
+                *path = moved.to_owned();
+            }
+        }
+        let hash = index.digests.remove(&old).unwrap();
+        index.digests.insert(moved.into(), hash);
+        let map = digest(index)?;
+        index.digests.insert("studio.bindings.json".into(), map);
+    }
+    let app = Application::from_config(config)?;
+    app.git_candidate(Build {
+        application: APPLICATION_KEY.into(),
+        repository: "org/mono".into(),
+        root: "apps/examples/gtm-agents".into(),
+        commit: tag.repeat(40),
+        artifact: tag.repeat(64),
+    })
+}
+
+#[test]
+fn git_gtm_placement_is_distinct_from_authored_identity() -> Result<()> {
+    let first = compiled_git_fixture(false)?;
+    let current = compiled_git_fixture(true)?;
+    let a = first.reference()?;
+    let b = current.reference()?;
+    let old = first.verify(&a)?;
+    let new = current.verify(&b)?;
+    let changes: Vec<_> = old
+        .candidate()
+        .components
+        .keys()
+        .filter(|key| old.revision(key).unwrap() != new.revision(key).unwrap())
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            r#"step/["gtm-flow","generate-response"]"#,
+            "workflow/gtm-flow"
+        ]
+    );
+    let shared = "step-definition/generate-response";
+    assert_ne!(
+        old.candidate().membership.sources[shared],
+        new.candidate().membership.sources[shared]
+    );
+    assert_eq!(
+        old.descriptor(shared).unwrap().schema["class"],
+        "definition"
+    );
+    for key in ["workflow/gtm-flow", "workflow/hr-flow"] {
+        let edge = &new.descriptor(key).unwrap().schema["placements"]["generate-response"];
+        assert_eq!(edge["approval"], key == "workflow/gtm-flow");
+        assert!(edge["targets"].as_array().unwrap().contains(&json!(shared)));
+    }
+    assert_eq!(
+        new.descriptor("fixtures/models").unwrap().schema["class"],
+        "system"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires disposable AGENT360_TEST_POSTGRES"]
+fn git_gtm_reconstructs_placements_and_contracts() -> Result<()> {
+    use agent360_sdk::{CatalogStore, PostgresStore, Workspace, git::*};
+    let db = PostgresStore::connect_local(&std::env::var("AGENT360_TEST_POSTGRES").unwrap())?;
+    let old = compiled_git_fixture(false)?;
+    let current = compiled_git_fixture(true)?;
+    let original = old.reference()?;
+    let latest = current.reference()?;
+    let shared = "step-definition/generate-response";
+    let mut expected = None;
+    for env in ["original", "clean"] {
+        let workspace = Workspace {
+            environment: env.into(),
+            project: "gtm".into(),
+            ..Default::default()
+        };
+        let scope = workspace.scope(APPLICATION_KEY)?;
+        for (c, release) in [(&old, &original), (&current, &latest)] {
+            let retained = serde_json::to_vec(c).unwrap();
+            let restored: Candidate = serde_json::from_slice(&retained).unwrap();
+            db.index_git(&scope, &restored.verify(release)?)?;
+            let read = db.read_git(&scope, release)?;
+            assert_eq!(&read.candidate().components, &c.components);
+            for k in [
+                "sandbox/report-builder",
+                "workspace/lead-reports",
+                "table/leads",
+                "table/lead_qualifications",
+            ] {
+                assert_eq!(read.descriptor(k).unwrap().schema["class"], "definition");
+            }
+        }
+        let full = search(&db, &workspace, &latest, "", |_| true)?;
+        assert_eq!(*expected.get_or_insert(full.totals.clone()), full.totals);
+        let visible = search(&db, &workspace, &latest, "", |r| match r {
+            Read::Release(..) => true,
+            Read::Component(k) => k == shared,
+            _ => false,
+        })?;
+        assert_eq!(visible.entries.len(), 1);
+        assert_eq!(visible.totals["definition"], 1);
+        assert!(visible.entries[shared].get("files").is_none());
+        let earlier = search(&db, &workspace, &original, shared, |_| true)?;
+        assert_ne!(
+            earlier.entries[shared]["files"],
+            full.entries[shared]["files"]
+        );
+        assert_eq!(
+            earlier.entries[shared]["revision"],
+            full.entries[shared]["revision"]
+        );
+    }
+    Ok(())
+}

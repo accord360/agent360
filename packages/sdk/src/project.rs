@@ -2,6 +2,7 @@
 use std::{fs, io, path::Path};
 
 mod index;
+mod review;
 mod state;
 pub use state::{ProjectMemory, ProjectStorage};
 mod registry;

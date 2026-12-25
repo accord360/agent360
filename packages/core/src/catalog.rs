@@ -71,7 +71,17 @@ pub fn owned_by_agent(key: &str, agent: &str) -> bool {
         _ => false,
     }
 }
+pub mod git;
+
 pub trait CatalogStore: Send + Sync {
+    /// Optional immutable catalog distinct from the mutable legacy generations.
+    fn index_git(&self, _scope: &str, _candidate: &git::Verified) -> Result<()> {
+        Err(Error("persistent Git index unavailable".into()))
+    }
+    fn read_git(&self, _scope: &str, _release: &git::Reference) -> Result<git::Verified> {
+        Err(Error("persistent Git index unavailable".into()))
+    }
+
     fn reconcile(&self, scope: &str, release: &str, definitions: &Manifest) -> Result<Snapshot>;
     fn snapshot(&self, scope: &str, generation: Option<i64>) -> Result<Option<Snapshot>>;
     fn agent_history(&self, _scope: &str, _agent: &str) -> Result<Vec<Snapshot>> {

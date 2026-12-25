@@ -4,7 +4,7 @@ use super::StorageServices;
 use agent360_application::Workspace;
 use agent360_core::{
     Error, Result, RunRecord, RunStore, StateStore, StoreCaps, VersionedState,
-    catalog::{CatalogStore, Draft, Manifest, Snapshot},
+    catalog::{CatalogStore, Draft, Manifest, Snapshot, git},
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -135,6 +135,13 @@ impl StateStore for Scoped {
     }
 }
 impl CatalogStore for Scoped {
+    fn index_git(&self, s: &str, c: &git::Verified) -> Result<()> {
+        self.authorized(s)?.index_git(s, c)
+    }
+    fn read_git(&self, s: &str, r: &git::Reference) -> Result<git::Verified> {
+        self.authorized(s)?.read_git(s, r)
+    }
+
     fn reconcile(&self, s: &str, release: &str, defs: &Manifest) -> Result<Snapshot> {
         self.authorized(s)?.reconcile(s, release, defs)
     }

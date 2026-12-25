@@ -489,3 +489,308 @@ fn changing_one_history_window_keeps_the_other_policy_and_store_independent() ->
     }
     Ok(())
 }
+
+fn portable(text: &'static str) -> Result<Project> {
+    use agent360_sdk::{SourceWriter, settings::EnvField};
+    let key = EnvField::secret("DEMO_MODEL_KEY", "test binding", |v| !v.is_empty());
+    base()
+        .agent(
+            helper()
+                .max_model_calls(8)
+                .uses("secret-reference", "model"),
+        )
+        .step("measure", SHARED)
+        .workflow(flow("measure-text")?, FLOW)
+        .resource(ProjectResource::secret_reference("model", PROJECT, &key)?)
+        .resource(
+            ProjectResource::new(
+                "configuration",
+                "defaults",
+                ProjectSource::new("src/agent360_src/settings/studio.json", text),
+                json!({}),
+            )
+            .writer(SourceWriter::Settings),
+        )
+        .build()
+}
+#[test]
+fn git_portable_settings_resolve_once_from_compiled_owners() -> Result<()> {
+    use agent360_sdk::git::Build;
+    let release = Build {
+        application: "demo".into(),
+        repository: "example".into(),
+        root: ".".into(),
+        commit: "a".repeat(40),
+        artifact: "b".repeat(64),
+    };
+    let build = |text| {
+        let p = portable(text)?;
+        p.git_candidate(release.clone(), p.source_index()?)
+    };
+    let default = build("{}")?;
+    let fields = &default.components["agent/helper"].config;
+    assert_eq!(fields["max_model_calls"], 8);
+    let with_limit = |limit: serde_json::Value| {
+        let mut fields = fields.clone();
+        fields["max_model_calls"] = limit;
+        build(Box::leak(
+            json!({"agent/helper":fields}).to_string().into_boxed_str(),
+        ))
+    };
+    let four = with_limit(json!(4))?;
+    let agent = &four.components["agent/helper"];
+    assert_eq!(agent.config["max_model_calls"], 4);
+    assert_eq!(
+        agent.schema["fields"]["max_model_calls"]["owner"],
+        "configuration/defaults"
+    );
+    assert_eq!(
+        default.components["agent/helper"].schema["fields"]["max_model_calls"]["origin"],
+        "default"
+    );
+    assert_ne!(four.reference()?.settings, default.reference()?.settings);
+    assert_eq!(build("{}")?.reference()?, default.reference()?);
+    for v in [json!(0), json!("8"), json!(9), json!(null)] {
+        assert!(with_limit(v).is_err())
+    }
+    for text in [
+        r#"{"agent/helper":{}}"#,
+        r#"{"agent/helper":{},"agent/helper":{}}"#,
+        r#"{"agent/other":{}}"#,
+    ] {
+        assert!(build(text).is_err())
+    }
+    let p = portable("{}")?;
+    let mut stale = p.source_index()?;
+    stale.digests.clear();
+    assert!(p.git_candidate(release, stale).is_err());
+    let wire = serde_json::to_string(&default).unwrap();
+    assert!(wire.contains("DEMO_MODEL_KEY") && !wire.contains("declarations"));
+    Ok(())
+}
+
+#[test]
+fn secret_rotation_changes_only_runtime_resolution() -> Result<()> {
+    use agent360_sdk::settings::{EnvField, Requirement, Resolution, SettingsCatalog};
+    let key = EnvField::secret("DEMO_MODEL_KEY", "test binding", |v| !v.is_empty());
+    let mut settings = SettingsCatalog::default();
+    settings.declare("offline", &key, Requirement::Required)?;
+    let mut prior = None;
+    for value in ["synthetic-fixture-first", "synthetic-fixture-second"] {
+        let mut runtime = Resolution::default();
+        let env =
+            std::collections::BTreeMap::from([("DEMO_MODEL_KEY".to_owned(), value.to_owned())]);
+        settings.resolve_fields(&Default::default(), &env, &Default::default(), &mut runtime);
+        assert_eq!(runtime.settings().require(&key)?.expose(), value);
+        let p = portable("{}")?;
+        let candidate = p.git_candidate(build_id("a"), p.source_index()?)?;
+        assert!(
+            !serde_json::to_string(&candidate)
+                .unwrap()
+                .contains("synthetic-fixture")
+        );
+        let release = candidate.reference()?;
+        if let Some(first) = &prior {
+            assert_eq!(&release, first)
+        }
+        prior = Some(release);
+    }
+    Ok(())
+}
+fn build_id(tag: &str) -> agent360_sdk::git::Build {
+    agent360_sdk::git::Build {
+        application: "demo".into(),
+        repository: "example".into(),
+        root: ".".into(),
+        commit: tag.repeat(40),
+        artifact: tag.repeat(64),
+    }
+}
+#[test]
+#[ignore = "requires disposable AGENT360_TEST_POSTGRES"]
+fn git_settings_selection_recovery_and_drift() -> Result<()> {
+    use agent360_sdk::{Application, CatalogStore, GitReleases, PostgresStore, Workspace, git::*};
+    use std::sync::Arc;
+    let open = || {
+        PostgresStore::connect_local(&std::env::var("AGENT360_TEST_POSTGRES").unwrap())
+            .map(Arc::new)
+    };
+    let db = open()?;
+    let workspace = Workspace {
+        project: agent360_core::telemetry::TraceContext::fresh().trace_id,
+        ..Workspace::default()
+    };
+    let scope = workspace.scope("demo")?;
+    let other = Workspace {
+        environment: "staging".to_owned(),
+        ..workspace.clone()
+    };
+    let eight = portable("{}")?;
+    let second = eight.git_candidate(build_id("b"), eight.source_index()?)?;
+    let mut low = second.components["agent/helper"].config.clone();
+    low["max_model_calls"] = json!(4);
+    let four = portable(Box::leak(
+        json!({"agent/helper":low}).to_string().into_boxed_str(),
+    ))?;
+    let first = four.git_candidate(build_id("a"), four.source_index()?)?;
+    let (a, b) = (first.reference()?, second.reference()?);
+    let configure = |p: &Project| {
+        let mut config = p.config(open()?)?;
+        config.runtime.project_sources = Some(p.source_index()?);
+        Ok::<_, agent360_sdk::Error>(config)
+    };
+    // Pre-existing operational records and DB overrides survive a linked import.
+    let legacy = Application::from_config_in(configure(&eight)?, workspace.clone())?;
+    let actor = VerifiedCaller::new("fixture")?;
+    let generation = legacy.snapshot(None)?.generation;
+    let edit = legacy.save_edit(&actor, generation, "agent/helper".into(), low.clone())?;
+    legacy.publish_edit(&actor, &edit.id)?;
+    let old = legacy.snapshot(None)?;
+    let draft = legacy.save_edit(&actor, old.generation, "agent/helper".into(), low.clone())?;
+    let mut linked = configure(&eight)?;
+    linked.runtime.linked_sources = true;
+    let local = Application::from_config_in(linked, workspace.clone())?;
+    assert_eq!(
+        local.snapshot(None)?.components["agent/helper"].config["max_model_calls"],
+        8
+    );
+    assert_eq!(local.reviewed_values("agent/helper")?["drift"], true);
+    assert!(local.publish_edit(&actor, &draft.id).is_err());
+    assert!(
+        local
+            .restore_agent(&actor, "helper", old.generation, generation, |_| true)
+            .is_err()
+    );
+
+    let activation = |generation: i64, release: &Reference| Activation {
+        workspace: workspace.clone(),
+        release: release.clone(),
+        generation,
+        predecessor: (generation > 1).then_some(generation - 1),
+        audit_id: format!("test-{generation}"),
+    };
+    let (one, two, three) = (activation(1, &a), activation(2, &b), activation(3, &a));
+    let launch =
+        |p: &Project, active: Activation, candidate: Option<Reference>, prior: &[Activation]| {
+            let mut config = configure(p)?;
+            config.runtime.git_releases = Some(GitReleases {
+                active,
+                candidate,
+                history: prior.iter().map(|a| (a.generation, a.clone())).collect(),
+            });
+            config.runtime.call_ceilings.insert("helper".into(), 6);
+            Application::from_config_in(config, workspace.clone())
+        };
+    assert!(launch(&four, one.clone(), None, &[]).is_err());
+    let retained = serde_json::to_vec(&first).unwrap();
+    db.index_git(&scope, &first.verify(&a)?)?;
+    let active = launch(&four, one.clone(), None, &[])?;
+    let run_a = active
+        .run_workflow(
+            "measure-text",
+            "run-a",
+            json!("synthetic"),
+            Default::default(),
+        )?
+        .context
+        .config_generation
+        .unwrap();
+    assert_eq!(active.pinned_settings(run_a)?["limits"]["helper"], 4);
+    assert!(
+        active
+            .save_edit(&actor, 1, "agent/helper".into(), low)
+            .is_err()
+    );
+    let new = second.verify(&b)?;
+    db.index_git(&scope, &new)?;
+    let restart = launch(&four, one.clone(), Some(b.clone()), &[])?;
+    let comparison = restart.reviewed_values("agent/helper")?;
+    assert_eq!(comparison["active"]["config"]["max_model_calls"], 4);
+    assert_eq!(comparison["candidate"]["config"]["max_model_calls"], 8);
+    assert!(launch(&eight, one.clone(), None, &[]).is_err());
+    let promoted = launch(&eight, two.clone(), None, std::slice::from_ref(&one))?;
+    let run_b = promoted
+        .run_workflow(
+            "measure-text",
+            "run-b",
+            json!("synthetic"),
+            Default::default(),
+        )?
+        .context
+        .config_generation
+        .unwrap();
+    assert_eq!(
+        promoted.reviewed_values("agent/helper")?["active"]["effective_limit"],
+        6
+    );
+    let rolled = launch(&four, three, None, &[one, two])?;
+    assert_eq!(
+        rolled.graph_run("run-a")?.context.config_generation,
+        Some(run_a)
+    );
+    assert_eq!(
+        rolled.graph_run("run-b")?.context.config_generation,
+        Some(run_b)
+    );
+    let run_c = rolled
+        .run_workflow(
+            "measure-text",
+            "run-c",
+            json!("synthetic"),
+            Default::default(),
+        )?
+        .context
+        .config_generation
+        .unwrap();
+    assert_eq!(
+        rolled
+            .agent_history("helper")?
+            .iter()
+            .map(|s| s.generation)
+            .collect::<Vec<_>>(),
+        [3, 2, 1]
+    );
+    for (g, n) in [(run_a, 4), (run_b, 8), (run_c, 4)] {
+        assert_eq!(rolled.pinned_settings(g)?["limits"]["helper"], n);
+    }
+    assert!(rolled.pinned_settings(99).is_err());
+    let allowed = std::cell::Cell::new(true);
+    let inspect = || {
+        search(db.as_ref(), &workspace, &b, "agent/helper", |_| {
+            allowed.get()
+        })
+    };
+    assert_eq!(inspect()?.entries.len(), 1);
+    allowed.set(false);
+    assert!(inspect().is_err());
+    assert!(db.read_git(&other.scope("demo")?, &b).is_err());
+    // Fresh environment has independent release selection, grants and runtime state.
+    let restored: Candidate = serde_json::from_slice(&retained).unwrap();
+    db.index_git(&other.scope("demo")?, &restored.verify(&a)?)?;
+    assert_eq!(
+        db.read_git(&other.scope("demo")?, &a)?
+            .candidate()
+            .reference()?,
+        a
+    );
+    let mut independent = configure(&four)?;
+    let mut separate = activation(1, &a);
+    separate.workspace = other.clone();
+    independent.runtime.git_releases = Some(GitReleases {
+        active: separate,
+        history: Default::default(),
+        candidate: None,
+    });
+    let clean = Application::from_config_in(independent, other.clone())?;
+    assert!(clean.graph_run("run-a").is_err());
+    assert_eq!(clean.snapshot(None)?.generation, 1);
+    assert_eq!(rolled.snapshot(None)?.generation, 3);
+    assert!(db.draft(&other.scope("demo")?, &draft.id).is_err());
+    assert_eq!(db.draft(&scope, &draft.id)?, draft);
+    assert_eq!(legacy.snapshot(None)?, old);
+    let mut tampered: Candidate = serde_json::from_slice(&retained).unwrap();
+    tampered.components.get_mut("agent/helper").unwrap().config["max_model_calls"] = json!(7);
+    assert!(tampered.verify(&a).is_err());
+    assert_eq!(rolled.pinned_settings(run_a)?["limits"]["helper"], 4);
+    Ok(())
+}

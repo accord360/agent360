@@ -32,6 +32,9 @@ pub struct Resource {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSources {
+    /// Binds reviewed field values to the compiled settings input, never a host override.
+    #[serde(skip)]
+    pub reviewed_digest: Option<String>,
     pub version: u32,
     pub project: String,
     #[serde(deserialize_with = "unique_source_map")]

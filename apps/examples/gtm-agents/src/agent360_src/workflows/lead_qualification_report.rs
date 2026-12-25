@@ -422,6 +422,83 @@ mod tests {
     }
 
     #[test]
+    fn git_report_index_only_contains_contracts() -> Result<()> {
+        use agent360_sdk::git::{Build, Candidate};
+        let enabled = offline()?;
+        let build = Build {
+            application: APPLICATION_KEY.into(),
+            repository: "org/project".into(),
+            root: ".".into(),
+            commit: "a".repeat(40),
+            artifact: "b".repeat(64),
+        };
+        let config = || {
+            let mut cfg = enabled.config(Arc::new(MemoryRunStore::default()))?;
+            cfg.runtime.project_sources = Some(enabled.source_index()?);
+            Ok::<_, Error>(cfg)
+        };
+        let host = Host::from_config(config()?)?;
+        let app = host.application();
+        let before = app.git_candidate(build.clone())?;
+        let expected = before.reference()?;
+        let user = app.ensure_user(&VerifiedCaller::new(DEMO_OWNER)?)?;
+        let run = app.run_workflow(
+            ID,
+            "synthetic-report",
+            synthetic(),
+            Invocation {
+                caller: DEMO_OWNER.into(),
+                user_id: Some(user.user_id),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(run.status, RunStatus::Succeeded);
+        let output = run.output.unwrap();
+        let report = output["artifact_id"].as_str().unwrap();
+        let after = app.git_candidate(build.clone())?;
+        let encoded = serde_json::to_string(&after).unwrap();
+        for forbidden in [
+            "Synthetic",
+            "synthetic-1",
+            report,
+            "monthly_budget_usd\":1500",
+            "estimated_monthly_usd\":1000",
+            "fn execute(",
+        ] {
+            assert!(!encoded.contains(forbidden));
+        }
+        let restored: Candidate = serde_json::from_str(&encoded).unwrap();
+        let index = restored.verify(&expected)?;
+        let workflow = index.descriptor(&format!("workflow/{ID}")).unwrap();
+        for key in [
+            "table/leads",
+            "table/lead_qualifications",
+            "workspace/lead-reports",
+            "sandbox/report-builder",
+        ] {
+            assert!(workflow.references.contains(&key.to_owned()));
+            assert!(index.descriptor(key).unwrap().schema["contract"]["properties"].is_object());
+        }
+        // A reviewed policy change affects the catalog. Rows and files never do.
+        for (key, field) in [
+            ("sandbox/report-builder", "timeout_ms"),
+            ("table/lead_qualifications", "priority"),
+        ] {
+            let mut next = after.clone();
+            next.build.artifact = "e".repeat(64);
+            let props = &mut next.components.get_mut(key).unwrap().schema["contract"]["properties"];
+            props[field] = if field == "timeout_ms" {
+                json!({"const":500})
+            } else {
+                json!({"type":"integer"})
+            };
+            assert_ne!(next.reference()?.settings, expected.settings);
+            assert!(next.verify(&expected).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn reporting_is_explicit_and_inspection_only_returns_contracts() -> Result<()> {
         let base = declare(&Models::Fixture, false, false)?;
         let enabled = offline()?;

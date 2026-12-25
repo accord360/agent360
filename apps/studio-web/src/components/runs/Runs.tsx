@@ -11,6 +11,7 @@ import {
   type Trace,
 } from "../../api/runs";
 import "./Runs.css";
+import { PinnedSettings } from "../source/SettingsComparison";
 import terms from "../../telemetry.json";
 const formatTime = (ms?: number | null) =>
   ms == null
@@ -468,6 +469,7 @@ export function Runs({
                     Trace {trace.trace_id ?? "unavailable"}
                   </small>
                 </details>
+                <PinnedSettings settings={trace.pinned_settings} />
                 {trace.stores && (
                   <small>
                     VictoriaTraces{" "}

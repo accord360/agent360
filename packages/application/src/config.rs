@@ -9,6 +9,13 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSettings {
+    /// Source-only development checkout or host-verified release selection.
+    pub linked_sources: bool,
+    pub git_releases: Option<crate::GitReleases>,
+    /// Authored budgets retained when a provider is built with a stricter limit.
+    pub declared_call_limits: std::collections::BTreeMap<String, usize>,
+    /// Operational limits can only reduce reviewed model budgets.
+    pub call_ceilings: std::collections::BTreeMap<String, usize>,
     /// Verified storage capabilities at activation. No physical binding values.
     pub storage_durable: Option<bool>,
     /// Table declarations with a compatible schema bound during activation.
@@ -30,6 +37,10 @@ pub struct RuntimeSettings {
 impl Default for RuntimeSettings {
     fn default() -> Self {
         Self {
+            linked_sources: false,
+            git_releases: None,
+            declared_call_limits: Default::default(),
+            call_ceilings: Default::default(),
             project_sources: None,
             storage_durable: None,
             ready_tables: Default::default(),

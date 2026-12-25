@@ -34,3 +34,12 @@ CREATE TABLE IF NOT EXISTS agent360_config_audit (
     subject text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
     FOREIGN KEY(scope,generation) REFERENCES agent360_config_snapshots(scope,generation)
 );
+
+-- Immutable candidate membership, independent of legacy latest-generation reads.
+CREATE TABLE IF NOT EXISTS agent360_git_builds (
+    scope text NOT NULL, artifact text NOT NULL, manifest text NOT NULL, evidence jsonb NOT NULL,
+    membership jsonb NOT NULL, generation bigint NOT NULL,
+    PRIMARY KEY(scope,artifact),
+    UNIQUE(scope,generation),
+    FOREIGN KEY(scope,generation) REFERENCES agent360_config_snapshots(scope,generation)
+);

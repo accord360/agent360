@@ -3,7 +3,6 @@ use crate::agent360_src::{
     models::gemini_flash::{DEFAULT_GEMINI_MODEL, GEMINI_PROFILE, Models},
     notifications,
     project::project,
-    settings::defaults,
     workflows,
 };
 use crate::constants::*;
@@ -205,7 +204,6 @@ fn configure_runtime(
         project
     };
     let mut staged = project.bind_launch_storage(config)?;
-    staged.runtime.source_defaults = defaults::studio()?;
     staged.runtime.studio_tests = crate::agent360_src::settings::inputs::examples();
     if reporting {
         staged.runtime.ready_tables.extend(

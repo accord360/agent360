@@ -35,6 +35,24 @@ fn both_live_agents_use_gemini_flash_lite_with_bounded_low_cost_options() -> Res
         );
         assert!(agent.model_options.reasoning_effort.is_none());
     }
+    config.runtime.linked_sources = true;
+    let app = agent360_sdk::Application::from_config(config)?;
+    let candidate = app.git_candidate(agent360_sdk::git::Build {
+        application: APPLICATION_KEY.into(),
+        repository: "fixture".into(),
+        root: ".".into(),
+        commit: "c".repeat(40),
+        artifact: "a".repeat(64),
+    })?;
+    assert!(
+        !serde_json::to_string(&candidate)
+            .unwrap()
+            .contains("offline-fixture-key")
+    );
+    for key in ["agent/gtm", "agent/hr"] {
+        assert_eq!(candidate.components[key].config["max_model_calls"], 8);
+        assert_eq!(app.reviewed_values(key)?["effective_limit"], 4);
+    }
     Ok(())
 }
 

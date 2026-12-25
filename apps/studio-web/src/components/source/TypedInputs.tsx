@@ -1,3 +1,4 @@
+import { CheckoutComparison } from "./SettingsComparison";
 import { useState } from "react";
 import {
   Button,
@@ -26,6 +27,9 @@ type Inputs = {
   invalid: (state: boolean) => void;
   owner: string;
 };
+function isSettings(value: unknown) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
 export function SettingsInputs({
   files,
   edits,
@@ -43,9 +47,12 @@ export function SettingsInputs({
   const [error, fail] = useState("");
   const [badFields, setBad] = useState<string[]>([]);
   const draft = edits.find((e) => e.id === file.id)?.next ?? file.text;
+  let source: Record<string, Config>;
   let defaults: Record<string, Config>;
   try {
+    source = JSON.parse(file.text!);
     defaults = JSON.parse(draft!);
+    if (!isSettings(source)) throw Error();
     if (!defaults || Array.isArray(defaults) || typeof defaults !== "object")
       throw Error();
   } catch {
@@ -129,6 +136,12 @@ export function SettingsInputs({
   }
   return (
     <div className="portable-fields">
+      <CheckoutComparison
+        key={selected}
+        owner={selected}
+        source={source[selected] ?? null}
+        draft={draft === file.text ? null : current}
+      />
       <NativeSelect
         disabled={badFields.length > 0}
         aria-label="Settings component"
