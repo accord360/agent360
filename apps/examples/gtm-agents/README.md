@@ -130,9 +130,17 @@ routes, webhook and host settings. Each agent chooses its own surfaces. GTM
 uses Web and Slack while HR uses Web only. Connections and credentials belong
 to the host. To change review policy, follow the workflow module.
 
+Each file under `src/agents/` outside `prompts/` exports one agent. Keep
+agent-specific helpers in that agent's file. When adding an agent, register
+its module in `src/agents.rs` and map its source and prompt in
+[studio.bindings.json](studio.bindings.json).
+
 | Source | Responsibility |
 | --- | --- |
-| [agents/gtm.rs](src/agents/gtm.rs), [agents/hr.rs](src/agents/hr.rs) | Handlers, instructions, model bindings, limits and surfaces |
+| [agents.rs](src/agents.rs) | Agent module index and validated [call limits](src/agent-defaults.json) |
+| [agents/gtm.rs](src/agents/gtm.rs) | GTM agent, lead intake, verified follow-up, fixtures and surfaces |
+| [agents/hr.rs](src/agents/hr.rs) | HR agent, fixture and Web surface |
+| [agents/prompts/](src/agents/prompts/) | Prompt text for each agent |
 | [workflows/gtm.rs](src/workflows/gtm.rs), [workflows/hr.rs](src/workflows/hr.rs) | Typed validation, sequencing and approval |
 | [workflows/pipeline.rs](src/workflows/pipeline.rs) | Lead routing, agent review and parallel demo preparation |
 | [workflows/steps/generate_response.rs](src/workflows/steps/generate_response.rs) | Shared named agent call |

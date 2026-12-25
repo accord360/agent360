@@ -3,8 +3,7 @@
   "project": "gtm-agents-demo",
   "components": {
     "agent/gtm": [
-      "src/agents/gtm.rs",
-      "src/agents/lead_intake.rs"
+      "src/agents/gtm.rs"
     ],
     "agent/hr": [
       "src/agents/hr.rs"
