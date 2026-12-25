@@ -1,7 +1,7 @@
 //! Explicitly invoked examples. No workflow schedules or sends outreach.
 use crate::{
+    agent360_src::tools::LeadInput,
     constants::{DEMO_OWNER, GTM, QUALIFY_LEAD},
-    tools::LeadInput,
 };
 use agent360_sdk::{
     ComponentCall, Contract, Effect, Graph, GraphTask, Input, LaunchConfig, Node, Transition,

@@ -51,11 +51,12 @@ surfaces, allowed delegates, memory selection and DefaultLoop, Router or Workflo
 strategy. Owned `Arc` providers/tools can be shared; borrowed registration remains
 available. Workflow code and credentials are not loaded from database records.
 
-The GTM agents example keeps its complete registry and launch configuration in
-`application.rs`. Prompts, models, provider/tool assignments, policies, workflow
-topology, surfaces, triggers/triggered workflows, storage, identity and deployment settings
-are visible there. Executable handlers and model/delivery implementations stay
-modular. See [AUTHORING.md](AUTHORING.md) for function-attached attributes and the
+The [GTM host](../apps/examples/gtm-agents/src/application.rs) owns explicit
+registration, provider selection, storage, identity and launch settings.
+Its [component tree](../apps/examples/gtm-agents/src/agent360_src/) groups
+agents, workflows, steps, tools and surfaces. Each agent selects its prompt
+and channels. Each workflow owns its topology and review policy.
+See [AUTHORING.md](AUTHORING.md) for function-attached attributes and the
 [GTM agents layout](../apps/examples/gtm-agents/README.md#application-layout).
 
 ### Standard startup

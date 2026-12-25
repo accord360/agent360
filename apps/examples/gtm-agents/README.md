@@ -1,6 +1,6 @@
 # GTM agents
 
-[Agent configuration](src/agents/gtm.rs) uses AgentBuilder with the existing
+[Agent configuration](src/agent360_src/agents/gtm.rs) uses AgentBuilder with the existing
 grounded handlers. To exercise the offline HTTP and CLI paths together, use a
 clean shell without Slack or PostgreSQL settings. Run from the repository root.
 
@@ -130,15 +130,26 @@ routes, webhook and host settings. Each agent chooses its own surfaces. GTM
 uses Web and Slack while HR uses Web only. Connections and credentials belong
 to the host. To change review policy, follow the workflow module.
 
+Browse components in [src/agent360_src/](src/agent360_src/). Each file in
+the agents folder outside prompts exports one agent. Keep private helpers
+with that agent. Declare modules in [agent360_src.rs](src/agent360_src.rs),
+register them in the host and update [studio.bindings.json](studio.bindings.json)
+with their source paths. The host loads [call limits](src/agent-defaults.json)
+and [Studio defaults](src/studio.json) outside the component tree.
+
 | Source | Responsibility |
 | --- | --- |
-| [agents/gtm.rs](src/agents/gtm.rs), [agents/hr.rs](src/agents/hr.rs) | Handlers, instructions, model bindings, limits and surfaces |
-| [workflows/gtm.rs](src/workflows/gtm.rs), [workflows/hr.rs](src/workflows/hr.rs) | Typed validation, sequencing and approval |
-| [workflows/pipeline.rs](src/workflows/pipeline.rs) | Lead routing, agent review and parallel demo preparation |
-| [workflows/steps/generate_response.rs](src/workflows/steps/generate_response.rs) | Shared named agent call |
-| [tools/](src/tools/) | Lead qualification and schemas |
-| [connections/](src/connections/) | Shared transports. GTM declares Web and Slack inline and HR declares Web only in their respective agent files. |
-| [notifications.rs](src/notifications.rs) | Outbound routing |
+| [agents/gtm.rs](src/agent360_src/agents/gtm.rs) | GTM agent, lead intake, verified follow-up and fixtures |
+| [agents/hr.rs](src/agent360_src/agents/hr.rs) | HR agent and fixture |
+| [agents/prompts/](src/agent360_src/agents/prompts/) | Prompt text for each agent |
+| [surfaces/](src/agent360_src/surfaces/) | Web and Slack surface declarations selected by each agent |
+| [workflows/gtm.rs](src/agent360_src/workflows/gtm.rs), [workflows/hr.rs](src/agent360_src/workflows/hr.rs) | Typed validation, sequencing and approval |
+| [workflows/pipeline.rs](src/agent360_src/workflows/pipeline.rs) | Lead routing, agent review and parallel demo preparation |
+| [workflows/showcase.rs](src/agent360_src/workflows/showcase.rs) | Local scheduling, review and audit examples |
+| [workflows/notifications.rs](src/agent360_src/workflows/notifications.rs) | Notification webhook registration and recovery graphs |
+| [steps/](src/agent360_src/steps/) | Shared response generation and the earlier answer step for recovery |
+| [tools/](src/agent360_src/tools/) | Lead qualification and schemas |
+| [connections/](src/connections/) | Host-side Slack fixtures |
 | [demo.rs](src/demo.rs), [main.rs](src/main.rs) | Offline scenario and launch |
 
 Open **Workflows → lead-intake** in Studio to explore the qualification tool,
