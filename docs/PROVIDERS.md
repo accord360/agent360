@@ -18,6 +18,46 @@ contracts. Concrete adapters live in `agent360-providers`; core has no HTTP,
 credentials or vendor dependencies. Applications register them through the existing
 provider/agent APIs without branching on vendor protocol.
 
+## Operation negotiation
+
+Use `Model::capabilities()` or `ModelProvider::capabilities(model_id)`.
+The [offline example](../packages/sdk/examples/grants.rs) runs with
+`cargo run --locked -p agent360-sdk --example grants`. Call
+`caps.support(operation)` for a version-checked result. The options list
+describes the adapter vocabulary. Use `caps.reasoning` for the selected
+model’s reasoning limits. Individual adapters continue to validate actual
+option values and combinations before sending a request.
+
+| Support | Meaning |
+| --- | --- |
+| Tested | Passing evidence names the same adapter, version, model, operation, environment and suite |
+| Declared | The adapter advertises the feature without matching test evidence |
+| Preview | Experimental support only |
+| Unsupported | This operation is unavailable through the adapter |
+| Unknown | No claim, failed evidence or a mismatched evidence record |
+
+Use `Model::require(ModelOperation::ToolCalls)` or
+`GenerationOptions::required_operations` to require passing evidence.
+Requirements accumulate across model option changes. Unsupported or unverified
+requirements produce `UnsupportedFeature` before transport. Existing calls
+without explicit requirements can still use declared or unknown profiles.
+The SDK checks the configured binding at build time and application calls
+use `complete_checked` on the effective model, including overrides. Direct
+custom provider authors should call `preflight` in their own `complete`
+or use `complete_checked`. Older custom implementations keep their raw
+trait entry point. Use `..Default::default()` for options literals.
+
+The built-in text and tool evidence comes from
+[negotiated_text_and_tool_roundtrips](../packages/providers/tests/protocol.rs).
+It covers OpenAI o3, Anthropic claude-sonnet-4-5, Gemini gemini-2.5-flash,
+Bedrock openai.gpt-oss-120b-1:0 and fixture/echo with exact IDs. These are
+offline adapter checks only. They do not certify live access, pricing,
+endpoint configuration or vendor behavior. Re-run the suite and review the
+evidence version when bumping the adapter package. Other models do not
+inherit these results. Image input, native streaming and provider-enforced
+structured output are unsupported by these built-in adapters. Prompt-based
+JSON validation and progress SSE are separate application features.
+
 ## Use an adapter
 
 Add `agent360-providers` and the SDK (or core) to your application. Explicitly

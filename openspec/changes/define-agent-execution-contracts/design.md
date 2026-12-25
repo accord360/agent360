@@ -40,6 +40,20 @@ to a single tool contract, while duplicate declarations and incompatible schemas
 fail registration. See [SDK discovery](../../../docs/API.md#scoped-registration-discovery)
 and [authoring](../../../docs/AUTHORING.md#registration-and-schema-checks).
 
+## Implementation notes for grants and model operations
+
+The application owns a host-supplied, optional authorizer. It checks exact
+operation-bound grants in addition to existing caller checks. The policy
+must be fast enough for each SSE frame. A caller decision can enable automatic
+recovery, so both decision and resume rights are needed before saving it.
+Caller-driven continuation checks the original reviewer and current rights.
+Trusted worker recovery has a separate lifecycle. See [run controls](../../../docs/RUN_CONTROL.md#revocable-caller-grants).
+
+Explicit model requirements need matching evidence. Keep ordinary synchronous
+calls compatible, including custom providers. Use offline fixtures with a
+pinned adapter version and inspect evidence again after selecting a model.
+See [model operations](../../../docs/PROVIDERS.md#operation-negotiation).
+
 ## Risks / Trade-offs
 
 Buffering increases latency. Bound bytes and time per turn and reject oversized frames.

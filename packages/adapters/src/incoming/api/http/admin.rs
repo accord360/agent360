@@ -758,6 +758,11 @@ async fn history_stream<S: RunStore + 'static>(
         return Err(forbidden());
     }
     let cursor = after(&headers);
+    let app = state.app.clone();
+    let viewer = a.caller.clone();
+    let subscription = Operation::SubscribeRun(id.clone());
+    let inspection = Operation::InspectRun(id.clone());
+    app.authorize(&viewer, subscription.clone())?;
     let Json(events) = query(move || {
         state
             .app
@@ -769,6 +774,10 @@ async fn history_stream<S: RunStore + 'static>(
     let stream = events
         .into_iter()
         .filter(move |e| e.sequence > cursor)
+        .take_while(move |_| {
+            app.authorize(&viewer, subscription.clone()).is_ok()
+                && app.authorize(&viewer, inspection.clone()).is_ok()
+        })
         .map(|e| {
             Ok::<_, Infallible>(
                 Event::default()

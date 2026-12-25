@@ -317,8 +317,12 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                     app.decide(&arguments[1], &arguments[2], &config.caller, allow)?;
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&app.resume_workflow(&arguments[1])?)
-                            .map_err(|e| Error(e.to_string()))?
+                        serde_json::to_string_pretty(&app.resume_decision(
+                            &arguments[1],
+                            &arguments[2],
+                            &config.caller
+                        )?)
+                        .map_err(|e| Error(e.to_string()))?
                     );
                 }
                 _ => return Err(Error("unknown command; use help".into())),

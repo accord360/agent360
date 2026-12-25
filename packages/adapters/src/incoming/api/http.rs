@@ -7,7 +7,7 @@ use crate::incoming::api::{
 use agent360_application::{
     Application, ChatSurface, DispatchResult, IncomingEvent, Trigger, VerifiedCaller,
 };
-use agent360_core::{Error, Result, RunStore, telemetry};
+use agent360_core::{Error, Operation, Result, RunStore, telemetry};
 pub use axum::http::HeaderMap;
 use axum::{
     Json, Router,
@@ -189,6 +189,9 @@ impl IntoResponse for ApiError {
 }
 impl From<Error> for ApiError {
     fn from(e: Error) -> Self {
+        if e.0 == "operation denied" {
+            return Self(StatusCode::FORBIDDEN, e);
+        }
         Self(StatusCode::BAD_REQUEST, e)
     }
 }
@@ -441,10 +444,12 @@ fn after(headers: &HeaderMap) -> u64 {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0)
 }
-fn stream(
+fn stream<S: RunStore + 'static>(
+    app: Arc<Application<'static, S>>,
+    caller: VerifiedCaller,
     result: &DispatchResult,
     after: u64,
-) -> Sse<impl futures_util::Stream<Item = std::result::Result<Event, Infallible>> + use<>> {
+) -> Sse<impl futures_util::Stream<Item = std::result::Result<Event, Infallible>> + use<S>> {
     let mut events: Vec<_> = result
         .run
         .events
@@ -460,11 +465,18 @@ fn stream(
     events.push(Ok(Event::default()
         .event(constants::STREAM_RESULT_EVENT)
         .data(serde_json::to_string(result).expect("result JSON"))));
-    Sse::new(futures_util::stream::iter(events))
+    let id = result.run.id.clone();
+    Sse::new(futures_util::stream::iter(events.into_iter().take_while(
+        move |_| {
+            app.authorize(&caller, Operation::SubscribeRun(id.clone()))
+                .is_ok()
+        },
+    )))
 }
 struct LiveStream<S> {
     app: Arc<Application<'static, S>>,
     caller: VerifiedCaller,
+    subscription: Operation,
     event: IncomingEvent,
     task: Option<tokio::task::JoinHandle<Result<DispatchResult>>>,
     progress: super::progress::LiveProgress,
@@ -516,6 +528,12 @@ async fn chat_stream<S: RunStore + 'static>(
         .identity
         .verify(&headers)
         .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
+    let subscription = Operation::SubscribeChat {
+        agent: agent.clone(),
+        surface: state.settings.web_surface.clone(),
+        thread: request.thread.clone(),
+    };
+    state.app.authorize(&caller, subscription.clone())?;
     state.app.get(&agent)?;
     let trace = request_trace(&headers, state.identity.trace_context(&headers)).map(|c| c.header());
     let event = IncomingEvent {
@@ -538,6 +556,7 @@ async fn chat_stream<S: RunStore + 'static>(
         LiveStream {
             app: state.app,
             caller,
+            subscription,
             event,
             task: Some(task),
             progress,
@@ -552,6 +571,13 @@ async fn chat_stream<S: RunStore + 'static>(
         },
         |mut state| async move {
             loop {
+                if state
+                    .app
+                    .authorize(&state.caller, state.subscription.clone())
+                    .is_err()
+                {
+                    return None;
+                }
                 state.progress.drain(&mut state.queue);
                 if let Some(event) = state.queue.pop_front() {
                     return Some((Ok::<_, Infallible>(event), state));
@@ -697,6 +723,7 @@ async fn events<S: RunStore + 'static>(
         .verify(&headers)
         .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
     let app = state.app.clone();
+    app.authorize(&caller, Operation::SubscribeRun(run.clone()))?;
     let run = crate::observability::spawn_blocking(move || app.graph_run(&run))
         .await
         .map_err(|_| {
@@ -712,6 +739,8 @@ async fn events<S: RunStore + 'static>(
         ));
     }
     Ok(stream(
+        state.app,
+        caller,
         &DispatchResult {
             conversation: run.context.conversation.clone(),
             run,
@@ -1620,7 +1649,9 @@ async fn accept_slack_action<S: RunStore + 'static>(
                     });
                 return if duplicate { Ok(()) } else { Err(error) };
             }
-            crate::observability::spawn_blocking(move || app.resume_workflow(&target.run_id));
+            crate::observability::spawn_blocking(move || {
+                app.resume_decision(&target.run_id, &target.step, &caller)
+            });
             Ok(())
         })
         .await

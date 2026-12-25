@@ -348,3 +348,19 @@ fn registry_filters_before_lookup_and_keeps_local_registration_compatible() -> R
     );
     Ok(())
 }
+
+#[test]
+fn negotiated_model_requirements_survive_options_and_block_before_inference() {
+    let model = Model::new(Local, "chat")
+        .require(ModelOperation::ImageInput)
+        .options(Default::default());
+    assert!(AgentBuilder::new("blocked").model(model).build().is_err());
+    let model = Model::new(EchoProvider, "fixture/echo").require(ModelOperation::ToolCalls);
+    assert!(
+        AgentBuilder::new("allowed")
+            .model(model)
+            .tool(echo::register())
+            .build()
+            .is_ok()
+    );
+}

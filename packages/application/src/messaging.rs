@@ -905,6 +905,15 @@ impl<S: RunStore> Application<'_, S> {
             .message_actions
             .get(field("name")?)
             .ok_or_else(denied)?;
+        self.authorize(
+            caller,
+            crate::Operation::MessageAction {
+                name: field("name")?.into(),
+                agent: agent.into(),
+                surface: surface.into(),
+                thread: thread.into(),
+            },
+        )?;
         store.compare_exchange(&scope, token, Some(record.revision), json!({"used":true}))?;
         handler(caller, id)
     }

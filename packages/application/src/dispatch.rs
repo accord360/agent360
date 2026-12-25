@@ -603,6 +603,20 @@ impl<S: RunStore> Application<'_, S> {
             .ok_or_else(|| Error("trigger not found".into()))?;
         let mut target = event.target.clone();
         let mut conversation = None;
+        let authorize_target = |target: &Option<String>| {
+            self.authorize(
+                caller,
+                crate::Operation::Dispatch {
+                    trigger: event.trigger.clone(),
+                    target: target.clone(),
+                    surface: event.surface.clone(),
+                    thread: event.thread.clone(),
+                },
+            )
+        };
+        if target.is_some() || !matches!(trigger, Trigger::UserMessage) {
+            authorize_target(&target)?;
+        }
         if matches!(trigger, Trigger::UserMessage) {
             let surface = event
                 .surface
@@ -684,6 +698,7 @@ impl<S: RunStore> Application<'_, S> {
             if target.is_none() {
                 self.check_binding(&c.default_target, surface)?;
                 target = Some(c.default_target);
+                authorize_target(&target)?;
             }
             let policy = target
                 .as_ref()
@@ -1315,7 +1330,7 @@ impl<S: RunStore> Application<'_, S> {
                 } else {
                     let mut model_signal = execution.child(telemetry::MODEL);
                     let _model_scope = model_signal.enter_context();
-                    let response=self.providers.get(provider).ok_or_else(||Error("router provider missing".into()))?.complete(&ModelRequest{control:context.control.clone(),
+                    let response=self.providers.get(provider).ok_or_else(||Error("router provider missing".into()))?.complete_checked(&ModelRequest{control:context.control.clone(),
                         model:model.clone(),messages:vec![Message::text(Role::System,format!("{}\nSelect one allowed agent and selected context as JSON: {:?}", component.agent.as_ref().map(|agent| agent.instructions.as_str()).unwrap_or(""), policy.allowed_subagents)),Message::text(Role::User,selected)],tools:vec![],options: Default::default(), extensions:Value::Null})?;
                     let text = response
                         .final_text()

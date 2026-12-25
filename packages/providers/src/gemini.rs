@@ -35,7 +35,11 @@ impl ModelProvider for GeminiProvider {
     fn reasoning_capabilities(&self, model: &str) -> ReasoningCapabilities {
         reasoning::capabilities("gemini", model)
     }
+    fn capabilities(&self, model: &str) -> ModelCapabilities {
+        crate::common::capabilities(self.descriptor(), model)
+    }
     fn complete(&self, r: &ModelRequest) -> ModelResult<ModelResponse> {
+        self.preflight(r)?;
         let p = "gemini";
         validate(r, p)?;
         let model = r.model.strip_prefix("models/").unwrap_or(&r.model);

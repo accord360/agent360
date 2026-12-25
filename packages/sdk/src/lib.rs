@@ -1,11 +1,12 @@
 //! Public Agent360 SDK for application definitions, orchestration and startup.
 pub use agent360_application::*;
 pub use agent360_core::{
-    AgentPhase, AgentProgress, ComponentCall, ContentBlock, Continuation, ExecutionControl,
-    FinishReason, GenerationOptions, Message, ModelRequest, ModelResponse, ModelResult,
-    ProgressSink, ProviderDescriptor, ProviderError, ProviderErrorKind, ReasoningCapabilities,
-    ReasoningEffort, Role, RunStatus, RunStore, StateStore, StopReason, Thinking, ThinkingLevel,
-    TokenUsage, ToolChoice, unix_time_ms,
+    AgentPhase, AgentProgress, ComponentCall, ContentBlock, Continuation, EvidenceEnvironment,
+    ExecutionControl, FinishReason, GenerationOptions, Message, ModelCapabilities, ModelEvidence,
+    ModelOperation, ModelRequest, ModelResponse, ModelResult, ModelSupport, ProgressSink,
+    ProviderDescriptor, ProviderError, ProviderErrorKind, ReasoningCapabilities, ReasoningEffort,
+    Role, RunStatus, RunStore, StateStore, StopReason, Thinking, ThinkingLevel, TokenUsage,
+    ToolChoice, unix_time_ms,
 };
 pub use schemars as schema;
 
@@ -47,6 +48,7 @@ pub use serde as __serde;
 
 /// Common authoring surface. Existing low-level exports remain available at the crate root.
 pub mod prelude {
+    pub use crate::ModelOperation;
     pub use crate::builder::{Anthropic, Bedrock, Gemini, OpenAI};
     pub use crate::{
         AgentBuilder, ApplicationBuilder, DiscoveryScope, ForEach, LongTermMemory, Model,

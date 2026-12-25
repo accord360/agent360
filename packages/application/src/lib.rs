@@ -62,3 +62,5 @@ pub use agent360_core::catalog::{Descriptor, Draft, Snapshot, Workspace};
 mod registry;
 pub use agent360_core::catalog::{ComponentDescriptor, RegistryKind};
 pub use registry::{DiscoveryScope, Registry};
+
+pub use agent360_core::{AccessRequest, Authorizer, Grant, Operation};

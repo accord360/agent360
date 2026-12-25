@@ -128,3 +128,9 @@ mod delivery;
 pub use delivery::*;
 
 pub mod catalog;
+
+mod authorization;
+pub use authorization::{AccessRequest, Authorizer, Grant, Operation};
+
+mod capabilities;
+pub use capabilities::*;

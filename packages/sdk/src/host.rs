@@ -74,6 +74,7 @@ struct Bindings {
     messages: Vec<(MessageAgent<'static>, Graph)>,
     notifications: Vec<(String, NotificationRoute)>,
     deliveries: Vec<(String, Arc<dyn DeliverySink>)>,
+    authorizer: Option<Arc<dyn Authorizer>>,
     runtime: RuntimeSettings,
 }
 
@@ -111,6 +112,10 @@ impl<S: RunStore + 'static> ApplicationBuilder<S> {
     }
     pub fn memory(mut self, store: Arc<dyn StateStore>) -> Self {
         self.bindings.memory = Some(store);
+        self
+    }
+    pub fn authorizer(mut self, policy: impl Authorizer + 'static) -> Self {
+        self.bindings.authorizer = Some(Arc::new(policy));
         self
     }
     pub fn operator(mut self, id: impl Into<String>) -> Self {
@@ -167,6 +172,7 @@ impl<S: RunStore + 'static> ApplicationBuilder<S> {
         }
         let mut c = ApplicationConfig::new(self.store);
         c.runtime = b.runtime;
+        c.authorizer = b.authorizer;
         c.notification_sinks = b.notifications;
         c.delivery_sinks = b.deliveries;
         c.conversation_store = Some(self.conversations);
@@ -326,6 +332,6 @@ impl<S: RunStore + 'static> RunHandle<S> {
     }
     pub fn decide(&self, step: &str, allow: bool) -> Result<GraphRun> {
         self.app.decide(&self.id, step, &self.caller, allow)?;
-        self.app.resume_workflow(&self.id)
+        self.app.resume_decision(&self.id, step, &self.caller)
     }
 }

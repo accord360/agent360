@@ -21,7 +21,20 @@ impl Model {
         }
     }
     pub fn options(mut self, options: GenerationOptions) -> Self {
+        let required = std::mem::take(&mut self.options.required_operations);
         self.options = options;
+        for operation in required {
+            self = self.require(operation);
+        }
+        self
+    }
+    pub fn capabilities(&self) -> ModelCapabilities {
+        self.provider.capabilities(&self.id)
+    }
+    pub fn require(mut self, operation: ModelOperation) -> Self {
+        if !self.options.required_operations.contains(&operation) {
+            self.options.required_operations.push(operation);
+        }
         self
     }
     pub fn temperature(mut self, value: f64) -> Self {
@@ -159,6 +172,9 @@ impl AgentBuilder {
                 return Err(Error("blank or duplicate tool name".into()));
             }
         }
+        model
+            .capabilities()
+            .require(&model.options.required_operations)?;
         self.agent.model = model.id;
         self.agent.model_options = Box::new(model.options);
         Ok(BuiltAgent {

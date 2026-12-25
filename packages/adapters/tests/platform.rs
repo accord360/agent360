@@ -2985,3 +2985,179 @@ async fn registry_http_matches_scoped_sdk_and_masks_hidden_keys() {
     assert_eq!(hidden.0, 404);
     assert_eq!(hidden, get("?key=agent%2Fmissing", "Bearer fixture").await);
 }
+
+#[tokio::test]
+async fn grants_revoke_open_streams_and_deny_later_commands() {
+    use agent360_core::{AccessRequest, Grant, Operation};
+    use futures_util::StreamExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let active = Arc::new(AtomicBool::new(true));
+    let flag = active.clone();
+    let mut c = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    c.authorizer = Some(Arc::new(move |request: &AccessRequest| {
+        (request.application == "platform-test"
+            && request.subject == "http-caller"
+            && flag.load(Ordering::SeqCst))
+        .then(|| Grant {
+            request: request.clone(),
+            expires_at_ms: u64::MAX,
+        })
+    }));
+    let app = Arc::new(Application::from_config(c).unwrap());
+    let caller = VerifiedCaller::new("http-caller").unwrap();
+    let run = app
+        .dispatch(event("sales", "web", "sub", "one"), &caller, None)
+        .unwrap()
+        .run;
+    assert!(run.events.len() > 1);
+    app.enqueue_workflow(
+        "sales-flow",
+        "pending",
+        json!("pending"),
+        Invocation {
+            caller: caller.id().into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let router = http::router(
+        app.clone(),
+        Arc::new(Identity),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    for path in [
+        format!("/v1/runs/{}/events", run.id),
+        format!("/v1/admin/runs/{}/events", run.id),
+        "/v1/agents/sales/chat/stream".into(),
+    ] {
+        active.store(true, Ordering::SeqCst);
+        let chat = path.ends_with("/stream");
+        let request = Request::builder()
+            .uri(&path)
+            .method(if chat { "POST" } else { "GET" })
+            .header("authorization", "Bearer fixture")
+            .header("content-type", "application/json")
+            .body(if chat {
+                Body::from(
+                    json!({"event_id":"stream","thread":"two","content":"hello"}).to_string(),
+                )
+            } else {
+                Body::empty()
+            })
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        let mut body = response.into_body().into_data_stream();
+        assert!(body.next().await.unwrap().is_ok());
+        active.store(false, Ordering::SeqCst);
+        assert!(
+            body.next().await.is_none(),
+            "revocation must drop buffered events"
+        );
+    }
+    assert!(app.inspect_run("pending", &caller).is_err());
+    assert!(
+        app.authorize(&caller, Operation::SubscribeRun(run.id))
+            .is_err()
+    );
+    assert!(app.cancel_run("pending", &caller).is_err());
+    assert_eq!(app.graph_run("pending").unwrap().status, RunStatus::Queued);
+    assert!(
+        app.dispatch(event("sales", "web", "new", "three"), &caller, None)
+            .is_err()
+    );
+}
+
+#[test]
+fn grants_bind_every_field_and_expire() {
+    use agent360_core::{AccessRequest, Grant, Operation, unix_time_ms};
+    let request = AccessRequest {
+        application: "app".into(),
+        subject: "user".into(),
+        operation: Operation::InspectRun("run".into()),
+    };
+    let mut grant = Grant {
+        request: request.clone(),
+        expires_at_ms: u64::MAX,
+    };
+    assert!(grant.permits(&request));
+    for changed in [
+        AccessRequest {
+            subject: "other".into(),
+            ..request.clone()
+        },
+        AccessRequest {
+            application: "other".into(),
+            ..request.clone()
+        },
+        AccessRequest {
+            operation: Operation::CancelRun("run".into()),
+            ..request.clone()
+        },
+        AccessRequest {
+            operation: Operation::InspectRun("other".into()),
+            ..request.clone()
+        },
+    ] {
+        assert!(!grant.permits(&changed));
+    }
+    grant.expires_at_ms = unix_time_ms();
+    assert!(!grant.permits(&request));
+}
+
+#[test]
+fn grants_check_review_and_resume_independently() {
+    use agent360_core::{AccessRequest, Grant, Operation};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let allowed = Arc::new(AtomicBool::new(false));
+    let permission = allowed.clone();
+    let mut c = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    c.workflows[0].1.nodes.get_mut("answer").unwrap().reviewer = Some("reviewer".into());
+    c.authorizer = Some(Arc::new(move |request: &AccessRequest| {
+        if matches!(request.operation, Operation::ResumeRun(_))
+            && !permission.load(Ordering::SeqCst)
+        {
+            return None;
+        }
+        Some(Grant {
+            request: request.clone(),
+            expires_at_ms: u64::MAX,
+        })
+    }));
+    let app = Application::from_config(c).unwrap();
+    let caller = VerifiedCaller::new("owner").unwrap();
+    let reviewer = VerifiedCaller::new("reviewer").unwrap();
+    let paused = app
+        .dispatch(event("sales", "web", "review", "one"), &caller, None)
+        .unwrap()
+        .run;
+    let id = &paused.id;
+    let step = paused.steps.keys().next().unwrap();
+    assert!(app.decide(id, step, &reviewer, true).is_err());
+    assert!(
+        app.graph_run(id).unwrap().steps[step]
+            .approval
+            .as_ref()
+            .unwrap()
+            .decision
+            .is_none()
+    );
+    allowed.store(true, Ordering::SeqCst);
+    assert!(app.decide(id, step, &caller, true).is_err());
+    app.decide(id, step, &reviewer, true).unwrap();
+    allowed.store(false, Ordering::SeqCst);
+    assert!(app.resume_decision(id, step, &reviewer).is_err());
+    allowed.store(true, Ordering::SeqCst);
+    assert!(app.resume_decision(id, step, &caller).is_err());
+    assert_eq!(
+        app.resume_decision(id, step, &reviewer).unwrap().status,
+        RunStatus::Succeeded
+    );
+}

@@ -14,15 +14,15 @@
 
 ## 3. Revocable grants
 
-- [ ] 3.1 Define the auth contract around `Authorizer::check(Subject, Action, Resource) -> Grant`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/application/src/identity.rs`.
-- [ ] 3.2 Implement the behavior to bind grants to principal, action, resource and expiry and recheck each mutation and subscription emission. Verify with a regression test that when a viewer loses access during an open subscription, the stream closes before the next payload and subsequent commands are denied.
-- [ ] 3.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Enforce per-operation access on commands, subscriptions and resumption.
+- [x] 3.1 Define the auth contract around `Authorizer::check(Subject, Action, Resource) -> Grant`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/application/src/identity.rs`.
+- [x] 3.2 Implement the behavior to bind grants to principal, action, resource and expiry and recheck each mutation and subscription emission. Verify with a regression test that when a viewer loses access during an open subscription, the stream closes before the next payload and subsequent commands are denied.
+- [x] 3.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Enforce per-operation access on commands, subscriptions and resumption.
 
 ## 4. Operation negotiation
 
-- [ ] 4.1 Define the model contract around `ModelAdapter::capabilities(ModelId) -> ModelCaps`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/providers/src/lib.rs`.
-- [ ] 4.2 Implement the behavior to resolve model-specific input, tool, streaming and structured output support against versioned adapter evidence. Verify with a regression test that when a chat model lacks a required image option, the request fails as unsupported before transport.
-- [ ] 4.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Exercise each model and option pair and reject unsupported input before HTTP.
+- [x] 4.1 Define the model contract around `ModelAdapter::capabilities(ModelId) -> ModelCaps`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/providers/src/lib.rs`.
+- [x] 4.2 Implement the behavior to resolve model-specific input, tool, streaming and structured output support against versioned adapter evidence. Verify with a regression test that when a chat model lacks a required image option, the request fails as unsupported before transport.
+- [x] 4.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Exercise each model and option pair and reject unsupported input before HTTP.
 
 ## 5. Bounded turn outcomes
 

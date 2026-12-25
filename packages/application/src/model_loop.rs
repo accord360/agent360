@@ -201,7 +201,7 @@ pub fn execute_report_with_context(
             );
             let response = {
                 telemetry::observe_model(telemetry::MODEL, |_| {
-                    let result = provider.complete(&request)?;
+                    let result = provider.complete_checked(&request)?;
                     invocation.check_control()?;
                     result.validate(provider.descriptor().id)?;
                     Ok(result)
