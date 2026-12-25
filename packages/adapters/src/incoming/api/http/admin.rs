@@ -108,6 +108,11 @@ pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
             },
         ))
 }
+// A local linked host has one checkout. Keep database writes disabled even if
+// its Studio gateway or development writer goes offline.
+fn linked() -> bool {
+    std::env::var_os("AGENT360_STUDIO_LINKED").is_some()
+}
 fn access<S>(
     state: &HttpState<S>,
     headers: &HeaderMap,
@@ -158,9 +163,9 @@ async fn capabilities<S: RunStore + 'static>(
     headers: HeaderMap,
 ) -> Reply {
     let a = access(&state, &headers)?;
-    let durable = state.app.supports_publication();
+    let durable = !linked() && state.app.supports_publication();
     Ok(Json(
-        json!({"version":"v1","viewer":a.caller.id(),"read":true,"edit":durable&&a.edit,"preview":durable&&a.preview,"publish":durable&&a.publish,"traces":a.traces && a.components.is_none(),"execute":a.execute,"managed":false,"source_sync":false,"full_catalog":a.components.is_none()}),
+        json!({"version":"v1","viewer":a.caller.id(),"read":true,"edit":durable&&a.edit,"preview":durable&&a.preview,"publish":durable&&a.publish,"traces":a.traces && a.components.is_none(),"execute":a.execute,"managed":false,"source_sync":false,"linked":linked(),"source_author":linked() && a.edit && a.preview && a.components.is_none(),"full_catalog":a.components.is_none()}),
     ))
 }
 async fn application<S: RunStore + 'static>(
@@ -170,7 +175,7 @@ async fn application<S: RunStore + 'static>(
     access(&state, &headers)?;
     query(move||{
         let s=state.app.snapshot(None)?;
-        Ok(json!({"application":state.app.application_name(),"workspace":state.app.workspace(),"release":s.release,"generation":s.generation}))
+        Ok(json!({"application":state.app.application_name(),"build":option_env!("AGENT360_BUILD_DIGEST"),"workspace":state.app.workspace(),"release":s.release,"generation":s.generation}))
     }).await
 }
 #[derive(Deserialize, Default)]
@@ -544,7 +549,7 @@ async fn restore_agent<S: RunStore + 'static>(
         || !a.preview
         || !a.publish
         || !a.permits(&format!("agent/{agent}"))
-        || !state.app.supports_publication()
+        || (linked() || !state.app.supports_publication())
     {
         return Err(forbidden());
     }
@@ -597,7 +602,10 @@ async fn save<S: RunStore + 'static>(
     Json(input): Json<Edit>,
 ) -> Reply {
     let a = access(&state, &headers)?;
-    if !a.edit || !a.allows_config(&state.app, &input.key) || !state.app.supports_publication() {
+    if !a.edit
+        || !a.allows_config(&state.app, &input.key)
+        || (linked() || !state.app.supports_publication())
+    {
         return Err(forbidden());
     }
     query(move || {
@@ -616,7 +624,7 @@ async fn publish_many<S: RunStore + 'static>(
     Json(ids): Json<Vec<String>>,
 ) -> Reply {
     let a = access(&state, &headers)?;
-    if !a.publish || !state.app.supports_publication() {
+    if !a.publish || (linked() || !state.app.supports_publication()) {
         return Err(forbidden());
     }
     query(move || {
@@ -633,7 +641,7 @@ async fn action<S: RunStore + 'static>(
     Path((id, action)): Path<(String, String)>,
 ) -> Reply {
     let a = access(&state, &headers)?;
-    if !state.app.supports_publication()
+    if (linked() || !state.app.supports_publication())
         || !match action.as_str() {
             "validate" => a.edit || a.publish,
             "preview" => a.preview,

@@ -30,6 +30,7 @@ import { Collection, KindIcon, label } from "./Collection";
 import { RegisteredSettings } from "./RegisteredSettings";
 import { ComponentTest } from "./shared/ComponentTest";
 import { SchemaField } from "./shared/SchemaField";
+import { LocalEditor, Repository, SourcePicker } from "./source/LocalEditor";
 import { Source } from "./source/Source";
 import { Sync } from "./source/Sync";
 import { address, category, useSession, type DraftReview } from "./Studio";
@@ -96,6 +97,18 @@ export function CatalogPage() {
     visitTab,
     catalog,
   } = useSession().editor;
+  const promptKey = prompt && "prompt/" + prompt.component.id;
+  const sourceKeys = [
+    selected,
+    ...(promptKey ? [promptKey] : []),
+    "configuration/defaults",
+  ];
+  const mappedPrompt = !!(
+    promptKey && rights.checkout?.paths[promptKey]?.length
+  );
+  const linkedSource = sourceKeys.some(
+    (k) => rights.checkout?.paths[k]?.length,
+  );
   return (
     <div
       className={
@@ -121,6 +134,11 @@ export function CatalogPage() {
         )}
         <small>Generation {app.generation}</small>
       </div>
+      <Repository
+        rights={rights}
+        app={app}
+        selected={editingPrompt ? promptKey : selected}
+      />
       {error && <div role="alert">{error}</div>}
       {notice && <p role="status">{notice}</p>}
       <div>
@@ -220,7 +238,7 @@ export function CatalogPage() {
                       ...(c.kind === "agent" ? ["Tools", "Surfaces"] : []),
                       "Versions",
                       "References",
-                      ...(rights.source_sync ? ["Source"] : []),
+                      ...(rights.source_sync || linkedSource ? ["Source"] : []),
                     ]
               ).map((t) => (
                 <RegistryButton
@@ -339,7 +357,7 @@ export function CatalogPage() {
               )}
             {!(binding || c.kind === "workflow" || c.kind === "tool") &&
               c.kind !== "trigger" &&
-              (tab === "Settings" || editingPrompt) &&
+              (tab === "Settings" || (editingPrompt && !mappedPrompt)) &&
               editor && (
                 <>
                   {!editingPrompt && c.kind === "agent" && detail.model && (
@@ -662,6 +680,27 @@ export function CatalogPage() {
                     );
                   })
                 }
+              />
+            )}
+            {editingPrompt && mappedPrompt && rights.checkout && promptKey && (
+              <LocalEditor
+                key={promptKey}
+                owner={promptKey}
+                visual
+                context={rights.checkout}
+                effective={String(prompt?.component.config.text ?? "")}
+                dirty={setSourceDirty}
+                refresh={refresh}
+              />
+            )}
+            {tab === "Source" && rights.checkout && (
+              <SourcePicker
+                key={selected}
+                keys={sourceKeys}
+                context={rights.checkout}
+                effective={String(prompt?.component.config.text ?? "")}
+                dirty={setSourceDirty}
+                refresh={refresh}
               />
             )}
             {tab === "Source" && rights.source_sync && (

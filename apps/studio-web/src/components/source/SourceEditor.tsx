@@ -11,7 +11,7 @@ export type SourceEditorProps = {
   onSave: (path: string, original: string, next: string) => Promise<void>;
 };
 
-function Changes({ original, next }: { original: string; next: string }) {
+export function Changes({ original, next }: { original: string; next: string }) {
   const before = original.split("\n"),
     after = next.split("\n");
   let start = 0,

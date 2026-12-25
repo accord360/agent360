@@ -1,0 +1,57 @@
+# Development only. Select the checkout branch explicitly. No host port or
+# network on the writer. No application credentials or database socket.
+services:
+  example-gtm-agents-harness:
+    environment:
+      AGENT360_STUDIO_LINKED: "1"
+  example-gtm-agents-studio-web:
+    environment:
+      AGENT360_LOCAL_WRITER: "1"
+    depends_on:
+      example-gtm-agents-writer:
+        condition: service_healthy
+    volumes:
+      - gtm-writer-ipc:/ipc:ro
+  example-gtm-agents-writer:
+    profiles: [gtm-agents, full]
+    build:
+      context: .
+      dockerfile: apps/studio-web/Writer.Dockerfile
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "65532:65532"
+    environment:
+      SOURCE_REPOSITORY: ${AGENT360_LOCAL_REPOSITORY:?Specify owner/repository}
+      SOURCE_BRANCH: ${AGENT360_LOCAL_BRANCH:?Select a local branch}
+      SOURCE_DIRECTORY: apps/examples/gtm-agents
+      SOURCE_PROJECT: default
+      SOURCE_APPLICATION: gtm-agents-demo
+      SOURCE_ROLE: ${AGENT360_LOCAL_ROLE:-prompt}
+    volumes:
+      - gtm-writer-ipc:/ipc
+      - gtm-writer-state:/state
+      - type: bind
+        source: ./.git
+        target: /repo/.git
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./apps/examples/gtm-agents/studio.bindings.json
+        target: /repo/apps/examples/gtm-agents/studio.bindings.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./apps/examples/gtm-agents/src
+        target: /repo/apps/examples/gtm-agents/src
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD-SHELL, "test -S /ipc/writer.sock"]
+      interval: 3s
+      timeout: 2s
+      retries: 6
+    restart: unless-stopped
+volumes:
+  gtm-writer-state:
+  gtm-writer-ipc:

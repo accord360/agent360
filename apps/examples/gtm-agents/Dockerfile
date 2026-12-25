@@ -5,7 +5,7 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY packages/ ./packages/
 COPY apps/ ./apps/
-RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/build/target cargo build --release --locked -p agent360-gtm-agents --bin gtm-agents && cp target/release/gtm-agents /gtm-agents
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/build/target AGENT360_BUILD_DIGEST="$(find apps/examples/gtm-agents/src packages -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)" cargo build --release --locked -p agent360-gtm-agents --bin gtm-agents && cp target/release/gtm-agents /gtm-agents
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \

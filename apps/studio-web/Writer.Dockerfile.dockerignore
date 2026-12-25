@@ -1,0 +1,4 @@
+**
+!apps/studio-web/writer/*.ts
+!apps/studio-web/src/api/project-bindings.server.ts
+!packages/storage/migrations/source_reviews.sql

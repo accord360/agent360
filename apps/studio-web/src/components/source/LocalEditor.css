@@ -1,0 +1,73 @@
+.git-info {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  margin: 0 0 18px;
+  background: var(--a360-surface);
+  border: 1px solid var(--a360-border);
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--a360-muted);
+}
+.git-info > div,
+.git-info details div,
+.git-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.git-info strong,
+.git-info b,
+.git-file code {
+  color: var(--a360-text);
+}
+.git-info code,
+.git-file code {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.git-mode {
+  margin-left: auto;
+  color: var(--a360-accent);
+}
+.git-info summary,
+.git-file summary {
+  cursor: pointer;
+}
+.git-info details div {
+  padding-top: 6px;
+}
+.git-local {
+  margin-top: 14px;
+}
+.git-actions {
+  justify-content: flex-end;
+}
+.git-actions strong {
+  margin-right: auto;
+}
+.git-file {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.git-file pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.git-file > textarea {
+  font-family: var(--a360-font-mono);
+  font-size: 13px;
+  min-height: 270px;
+}
+.git-file > button {
+  justify-self: start;
+}
+.git-local .se-changes {
+  height: auto;
+  max-height: 50vh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -136,7 +136,7 @@ function selectedTab(
   if (tab === "tools" && detail.component.kind === "agent") return "Tools";
   if (tab === "surfaces" && detail.component.kind === "agent")
     return "Surfaces";
-  if (tab === "source" && rights.source_sync) return "Source";
+  if (tab === "source" && (rights.source_sync || rights.checkout)) return "Source";
   if (tab === "test") return "Test";
   if (tab === "versions") return "Versions";
   if (tab === "references") return "References";

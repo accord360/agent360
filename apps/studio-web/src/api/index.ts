@@ -74,6 +74,7 @@ export type Detail = {
   component: Component;
 };
 export type App = {
+  build?: string | null;
   server?: string;
   application: string;
   release: string;
@@ -81,6 +82,11 @@ export type App = {
   workspace: { environment: string; tenant: string; project: string };
 };
 export type Rights = {
+  linked?: boolean;
+  source_author?: boolean;
+  full_catalog?: boolean;
+  managed?: boolean;
+  checkout?: import("./checkout").Checkout;
   viewer?: string;
   traces: boolean;
   execute: boolean;
@@ -92,6 +98,12 @@ export type Rights = {
 };
 export type Command = {
   action:
+    | "git-open"
+    | "git-save"
+    | "git-review"
+    | "git-apply"
+    | "git-discard"
+    | "git-status"
     | "connections"
     | "managed"
     | "source-files"

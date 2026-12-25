@@ -6,6 +6,7 @@ pub(crate) const POSTGRES_MIGRATION: &str = concat!(
 BEGIN; SELECT pg_advisory_xact_lock(360,3);
 ",
     include_str!("../migrations/catalog.sql"),
+    include_str!("../migrations/source_reviews.sql"),
     "
 COMMIT;"
 );
