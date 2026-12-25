@@ -8,6 +8,8 @@ A release label cannot establish which executable and settings an interrupted ru
 
 - Pin each root and its descendants to a verified artifact and configuration snapshot.
 - Detect drift and support audited reactivation of a compatible retained release for future runs.
+- Resolve each recorded component and workflow placement against the project manifest pinned at admission, including after source moves and retirements.
+- Pin the referenced schema, workspace and sandbox policy versions and reconcile reporting receipts during recovery.
 
 ## Capabilities
 

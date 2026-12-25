@@ -35,3 +35,16 @@ The system SHALL distinguish source advancing ahead of deployment from runtime d
 #### Scenario: Reject unsafe rollback
 - **WHEN** the prior artifact is unavailable, revoked, incompatible with current storage or belongs to a different tenant
 - **THEN** rollback fails without altering the active release or disclosing protected metadata
+
+### Requirement: Resolve historical component usage
+A recorded invocation SHALL identify the verified project revision and the exact definition and placement used where applicable. Inspection SHALL resolve those records under current authorization independently of the selected checkout.
+
+#### Scenario: Inspect a moved or retired GTM step
+- **WHEN** a pending GTM approval resumes after the step implementation moves or its registration is retired in a later release
+- **THEN** the old execution identifies its original workflow, node, agent target and step revision and any authorized link resolves against that original commit
+- **AND** the HR placement stays distinct and missing evidence yields an explicit unknown or blocked state without substitution from the current checkout
+
+#### Scenario: Resume reporting after a schema rollout
+- **WHEN** a report pauses after persisting a qualification and a newer release changes the schema or sandbox limits
+- **THEN** the original operation retains its verified contract and receipt and resumes only with compatible authorized resources
+- **AND** an incompatible binding or revoked grant blocks the job without inserting another qualification or restoring expired access

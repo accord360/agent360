@@ -7,7 +7,9 @@ One repository may contain several independent SDK projects. Selecting one must 
 ## What Changes
 
 - Use a common authorized inventory for CLI and Studio. Exercise GTM Agents and Coding Agents in one disposable monorepo.
-- Register per-project storage policy and validate capability, isolation and migration requirements at launch.
+- Require each named storage module to define its policy and build its runtime adapter using the public SDK and authorized environment bindings. Preserve host-supplied stores through explicit validation and reuse.
+- Bind each agent's memory component and other consumers to their declared store roles. Verify isolation, durability, retention, lifecycle and migration requirements before admitting work.
+- Resolve one typed project declaration per root. Bind application-owned data tables, per-job runtime workspaces and sandbox policies to scoped resources. Exercise the optional GTM qualification report with synthetic data.
 
 ## Capabilities
 
@@ -21,6 +23,6 @@ None. Existing behavior remains available to unlinked applications.
 
 ## Impact
 
-SDK storage declarations, launcher, CLI, Studio picker, storage editor and isolation fixtures.
+SDK storage factories, agent memory bindings, GTM startup, launcher lifecycle, CLI, Studio picker, storage editor and isolation fixtures. The SDK component change defines independent typed exports. This change connects them to the selected environment.
 
 **Depends on** — [SDK component sources](../standardize-sdk-component-sources/proposal.md)

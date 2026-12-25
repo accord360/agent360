@@ -17,3 +17,8 @@
 - [ ] 3.1 Build the shared Connect project flow and CLI binding resolver. Expose only authorized installations, repositories and project roots. Verify direct hosted access without a clone, safe handling of missing local capability and unchanged harness-only sign-in.
 - [ ] 3.2 Persist scoped binding metadata and enforce expiry, refresh, project switching and disconnect. Test stale responses, mismatched runtime identity, replacement repositories, cross-tenant access, provider outages and denied direct writes.
 - [ ] 3.3 Demonstrate equivalent project discovery in the same Studio and CLI across a local checkout, each built-in provider fixture and the independent adapter. Use the GTM and Coding Agents monorepo, verify identical pinned sources and capability-aware actions, and assert zero commits, reviews, builds or deployments from connection alone.
+
+## 4. Check project discovery against the SDK contract
+
+- [ ] 4.1 Exercise GTM and Coding Agents through local, hosted and custom adapters with missing, stale, forged and verified indexes. Compare paths and classifications across clients, verify a changed entry point invalidates a review, and prove discovery runs no project code.
+- [ ] 4.2 Add read-only GTM reporting fixtures to the provider suite and assert that discovery exposes only permitted declarations without runtime allocation or row access.

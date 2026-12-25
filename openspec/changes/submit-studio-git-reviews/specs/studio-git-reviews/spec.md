@@ -32,3 +32,20 @@ The server SHALL enforce installation-scoped grants on every submission and SHAL
 - **WHEN** an authorized installation advertises the optional review extension for a customer-supplied repository provider
 - **THEN** Studio uses the bound repository and project to submit the reviewed diff through the same controls as a built-in provider
 - **AND** removal of the capability blocks submission without bypassing review
+
+### Requirement: Review shared definitions and project wiring
+A single proposal SHALL cover the definition, affected project registrations, required ownership updates and applicable permissions at one verified base. Unsupported transformations SHALL preserve the draft and leave every source untouched.
+
+#### Scenario: Compare a shared GTM step across providers
+- **WHEN** an author previews the same change to the shared response step locally and through an authorized review provider
+- **THEN** both previews list one definition, GTM and HR placements, equivalent changed files and no unrelated workflow edits
+- **AND** a change confined to the GTM approval edge keeps the HR workflow file untouched
+
+#### Scenario: Registration changed after preview
+- **WHEN** another developer changes a referenced owner or a required grant expires between preview and submission
+- **THEN** the previous confirmation fails without a partial commit, a second review or a database override
+
+#### Scenario: Review a reporting contract
+- **WHEN** a proposed GTM change modifies a table relationship or a sandbox limit
+- **THEN** local and hosted review identify the affected definitions and reporting workflow with equivalent source diffs
+- **AND** approval of the source grants no business-row access, migration execution or job authority

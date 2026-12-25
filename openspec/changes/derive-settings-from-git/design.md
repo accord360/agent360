@@ -47,6 +47,14 @@ Prepare and validate an entire snapshot before marking it ready. Retry the same 
 
 These values are portable configuration in a fixture. A stricter environment ceiling can still reduce the effective budget. The snapshot suite tests the selector with fake activation records. Run admission and the real deployment transition have separate owners.
 
+### Keep one definition and all of its uses
+
+Import the [typed project declaration](../standardize-sdk-component-sources/design.md) through its verified public manifest. Key each logical definition by scoped project, kind and stable ID. Keep the component revision separate from its release-specific source location. Record typed edges with the owning workflow, placement ID, target, approval and effect where applicable. Do not fold distinct uses together or duplicate the shared implementation per placement.
+
+For GTM, index `generate-response` once with separate GTM and HR placements. An approval change in GTM produces a new owning workflow revision. An unchanged shared step remains reusable. Store generated schemas, loader metadata, settings and bindings with their proper classification. Compute visible groups and totals after applying permissions. Validate the complete candidate before publishing a searchable index.
+
+Persist the versions and non-secret contracts of `leads`, `lead_qualifications`, `lead-reports` and `report-builder`. Resolve table references and workflow edges within the candidate release. A schema or policy edit changes the candidate digest. Inserting a lead, rendering a report or expiring a scratch file cannot change that digest. Operational records and migration history remain separately recoverable.
+
 ## Risks / Trade-offs
 
 A partial catalog can mix settings across commits. Stage all edges and descriptors and verify their digest before exposing a candidate.

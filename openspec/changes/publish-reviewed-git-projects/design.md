@@ -2,13 +2,13 @@
 
 ## Context
 
-Today the application reconciles registered defaults with PostgreSQL and can retain published overrides. Draft publication advances a configuration generation independently of Git. The optional development writer uses studio.bindings.json to review local files and copy selected revisions to source. It requires a separate confirmation and rebuild. Production Studio excludes this writer. A release label and generation alone cannot identify compiled code.
+Existing unlinked applications may reconcile database overrides and publish configuration independently. The optional Compose writer supports reviewed local changes for linked projects on the current branch. Production Studio excludes that writer. Verified release activation across environments remains planned.
 
 ### Build on the existing SDK and Studio
 
 The [application catalog](../../../packages/application/src/catalog.rs) derives registered definitions, references and source defaults. The [PostgreSQL catalog](../../../packages/storage/src/catalog.rs) stores component versions, edges and configuration generations. Today reconciliation can preserve published overrides. The [release module](../../../packages/application/src/releases.rs) supplies host-verified artifact routing and run pins. Its definition references alone cannot establish repository provenance or provision a worker.
 
-In GTM, [studio.bindings.json](../../../apps/examples/gtm-agents/studio.bindings.json) maps registered keys to project files. [Components](../../../apps/studio-web/src/api/project-components.ts) groups agents, workflows, steps, tools and surfaces. Compose mounts the map read-only. The [development writer](../../../apps/studio-web/src/api/source-sync.server.ts) supports selected files and settings with separate confirmation. [Create new](../../../apps/studio-web/src/components/NewComponent.tsx) currently saves browser-local plans. [Managed Studio](../../../apps/studio-web/src/components/ManagedStudio.tsx) relies on a service contract with fixture coverage. These are starting points. Git review, verified builds and managed deployment remain implementation work.
+On the current GTM branch, [studio.bindings.json](../../../apps/examples/gtm-agents/studio.bindings.json) and [source metadata](../../../packages/application/src/sources.rs) describe ownership. The [browser](../../../apps/studio-web/src/api/project-components.server.ts) groups multiple kinds, including support records. The [local writer](../../../apps/studio-web/writer/writer.ts) reviews changes for mapped files and supported trigger operations. Other new components may still be browser plans. [Managed Studio](../../../apps/studio-web/src/components/ManagedStudio.tsx) has fixture coverage. The revised project structure and isolated reporting example are acceptance targets.
 
 ## Goals / Non-Goals
 
@@ -66,6 +66,12 @@ Consume the [settings snapshot](../derive-settings-from-git/design.md) and [run 
 In a linked project, publication in the existing Studio configuration contract means activation of a verified release. Restore creates a reviewed source change for a permanent revision. Emergency rollback is an authorized activation of a retained release. Unlinked projects retain the existing direct publication and local sync paths.
 
 Use the GTM fixture with a portable call limit of four. Edit the source through Studio to request eight. Confirm that saving, merging and indexing leave the active value at four. Deploy and admit a new run using eight, then resume a previous approval at four. Roll back and verify new admissions use four while existing runs retain their own snapshots. Verify the database contains only the public configuration and secret references, with live state stored separately.
+
+### Prove the reference project and optional report independently
+
+Use the [canonical GTM layout](../standardize-sdk-component-sources/design.md) and [storage and isolation contracts](../scope-workspace-project-storage/design.md). Build the default fixture with two agents, eight active workflows and one qualification tool. Check the project declaration, generated ownership, graph and Studio categories against the same verified revision. Retain stable IDs and compare behavior with the existing application. Preserve the prompt-only role, GTM Slack scope, HR Web-only scope, approval history and recovery. A generated index edit alone cannot change the executable inventory.
+
+Build the explicitly enabled reporting variant separately. Require its ninth workflow, both table schemas and compatible workspace and sandbox capabilities. Check permissions, migration status, pending runs and artifact retention before activation. Keep schema operations separate from source approval and activation. Rehearse a compatible migration and a refused incompatible rollback in disposable storage. Exercise an interrupted report with synthetic data and no external services. Re-indexing or rolling back a release must leave business data and receipts intact. A successful fixture run establishes only the tested adapters and modes.
 
 ## Risks / Trade-offs
 

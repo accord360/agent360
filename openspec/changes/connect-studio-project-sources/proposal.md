@@ -11,6 +11,8 @@ A developer should be able to open a checkout on their machine or a hosted repos
 - Support a local Git checkout without a remote and direct hosted discovery through GitHub, Atlassian Bitbucket and Azure Repos adapters using the same public contract as customer integrations.
 - Resolve an authorized repository, ref, exact commit and project subdirectory into a verified binding. Reuse the same project selection rules in Studio and the CLI.
 - Expose read, local-apply and remote-review capabilities separately. Revalidate identity on refresh, reconnect, switch and revocation. Never run repository code, update files or initiate a deployment while connecting.
+- Identify the selected project declaration and the provenance of any displayed component inventory. Support browsing before a trusted build exists.
+- Expose table, runtime workspace and sandbox declarations through the same safe source discovery flow.
 
 ## Capabilities
 
