@@ -33,3 +33,5 @@
 !packages/application/src/messaging/schemas/*.json
 !packages/sdk/ui/ReactChat.tsx
 !packages/sdk/templates/src/agent360_src/agents/prompts/*.md
+
+!apps/studio-web/local-connector.mjs

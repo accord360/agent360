@@ -7,11 +7,41 @@ services:
   example-gtm-agents-studio-web:
     environment:
       AGENT360_LOCAL_WRITER: "1"
+      AGENT360_SOURCE_HOST: /usr/local/bin/source-proxy
     depends_on:
+      example-gtm-agents-source:
+        condition: service_started
       example-gtm-agents-writer:
         condition: service_healthy
     volumes:
       - gtm-writer-ipc:/ipc:ro
+      - gtm-source-ipc:/source-ipc:ro
+  example-gtm-agents-source:
+    profiles: [gtm-agents, full]
+    build:
+      context: .
+      dockerfile: apps/studio-web/Source.Dockerfile
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "65532:65532"
+    environment:
+      SOURCE_REPOSITORY: ${AGENT360_LOCAL_REPOSITORY:?Specify owner/repository}
+    volumes:
+      - gtm-source-ipc:/source-ipc
+      - gtm-source-state:/state
+      - type: bind
+        source: ./.git
+        target: /repo/.git
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD-SHELL, "test -S /source-ipc/source.sock"]
+      interval: 3s
+      timeout: 2s
+      retries: 8
+    restart: unless-stopped
   example-gtm-agents-writer:
     profiles: [gtm-agents, full]
     build:
@@ -55,3 +85,5 @@ services:
 volumes:
   gtm-writer-state:
   gtm-writer-ipc:
+  gtm-source-ipc:
+  gtm-source-state:

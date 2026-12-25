@@ -66,27 +66,7 @@ impl Inventory {
     pub fn load(root: &Path, grants: &[ProjectBinding]) -> Result<Self> {
         let root = root.canonicalize().map_err(|_| denied())?;
         let raw = read(&root.join("agent360.workspace.toml"))?;
-        let manifest: Manifest = toml::from_str(&raw).map_err(|_| denied())?;
-        if manifest.version != 1 || !(1..=128).contains(&manifest.projects.len()) {
-            return Err(denied());
-        }
-        let mut ids = BTreeSet::new();
-        let mut roots = Vec::<String>::new();
-        for p in &manifest.projects {
-            let path = p.root.to_ascii_lowercase();
-            if p.id == "default"
-                || !identifier(&p.id)
-                || !identifier(&p.application)
-                || !ids.insert(&p.id)
-                || !path.split('/').all(identifier)
-                || roots.iter().any(|other| {
-                    Path::new(other).starts_with(&path) || Path::new(&path).starts_with(other)
-                })
-            {
-                return Err(denied());
-            }
-            roots.push(path);
-        }
+        let manifest = parse_manifest(&raw)?;
         let mut projects = vec![];
         let mut seen = BTreeSet::new();
         for grant in grants {
@@ -196,4 +176,32 @@ pub fn projects_command(args: &[String]) -> Result<()> {
     };
     println!("{}", data.map_err(|_| denied())?);
     Ok(())
+}
+
+fn parse_manifest(raw: &str) -> Result<Manifest> {
+    let manifest: Manifest = toml::from_str(raw).map_err(|_| denied())?;
+    if manifest.version != 1 || !(1..=128).contains(&manifest.projects.len()) {
+        return Err(denied());
+    }
+    let mut ids = BTreeSet::new();
+    let mut roots = Vec::<String>::new();
+    for p in &manifest.projects {
+        let path = p.root.to_ascii_lowercase();
+        if p.id == "default"
+            || !identifier(&p.id)
+            || !identifier(&p.application)
+            || !ids.insert(&p.id)
+            || !path.split('/').all(identifier)
+            || roots.iter().any(|other| {
+                Path::new(other).starts_with(&path) || Path::new(&path).starts_with(other)
+            })
+        {
+            return Err(denied());
+        }
+        roots.push(path);
+    }
+    Ok(manifest)
+}
+pub(crate) fn project_roots(raw: &str) -> Result<Vec<ProjectBinding>> {
+    Ok(parse_manifest(raw)?.projects)
 }
