@@ -31,9 +31,28 @@ pub struct VersionedState {
     pub revision: u64,
     pub value: Value,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreCaps {
+    pub persistent: bool,
+    pub fenced_revisions: bool,
+}
 /// Atomic snapshot capability. Scope is a structured caller-owned namespace.
 /// compare_exchange(None) creates only; Some(revision) updates only that revision.
 pub trait StateStore: Send + Sync {
+    fn capabilities(&self) -> StoreCaps {
+        StoreCaps::default()
+    }
+    /// Check expiry at the database write boundary after waiting for contention.
+    fn commit_before(
+        &self,
+        _scope: &str,
+        _key: &str,
+        _revision: u64,
+        _until_ms: u64,
+        _value: Value,
+    ) -> Result<u64> {
+        Err(Error("fenced revisions unavailable".into()))
+    }
     fn catalog(&self) -> Option<&dyn crate::catalog::CatalogStore> {
         None
     }
@@ -275,6 +294,19 @@ pub trait McpServer: Send + Sync {
 }
 
 impl<T: StateStore + ?Sized> StateStore for Arc<T> {
+    fn capabilities(&self) -> StoreCaps {
+        (**self).capabilities()
+    }
+    fn commit_before(
+        &self,
+        scope: &str,
+        key: &str,
+        revision: u64,
+        until_ms: u64,
+        value: Value,
+    ) -> Result<u64> {
+        (**self).commit_before(scope, key, revision, until_ms, value)
+    }
     fn catalog(&self) -> Option<&dyn crate::catalog::CatalogStore> {
         (**self).catalog()
     }

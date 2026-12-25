@@ -190,6 +190,13 @@ fn grouped_cli_json_and_legacy_commands_share_a_store() {
         json(&["runs", "children", id, "0", "1", "--json"])["children"],
         serde_json::json!([])
     );
+    let denied = run(&["runs", "inspect", "hidden-run", "--json"]);
+    assert_eq!(denied.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&denied.stdout).unwrap(),
+        serde_json::json!({"error":"denied"})
+    );
+    assert!(!String::from_utf8_lossy(&denied.stderr).contains("hidden-run"));
     assert!(run(&["runs", "--help"]).status.success());
     for args in [
         &["agents", "chat", "gtm", text, "--event", "orphan"][..],

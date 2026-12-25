@@ -106,6 +106,26 @@ fn parallel_join_is_named_and_completed_outputs_are_not_replayed() {
     .unwrap();
     assert_eq!(first.status, RunStatus::Succeeded);
     assert_eq!(first.output, Some(json!("slow:fast")));
+    for change in 0..3 {
+        let mut incompatible = g.clone();
+        match change {
+            0 => incompatible.output = Contract::typed::<u64>(),
+            1 => incompatible.nodes.get_mut("fast").unwrap().version = "2".into(),
+            _ => incompatible.nodes.get_mut("fork").unwrap().next = Transition::Next("join".into()),
+        }
+        assert!(
+            run_graph(
+                &incompatible,
+                &store,
+                &Host,
+                "release-1",
+                "parallel",
+                json!(null),
+                context()
+            )
+            .is_err()
+        );
+    }
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     run_graph(
         &g,

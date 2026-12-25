@@ -335,3 +335,57 @@ async fn request_identity_survives_reopening_storage_and_is_scoped_by_applicatio
     std::fs::remove_file(path).unwrap();
     Ok(())
 }
+
+#[tokio::test]
+async fn observer_detach_during_generation_is_read_only_and_revocable() -> Result<()> {
+    use agent360_sdk::Observation;
+    let f = fixture()?;
+    let allowed = Arc::new(AtomicBool::new(true));
+    let permit = allowed.clone();
+    let host = f
+        .builder
+        .authorizer(move |r: &AccessRequest| {
+            if matches!(r.operation, Operation::SubscribeRun(_)) && !permit.load(SeqCst) {
+                return None;
+            }
+            Some(Grant {
+                request: r.clone(),
+                expires_at_ms: u64::MAX,
+            })
+        })
+        .build()?;
+    let caller = VerifiedCaller::new("reader")?;
+    let session = host.session("one", caller.clone(), "thread")?;
+    let task = tokio::spawn(async move { session.submit("hello", "key").await });
+    tokio::time::timeout(TIMEOUT, f.started)
+        .await
+        .unwrap()
+        .unwrap();
+    let id = host
+        .session("one", caller.clone(), "thread")?
+        .busy_policy(BusyPolicy::Reject)
+        .submit("hello", "key")
+        .await?;
+    let handle = host.run_handle(&id, caller.clone());
+    let Observation::Committed {
+        cursor, transient, ..
+    } = handle.observe(None)?
+    else {
+        panic!()
+    };
+    assert_eq!(transient, ["model_delta", "progress"]);
+    drop(handle);
+    f.release.send(()).unwrap();
+    assert_eq!(task.await.unwrap()?, id);
+    let handle = host.run_handle(id, caller);
+    let Observation::Committed { events, status, .. } = handle.observe(Some(cursor.clone()))?
+    else {
+        panic!()
+    };
+    assert_eq!(status, RunStatus::Succeeded);
+    assert!(!events.is_empty() && events.iter().all(|e| e.sequence > cursor.sequence));
+    allowed.store(false, SeqCst);
+    assert!(handle.observe(Some(cursor)).is_err());
+    assert_eq!(f.calls.load(SeqCst), 1);
+    Ok(())
+}

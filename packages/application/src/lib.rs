@@ -25,8 +25,8 @@ pub use config::{AgentRegistration, ApplicationConfig, RuntimeSettings};
 pub mod tasks;
 pub use agent360_core::{Contract, GraphTask, Invocation, TypedTask};
 pub use agent360_runtime::graph::{
-    Decision, Effect, ForEach, Graph, GraphRun, Input, Items, Node, Transition, control,
-    control_definitions, controls,
+    Decision, Effect, ForEach, Graph, GraphRun, Input, Items, Node, Transition, VersionedPlan,
+    control, control_definitions, controls,
 };
 
 mod dispatch;
@@ -70,3 +70,20 @@ pub use agent360_core::catalog::{ComponentDescriptor, RegistryKind};
 pub use registry::{DiscoveryScope, Registry};
 
 pub use agent360_core::{AccessRequest, Authorizer, Grant, Operation};
+
+mod observation;
+pub use observation::{EventCursor, Observation};
+
+pub use agent360_runtime::durable;
+
+pub mod triggers;
+
+pub mod evaluation;
+
+pub mod knowledge;
+
+pub mod delegation;
+
+pub mod releases;
+
+pub mod operator;

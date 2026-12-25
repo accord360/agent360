@@ -134,3 +134,10 @@ The system SHALL check allowlists, batch identifiers, schemas and required argum
 #### Scenario: Approved arguments change before dispatch
 - **WHEN** approved arguments change before dispatch
 - **THEN** the old approval cannot authorize the call and no batch effect starts
+
+### Requirement: Bounded handoffs
+The system SHALL intersect child authority and remaining budget with the parent and propagate cancellation through the delegation chain.
+
+#### Scenario: The requested child would create a delegation cycle
+- **WHEN** the requested child would create a delegation cycle
+- **THEN** the supervisor rejects the handoff before allocating work

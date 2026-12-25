@@ -289,7 +289,19 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                     if arguments.len() != 2 {
                         return Err(Error("cancel requires a root run ID".into()));
                     }
-                    let run = app.cancel_run(&arguments[1], &config.caller)?;
+                    let run = app
+                        .cancel_run(&arguments[1], &config.caller)
+                        .map_err(|error| {
+                            if parsed.json {
+                                println!(
+                                    "{}",
+                                    json!({"error":agent360_application::operator::Failure::Denied})
+                                );
+                                Error("run unavailable".into())
+                            } else {
+                                error
+                            }
+                        })?;
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&run).map_err(|e| Error(e.to_string()))?
@@ -299,7 +311,19 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                     if arguments.len() != 2 {
                         return Err(Error("inspect requires a workflow run ID".into()));
                     }
-                    let run = app.inspect_run(&arguments[1], &config.caller)?;
+                    let run = app
+                        .inspect_run(&arguments[1], &config.caller)
+                        .map_err(|error| {
+                            if parsed.json {
+                                println!(
+                                    "{}",
+                                    json!({"error":agent360_application::operator::Failure::Denied})
+                                );
+                                Error("run unavailable".into())
+                            } else {
+                                error
+                            }
+                        })?;
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&run).map_err(|e| Error(e.to_string()))?

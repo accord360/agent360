@@ -30,7 +30,7 @@ pub enum Transition {
         join: String,
     },
 }
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub enum Input {
     Root,
     Previous,
@@ -62,6 +62,53 @@ pub struct Graph {
     pub input: Contract,
     pub output: Contract,
     pub max_steps: usize,
+}
+/// Data-only plan. Closure behavior is versioned by the host release and node version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionedPlan(Value);
+impl Graph {
+    pub fn compile(&self) -> Result<VersionedPlan> {
+        self.validate()?;
+        let nodes = self
+            .nodes
+            .values()
+            .map(|n| {
+                let next = match &n.next {
+                    Transition::End => serde_json::json!(["end"]),
+                    Transition::Next(id) => serde_json::json!(["next", id]),
+                    Transition::Route { allowed, .. } => serde_json::json!(["route", allowed]),
+                    Transition::Parallel { branches, join } => {
+                        serde_json::json!(["parallel", branches, join])
+                    }
+                    Transition::ForEach(plan) => serde_json::json!(["each", plan]),
+                };
+                serde_json::json!([
+                    n.id,
+                    n.version,
+                    n.input,
+                    n.output.name,
+                    next,
+                    n.effect,
+                    n.reviewer,
+                    n.task.definition_id(),
+                    n.task.boundary_types(),
+                    n.task.parameter_limits(),
+                    n.task.references(),
+                    control(n)
+                ])
+            })
+            .collect::<Vec<_>>();
+        Ok(VersionedPlan(serde_json::json!([
+            1,
+            self.id,
+            self.version,
+            self.start,
+            self.input.name,
+            self.output.name,
+            self.max_steps,
+            nodes
+        ])))
+    }
 }
 pub mod controls;
 pub use controls::{Control, control, control_definitions};
@@ -177,6 +224,8 @@ pub struct Reconciliation {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<VersionedPlan>,
     /// Time the run was first queued or started. Legacy checkpoints have no timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_ms: Option<u64>,
@@ -304,7 +353,7 @@ pub fn run_graph(
     };
     let mut trace = telemetry::Operation::continue_from(telemetry::WORKFLOW, &parent);
     let _context = trace.enter_context();
-    graph.validate()?;
+    let plan = graph.compile()?;
     graph.input.validate(&input)?;
     let scope = format!("execution:{}", context.application);
     let progress = context.progress.clone();
@@ -326,9 +375,21 @@ pub fn run_graph(
                 "incompatible workflow/release/input/caller for resume".into(),
             ));
         }
+        if run.plan.as_ref().is_some_and(|p| p != &plan) {
+            // Failed retries historically report a plan mismatch in the returned run.
+            // Do not overwrite the recoverable checkpoint with that diagnostic.
+            if run.status == RunStatus::Failed {
+                return Ok(GraphRun {
+                    error: Some("workflow plan changed".into()),
+                    ..run
+                });
+            }
+            return Err(Error("workflow plan changed".into()));
+        }
         (saved.revision, run)
     } else {
         let run = GraphRun {
+            plan: Some(plan),
             created_ms: Some(unix_ms()),
             schema_version: 1,
             id: id.into(),
@@ -1017,7 +1078,10 @@ pub fn reconcile(
         .ok_or_else(|| Error("run not found".into()))?;
     let mut run: GraphRun =
         serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
-    if run.workflow != graph.id || run.version != graph.version {
+    if run.workflow != graph.id
+        || run.version != graph.version
+        || (run.plan.is_some() && run.plan.as_ref() != Some(&graph.compile()?))
+    {
         return Err(Error("reconciliation graph version mismatch".into()));
     }
     let record = run
@@ -1125,13 +1189,14 @@ pub fn enqueue_graph(
     input: Value,
     context: Invocation,
 ) -> Result<GraphRun> {
-    graph.validate()?;
+    let plan = graph.compile()?;
     graph.input.validate(&input)?;
     let scope = format!("execution:{}", context.application);
     if let Some(saved) = store.load(&scope, id)? {
         let run: GraphRun =
             serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
         if run.workflow != graph.id
+            || run.plan.as_ref().is_some_and(|p| p != &plan)
             || run.version != graph.version
             || run.release != release
             || run.input != input
@@ -1143,6 +1208,7 @@ pub fn enqueue_graph(
         return Ok(run);
     }
     let run = GraphRun {
+        plan: Some(plan),
         created_ms: Some(unix_ms()),
         schema_version: 1,
         id: id.into(),

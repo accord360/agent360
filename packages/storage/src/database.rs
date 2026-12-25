@@ -9,6 +9,7 @@ fn err(error: impl std::fmt::Display) -> Error {
 }
 
 pub struct SqliteStore {
+    persistent: bool,
     connection: Mutex<rusqlite::Connection>,
 }
 impl SqliteStore {
@@ -36,12 +37,41 @@ impl SqliteStore {
                 .execute_batch(constants::SQLITE_MIGRATION)
                 .map_err(err)?;
             Ok(Self {
+                persistent: connection
+                    .path()
+                    .is_some_and(|s| !s.is_empty() && s != ":memory:"),
                 connection: Mutex::new(connection),
             })
         })
     }
 }
 impl StateStore for SqliteStore {
+    fn capabilities(&self) -> agent360_core::StoreCaps {
+        agent360_core::StoreCaps {
+            persistent: self.persistent,
+            fenced_revisions: true,
+        }
+    }
+    fn commit_before(
+        &self,
+        scope: &str,
+        key: &str,
+        revision: u64,
+        until_ms: u64,
+        value: Value,
+    ) -> Result<u64> {
+        let old = i64::try_from(revision).map_err(err)?;
+        let until = i64::try_from(until_ms).map_err(err)?;
+        let text = serde_json::to_string(&value).map_err(err)?;
+        let db = self.connection.lock().map_err(err)?;
+        let count=db.execute("UPDATE agent360_state SET revision=revision+1,value=?1 WHERE scope=?2 AND key=?3 AND revision=?4 AND CAST(unixepoch('subsec')*1000 AS INTEGER) < ?5",(&text,scope,key,old,until)).map_err(err)?;
+
+        if count != 1 {
+            return Err(Error("expired or stale checkpoint".into()));
+        }
+        Ok(revision + 1)
+    }
+
     fn list(&self, scope: &str) -> Result<Vec<(String, VersionedState)>> {
         agent360_core::telemetry::observe(agent360_core::telemetry::STORAGE_READ, || {
             let connection = self.connection.lock().map_err(err)?;
@@ -170,6 +200,39 @@ impl PostgresStore {
     }
 }
 impl StateStore for PostgresStore {
+    fn capabilities(&self) -> agent360_core::StoreCaps {
+        agent360_core::StoreCaps {
+            persistent: true,
+            fenced_revisions: true,
+        }
+    }
+    fn commit_before(
+        &self,
+        scope: &str,
+        key: &str,
+        revision: u64,
+        until_ms: u64,
+        value: Value,
+    ) -> Result<u64> {
+        let old = i64::try_from(revision).map_err(err)?;
+        let until = i64::try_from(until_ms).map_err(err)?;
+        let text = serde_json::to_string(&value).map_err(err)?;
+        let mut db = self.client.lock().map_err(err)?;
+        let mut tx = db.transaction().map_err(err)?;
+        tx.query_opt(
+            "SELECT revision FROM agent360_state WHERE scope=$1 AND key=$2 FOR UPDATE",
+            &[&scope, &key],
+        )
+        .map_err(err)?;
+        let count=tx.execute("UPDATE agent360_state SET revision=revision+1,value=$1 WHERE scope=$2 AND key=$3 AND revision=$4 AND (extract(epoch FROM clock_timestamp())*1000)::bigint < $5",&[&text,&scope,&key,&old,&until]).map_err(err)?;
+        tx.commit().map_err(err)?;
+
+        if count != 1 {
+            return Err(Error("expired or stale checkpoint".into()));
+        }
+        Ok(revision + 1)
+    }
+
     fn catalog(&self) -> Option<&dyn agent360_core::catalog::CatalogStore> {
         Some(self)
     }

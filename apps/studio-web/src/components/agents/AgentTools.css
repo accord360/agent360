@@ -1,0 +1,18 @@
+.agent-tools {
+  display: grid;
+  gap: 12px;
+}
+.agent-tools .panel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px;
+}
+.agent-tools strong {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+.agent-tools h3 {
+  font-weight: 600;
+}

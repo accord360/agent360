@@ -12,6 +12,7 @@ pub use agent360_core::{DeltaStream, ModelDelta, StreamingModel, stream_checked}
 pub use schemars as schema;
 
 pub use agent360_adapters::bootstrap;
+pub use agent360_adapters::isolation;
 pub use agent360_adapters::observability;
 pub use agent360_adapters::{CliConfig, RUNS_ROUTE, RunApi, incoming, outgoing, slack};
 pub use agent360_providers::ApiKey;
@@ -34,7 +35,7 @@ pub use agent360_core::{
     FanOutInput, FanOutItem, FanOutOptions, FanOutReport,
 };
 
-pub use agent360_core::{RunRecord, StepHost, TaskOutcome, VersionedState};
+pub use agent360_core::{RunRecord, StepHost, StoreCaps, TaskOutcome, VersionedState};
 
 pub use agent360_core::{Notification, NotificationConversation, ResolvedNotification};
 
@@ -66,3 +67,9 @@ pub use agent360_core::telemetry::vocabulary as telemetry;
 pub use agent360_core::telemetry::{Reason as DiagnosticReason, observe, policy_fallback};
 
 pub use sequence::{IsolatedStep, StepDefinition, TypedIsolatedStep};
+
+pub use agent360_core::evidence;
+
+pub use agent360_adapters::connections;
+
+pub use agent360_adapters::operator_client;

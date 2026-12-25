@@ -81,3 +81,10 @@ Confirmed proactive notifications SHALL be recorded once as agent-authored canon
 #### Scenario: Another member selects the notification conversation
 - **WHEN** a different caller attempts to select the recipient's notification conversation
 - **THEN** access is denied without disclosing history
+
+### Requirement: Structured working memory
+The system SHALL version scoped working facts and enforce explicit write, edit, retention and deletion policies independently of message history.
+
+#### Scenario: A user deletes a fact referenced by a derived thread
+- **WHEN** a user deletes a fact referenced by a derived thread
+- **THEN** subsequent recall excludes that fact in both scopes

@@ -1,4 +1,4 @@
-//! Independent executor lifecycle and checkpointed graph runtime. Distributed leases are deferred.
+//! Independent executor lifecycle and checkpointed graph runtime. Opt-in worker leases live in durable.
 use agent360_core::{
     Error, Executor, Result, RunEvent, RunRecord, RunStatus, RunStore, SCHEMA_VERSION,
 };
@@ -100,3 +100,5 @@ impl<S: RunStore> Runtime<S> {
 pub mod graph;
 
 mod constants;
+
+pub mod durable;

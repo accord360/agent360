@@ -48,6 +48,14 @@ impl StudioAccess {
         let Some(grants) = self.components.as_ref() else {
             return true;
         };
+        if let Some(raw) = key.strip_prefix("agent-tool/") {
+            let Ok([agent, tool]) = serde_json::from_str::<[String; 2]>(raw) else {
+                return false;
+            };
+            return grants.contains(key)
+                && grants.contains(&format!("agent/{agent}"))
+                && grants.contains(&format!("tool/{tool}"));
+        }
         if let Some(agent) = key.strip_prefix("model/") {
             return grants.contains(key) && grants.contains(&format!("agent/{agent}"));
         }
