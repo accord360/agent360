@@ -677,6 +677,9 @@ impl Launcher {
                 "runtime application key must match the launch definition".into(),
             ));
         }
+        config.runtime.linked_sources |= config.runtime.project_sources.is_some()
+            && (std::env::var_os("AGENT360_STUDIO_LINKED").is_some()
+                || std::env::var_os("AGENT360_WORKSPACE_ROOT").is_some());
         Application::from_config_in(config, self.definition.workspace.clone())
     }
 

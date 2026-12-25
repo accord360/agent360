@@ -523,6 +523,10 @@ metric queries remain pending.
 
 ## Agent settings and workflow calls
 
+For linked projects see [Git-derived settings](GIT_SETTINGS.md) for draft,
+checkout, candidate, active and run-pinned values. Publishing directly to the
+database is available only to unlinked projects.
+
 An agent with **Internal** enabled rejects surface messages, including Studio
 playground requests. Its authorized workflow calls and saved connections remain
 available. Agents with no authorized surfaces are internal automatically.

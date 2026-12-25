@@ -25,4 +25,4 @@ None. Existing behavior remains available to unlinked applications.
 
 Host admission, SDK and CLI inspection, workers, Studio traces, release routing and retention.
 
-**Depends on** — [Settings from Git](../derive-settings-from-git/proposal.md)
+**Depends on** — [Settings from Git](../archive/2026-12-25-derive-settings-from-git/proposal.md)

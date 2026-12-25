@@ -2,7 +2,7 @@
 
 ## Context
 
-The [application catalog](../../../packages/application/src/catalog.rs) reconciles registered defaults with existing overrides. The [PostgreSQL store](../../../packages/storage/src/catalog.rs) has component revisions, edges and generations. These do not yet verify Git provenance.
+The [application catalog](../../../../packages/application/src/catalog.rs) reconciles registered defaults with existing overrides. The [PostgreSQL store](../../../../packages/storage/src/catalog.rs) has component revisions, edges and generations. These do not yet verify Git provenance.
 
 ## Goals / Non-Goals
 
@@ -49,7 +49,7 @@ These values are portable configuration in a fixture. A stricter environment cei
 
 ### Keep one definition and all of its uses
 
-Import the [typed project declaration](../archive/2026-12-25-standardize-sdk-component-sources/design.md) through its verified public manifest. Key each logical definition by scoped project, kind and stable ID. Keep the component revision separate from its release-specific source location. Record typed edges with the owning workflow, placement ID, target, approval and effect where applicable. Do not fold distinct uses together or duplicate the shared implementation per placement.
+Import the [typed project declaration](../2026-12-25-standardize-sdk-component-sources/design.md) through its verified public manifest. Key each logical definition by scoped project, kind and stable ID. Keep the component revision separate from its release-specific source location. Record typed edges with the owning workflow, placement ID, target, approval and effect where applicable. Do not fold distinct uses together or duplicate the shared implementation per placement.
 
 For GTM, index `generate-response` once with separate GTM and HR placements. An approval change in GTM produces a new owning workflow revision. An unchanged shared step remains reusable. Store generated schemas, loader metadata, settings and bindings with their proper classification. Compute visible groups and totals after applying permissions. Validate the complete candidate before publishing a searchable index.
 

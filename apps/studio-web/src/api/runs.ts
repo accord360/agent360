@@ -32,6 +32,10 @@ type Span = {
   duration_seconds: number;
 };
 export type Trace = Run & {
+  pinned_settings?:
+    | { commit: string; settings: string; limits: Record<string, number> }
+    | { unavailable: true }
+    | null;
   attempts?: {
     node: string;
     number: number;

@@ -54,7 +54,23 @@ export type Version = {
   origin: string;
   descriptor: Component;
 };
+type ReviewedValue = {
+  commit?: string;
+  config?: Config;
+  revision?: string;
+  removed?: boolean;
+  unavailable?: boolean;
+  fields?: Record<string, { owner: string; origin: string }>;
+  effective_limit?: number;
+};
 export type Detail = {
+  reviewed?: {
+    status: "verified" | "local" | "read-only";
+    drift?: boolean;
+    effective_limit?: number | null;
+    candidate?: ReviewedValue | null;
+    active?: ReviewedValue;
+  } | null;
   tool_output_schema?: unknown;
   step_schema?: Component | null;
   model?: string | null;

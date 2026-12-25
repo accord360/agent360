@@ -30,6 +30,27 @@ pub struct ProjectResource {
     pub(super) reason: Option<String>,
 }
 impl ProjectResource {
+    /// A provider may depend on a named secret field, never on its resolved value.
+    pub fn secret_reference(
+        id: &str,
+        source: ProjectSource,
+        field: &settings::EnvField<settings::SecretString>,
+    ) -> Result<Self> {
+        let name = field.name();
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_uppercase() || c == b'_' || c.is_ascii_digit())
+        {
+            return Err(Error("invalid logical secret name".into()));
+        }
+        let mut resource = Self::new("secret-reference", id, source, serde_json::json!({}))
+            .read_only("Resolved by the deployment host");
+        resource.schema = serde_json::json!({"type":"string","const":name});
+        Ok(resource)
+    }
+
     pub fn new(kind: &str, id: &str, source: ProjectSource, schema: Value) -> Self {
         Self {
             kind: kind.into(),
@@ -73,6 +94,7 @@ pub struct ProjectAgent {
     pub(super) processors: Vec<String>,
     policy: AgentPolicy,
     max_calls: Option<usize>,
+    call_ceiling: Option<usize>,
     pub(super) route: Option<String>,
     handler: Option<fn(AgentOptions) -> AgentRegistration<'static>>,
     display: Option<String>,
@@ -91,6 +113,7 @@ impl ProjectAgent {
             processors: vec![],
             policy: Default::default(),
             max_calls: None,
+            call_ceiling: None,
             route: None,
             handler: None,
             display: None,
@@ -157,6 +180,12 @@ impl ProjectAgent {
         self
     }
 
+    /// Bound the provider at execution without changing the authored setting.
+    pub fn model_call_ceiling(mut self, ceiling: usize) -> Self {
+        self.call_ceiling = Some(ceiling);
+        self
+    }
+
     fn resolve(&self, declarations: &BTreeMap<String, Declaration>) -> Result<BuiltAgent> {
         let get = |kind: &str, id: &str| lookup(declarations, &self.id, &format!("{kind}/{id}"));
         let Definition::Model(model) = get("model-choice", &self.model)? else {
@@ -214,7 +243,14 @@ impl ProjectAgent {
             .model(model)
             .policy(policy);
         if let Some(limit) = self.max_calls {
-            agent = agent.max_model_calls(limit);
+            if limit == 0 || self.call_ceiling == Some(0) {
+                return Err(Error("invalid model call budget".into()));
+            }
+            agent = agent.max_model_calls(limit.min(self.call_ceiling.unwrap_or(limit)));
+        } else if self.call_ceiling.is_some() {
+            return Err(Error(
+                "a model ceiling requires an explicit call budget".into(),
+            ));
         }
         for id in &self.tools {
             let Definition::Tool(tool) = get("tool", id)? else {
@@ -742,9 +778,17 @@ impl Project {
         &self,
         mut config: ApplicationConfig<'static, S>,
     ) -> Result<ApplicationConfig<'static, S>> {
+        config.runtime.source_defaults = self.reviewed_settings()?;
         for built in &self.agents {
             let id = &built.agent.name;
             let agent = self.agent(id);
+            if let (Some(limit), Some(ceiling)) = (agent.max_calls, agent.call_ceiling) {
+                config
+                    .runtime
+                    .declared_call_limits
+                    .insert(id.clone(), limit);
+                config.runtime.call_ceilings.insert(id.clone(), ceiling);
+            }
             if agent.test_model {
                 config
                     .runtime

@@ -63,8 +63,8 @@ pub use notifications::NotificationRoute;
 mod message_agent;
 pub use message_agent::MessageAgent;
 mod catalog;
-pub use agent360_core::catalog::{Descriptor, Draft, Snapshot, Workspace};
-pub use catalog::public_contract;
+pub use agent360_core::catalog::{CatalogStore, Descriptor, Draft, Snapshot, Workspace, git};
+pub use catalog::{GitReleases, public_contract};
 
 mod sources;
 pub use sources::{

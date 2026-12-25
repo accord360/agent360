@@ -68,6 +68,7 @@ impl Project {
         let host = self.inspection_host()?;
         let catalog = host.application().definitions();
         let mut index = ProjectSources {
+            reviewed_digest: Some(git::digest(&self.reviewed_settings()?)?),
             version: 2,
             project: self.id.clone(),
             components: BTreeMap::new(),
