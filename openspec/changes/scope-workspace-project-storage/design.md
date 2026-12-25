@@ -57,7 +57,7 @@ A shared physical database can serve independent memory components. Bind the GTM
 
 ### Resolve project storage and agent resources independently
 
-Use the [SDK declaration](../standardize-sdk-component-sources/design.md) in each selected root. In the fixture, both `apps/gtm-agents/src/agent360_src/project.rs` and `apps/coding-agents/src/agent360_src/project.rs` can declare a logical store named `primary`. In the actual example the project root is `apps/examples/gtm-agents`. Verify that the selected entry point, application identity and ownership metadata agree. Project discovery reads metadata without instantiating any runtime store.
+Use the [SDK declaration](../archive/2026-12-25-standardize-sdk-component-sources/design.md) in each selected root. In the fixture, both `apps/gtm-agents/src/agent360_src/project.rs` and `apps/coding-agents/src/agent360_src/project.rs` can declare a logical store named `primary`. In the actual example the project root is `apps/examples/gtm-agents`. Verify that the selected entry point, application identity and ownership metadata agree. Project discovery reads metadata without instantiating any runtime store.
 
 The migration starts from [GTM’s capability flags](../../../apps/examples/gtm-agents/src/agent360_src/storage/primary.rs). Replace them with the registered factory and derive flags from its verified capabilities only where legacy interfaces require them. Keep runtime state, application data and derived configuration catalogs logically separate even when backed by the same PostgreSQL installation. The monorepo workspace selects a project. A runtime workspace grants limited artifact access within a selected project and operation.
 

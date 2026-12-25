@@ -2,9 +2,9 @@
 
 ## Context
 
-The [GTM host](../../../apps/examples/gtm-agents/src/application.rs) binds adapters to the [typed project](../../../apps/examples/gtm-agents/src/agent360_src/project.rs). [Gemini model choices](../../../apps/examples/gtm-agents/src/agent360_src/models/gemini_flash.rs) resolve model settings. The project registers agents, tools and individual workflows explicitly and generates the [project map](../../../apps/examples/gtm-agents/studio.bindings.json).
+The [GTM host](../../../../apps/examples/gtm-agents/src/application.rs) binds adapters to the [typed project](../../../../apps/examples/gtm-agents/src/agent360_src/project.rs). [Gemini model choices](../../../../apps/examples/gtm-agents/src/agent360_src/models/gemini_flash.rs) resolve model settings. The project registers agents, tools and individual workflows explicitly and generates the [project map](../../../../apps/examples/gtm-agents/studio.bindings.json).
 
-The initial implementation on this branch moved portable inputs, added [versioned source metadata](../../../packages/application/src/sources.rs) and enabled scoped local reviews. [Studio](../../../apps/studio-web/src/api/project-components.server.ts) can group additional kinds, but treats a schema, a binding and an agent as peer entries. The [SDK registry](../../../packages/application/src/registry.rs) separately describes agents, executors, workflows and tools. Discovery, source ownership and authority to execute are distinct concerns.
+The initial implementation on this branch moved portable inputs, added [versioned source metadata](../../../../packages/application/src/sources.rs) and enabled scoped local reviews. [Studio](../../../../apps/studio-web/src/api/project-components.server.ts) can group additional kinds, but treats a schema, a binding and an agent as peer entries. The [SDK registry](../../../../packages/application/src/registry.rs) separately describes agents, executors, workflows and tools. Discovery, source ownership and authority to execute are distinct concerns.
 
 The reference is Mastra's [project organization](https://mastra.ai/reference/project-structure) and [central registration](https://mastra.ai/reference/core/mastra-class). Adopt explicit composition and discoverable exports in idiomatic Rust. Agent360 owns the SDK and runtime. The proposed names below illustrate a design, without implying the APIs exist today.
 
@@ -14,7 +14,7 @@ Every GTM project-owned definition resolves to source. Visual and developer edit
 
 A developer should be able to read an agent definition, follow a typed reference to its implementation and find every authorized use in Studio. New standalone projects and workspace members follow the same convention. Preserve the public APIs for existing applications, Git review boundaries and recoverability of prior releases.
 
-This work does not implement every Mastra feature, require cloud services, add unused component families to GTM or grant execution rights through source access. Define the typed storage export and verify its factory with an offline adapter here. The [workspace and storage change](../scope-workspace-project-storage/design.md) implements physical provider construction, binding resolution, migration checks and the storage writer.
+This work does not implement every Mastra feature, require cloud services, add unused component families to GTM or grant execution rights through source access. Define the typed storage export and verify its factory with an offline adapter here. The [workspace and storage change](../../scope-workspace-project-storage/design.md) implements physical provider construction, binding resolution, migration checks and the storage writer.
 
 ## Decisions
 
@@ -59,7 +59,7 @@ For GTM, exercise each exported kind outside the main project with test dependen
 
 Give each agent its own named memory export with a reference to the logical store, history bound, isolation scope, retention and read/write rules. Keep eight recent history entries as the initial bound for each agent. Preserve GTM's verified thread boundary and HR's Web-only access. History length limits model context independently of persisted retention. A shared adapter never implies shared agent state. Resolve the effective policy from the export and expose only authorized policy metadata and relationships to Studio and CLI.
 
-Keep persistent writes disabled by default. Structured working memory requires a typed fact schema, scope and explicit mutation, expiry and deletion rules. Semantic recall requires a compatible embedding model, vector index and bounded retrieval limit. Apply authorization and deletion before ranking. Test enabled behavior with offline adapters and reject missing or incompatible dependencies before any work. Preserve the existing [conversation guarantees](../../specs/conversation-memory/spec.md) and [vector isolation](../../specs/vector-retrieval/spec.md).
+Keep persistent writes disabled by default. Structured working memory requires a typed fact schema, scope and explicit mutation, expiry and deletion rules. Semantic recall requires a compatible embedding model, vector index and bounded retrieval limit. Apply authorization and deletion before ranking. Test enabled behavior with offline adapters and reject missing or incompatible dependencies before any work. Preserve the existing [conversation guarantees](../../../specs/conversation-memory/spec.md) and [vector isolation](../../../specs/vector-retrieval/spec.md).
 
 ### Reference GTM layout
 
@@ -100,7 +100,7 @@ Keep the existing eight workflows available by default. Explicitly enabling the 
 
 Use typed exports and the same project registration path as other components. The reporting workflow consumes validated synthetic lead input in tests. Call the existing pure qualification logic or reuse the already verified assessment for the same authorized operation. Persist the lead and result together through scoped table handles. Record completion before scheduling rendering. Give the renderer only a minimal authorized input file, never database credentials, the checkout, an entire conversation or a general shell tool. Return an authorized artifact handle. Resuming a failed render uses the stored assessment and the same logical operation ID.
 
-Ordinary GTM and HR chat, the existing qualification tool and Studio discovery remain free of these additional writes and jobs. The SDK change owns public declarations, the workflow and in-memory contract fixtures. The [storage change](../scope-workspace-project-storage/design.md) owns durable bindings, migrations, execution adapters, quotas, cleanup and isolation tests. Keep Git schemas separate from business rows and runtime files. A workspace manifest selects projects in a monorepo. A runtime workspace scopes files for a job inside the selected project.
+Ordinary GTM and HR chat, the existing qualification tool and Studio discovery remain free of these additional writes and jobs. The SDK change owns public declarations, the workflow and in-memory contract fixtures. The [storage change](../../scope-workspace-project-storage/design.md) owns durable bindings, migrations, execution adapters, quotas, cleanup and isolation tests. Keep Git schemas separate from business rows and runtime files. A workspace manifest selects projects in a monorepo. A runtime workspace scopes files for a job inside the selected project.
 
 ### Derive an index from the same registrations
 

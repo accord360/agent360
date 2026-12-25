@@ -29,13 +29,13 @@ Trusted build and deployment services, startup policy, migration tools and integ
 
 ## Implementation order
 
-The local GTM prompt round trip is complete. Step 2 has four completed source-mapping and review tasks. Continue with the typed project declaration, GTM refactor and Studio hierarchy, then bind project resources in step 3. Each row owns its own requirements, design and checklist. The last row is the original change, narrowed to rollout and end-to-end verification. The previous 42 task numbers are included for traceability. Task totals include the new project and reporting checks. The final column preserves the original planning references only.
+The local GTM prompt round trip is complete. Step 2 completed the typed SDK declaration, GTM migration and Studio grouping. Continue with workspace selection and project storage in step 3. Each row owns its own requirements, design and checklist. The last row is the original change, narrowed to rollout and end-to-end verification. The previous 42 task numbers are included for traceability. Task totals include the new project and reporting checks. The final column preserves the original planning references only.
 
 | Order | Change | Depends on | Tasks | Previous task IDs |
 | --- | --- | --- | --- | --- |
 | 1 | [Local Studio edits](../archive/2026-12-25-edit-studio-projects-locally/proposal.md) · [Tasks](../archive/2026-12-25-edit-studio-projects-locally/tasks.md) | Completed | 10 | 1.1, 1.2, 1.3, 1.5, 2.2, 2.3, 2.4, 2.7, 2.5, 2.6 |
-| 2 | [SDK component sources](../standardize-sdk-component-sources/proposal.md) · [Tasks](../standardize-sdk-component-sources/tasks.md) | 1 | 16 | 1.4, 2.1, 2.8, 2.9 |
-| 3 | [Workspace selection and storage](../scope-workspace-project-storage/proposal.md) · [Tasks](../scope-workspace-project-storage/tasks.md) | 2 | 9 | 1.6, 1.7, 2.10, 4.10, 6.5 |
+| 2 | [SDK component sources](../archive/2026-12-25-standardize-sdk-component-sources/proposal.md) · [Tasks](../archive/2026-12-25-standardize-sdk-component-sources/tasks.md) | Completed | 22 | 1.4, 2.1, 2.8, 2.9 |
+| 3 | [Workspace selection and storage](../scope-workspace-project-storage/proposal.md) · [Tasks](../scope-workspace-project-storage/tasks.md) | 2 | 13 | 1.6, 1.7, 2.10, 4.10, 6.5 |
 | 4 | [Settings from Git](../derive-settings-from-git/proposal.md) · [Tasks](../derive-settings-from-git/tasks.md) | 3 | 8 | 4.1, 4.7, 4.9 |
 | 5 | [Studio project connections](../connect-studio-project-sources/proposal.md) · [Tasks](../connect-studio-project-sources/tasks.md) | 3 | 11 | New source connection scope |
 | 6 | [Remote Git reviews](../submit-studio-git-reviews/proposal.md) · [Tasks](../submit-studio-git-reviews/tasks.md) | 5 | 7 | 3.1, 3.2, 3.3, 3.4, 3.5 |

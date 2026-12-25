@@ -26,7 +26,7 @@ Check grants on preview, confirmation, branch updates, review, publish, inspecti
 
 ### Review a project change by definition and usage
 
-Consume the [SDK project contract](../standardize-sdk-component-sources/design.md) at the selected base. Show each changed definition once, its affected placements and owners, then the exact file patch. A shared response step appears once with GTM and HR usage. A change to the GTM approval edge alone touches its own workflow. A registration change includes the project entry point and any required generated index diff. No direct edit of the index can add executable behavior.
+Consume the [SDK project contract](../archive/2026-12-25-standardize-sdk-component-sources/design.md) at the selected base. Show each changed definition once, its affected placements and owners, then the exact file patch. A shared response step appears once with GTM and HR usage. A change to the GTM approval edge alone touches its own workflow. A registration change includes the project entry point and any required generated index diff. No direct edit of the index can add executable behavior.
 
 Submit only when every affected owner, file, target and operation is authorized. Reconcile generated metadata during trusted checks against the proposed source. Keep repository execution out of the writer. If a safe writer or any required grant is absent, report the limitation and retain the draft. A changed registration invalidates the previous review even if the original handler file is unchanged.
 
