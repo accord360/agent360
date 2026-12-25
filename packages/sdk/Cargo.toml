@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+toml = "0.8.23"
 agent360-application = { version = "0.1.0", path = "../application" }
 agent360-adapters.workspace = true
 agent360-core = { version = "0.1.0", path = "../core" }

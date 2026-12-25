@@ -16,6 +16,7 @@ export type Binding = {
   policy: string;
   role: Role;
   legacy?: boolean;
+  workspace?: boolean;
   // Only host-approved auxiliary files can supplement a project's manifest.
   additional?: Record<string, string[]>;
 };
@@ -30,6 +31,8 @@ export type Caller = {
   author: boolean;
   keys: string[];
   sources?: Sources;
+  revision?: string;
+  directory?: string;
 };
 export class Rejected extends Error {
   status: number;
@@ -78,6 +81,24 @@ export function select(bindings: Binding[], c: Caller) {
   safe(b.repository);
   safe(b.target);
   check(b.root.startsWith("/") && realpathSync.native(b.root) === b.root);
+  if (b.workspace) {
+    const path = resolve(b.root, "agent360.workspace.toml");
+    const stat = lstatSync(path);
+    check(
+      c.directory === b.directory &&
+        !b.legacy &&
+        stat.isFile() &&
+        stat.nlink === 1 &&
+        stat.size <= 262144 &&
+        realpathSync.native(path) === path,
+      409,
+    );
+    check(
+      c.revision ===
+        createHash("sha256").update(readFileSync(path)).digest("hex"),
+      409,
+    );
+  } else check(c.revision === undefined && c.directory === undefined);
   const base = resolve(b.root, b.directory);
   for (const dir of [base, resolve(b.root, ".git"), resolve(base, "src")]) {
     check(realpathSync.native(dir) === dir && lstatSync(dir).isDirectory());
@@ -361,6 +382,7 @@ export function inspect(b: Binding, c: Caller) {
   });
   const identity = hash([
     b,
+    ...(b.workspace ? [c.revision] : []),
     stamp,
     branch,
     commit,

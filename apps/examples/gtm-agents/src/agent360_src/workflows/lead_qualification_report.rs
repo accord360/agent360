@@ -1,4 +1,4 @@
-//! Opt-in, synthetic offline example. Only an explicit root workflow can record a report.
+//! Opt-in qualification report. Only an explicit root workflow can record a report.
 use crate::{
     agent360_src::{
         sandboxes::report_builder,
@@ -14,15 +14,17 @@ use crate::{
 };
 use agent360_sdk::{
     ComponentCall, Contract, Effect, Error, Graph, GraphTask, Input, Invocation, ProjectBindings,
-    ReportArtifact, Result, SandboxHandle, StepHost, TableHandle, TableRow, TaskOutcome,
-    Transition,
+    Result, SandboxHandle, StepHost, TaskOutcome, Transition,
+};
+use agent360_sdk::{
+    StorageServices, Workspace,
+    isolation::Sandbox,
+    project::{DataAction, ProjectData, SchemaReview, TablePair},
+    unix_time_ms,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::Arc;
 
 pub(crate) const ID: &str = "lead-qualification-report";
 
@@ -33,29 +35,85 @@ struct Request {
     lead: LeadInput,
 }
 
-// Keep the lead and its assessment in a single atomic entry. A missing artifact
-// is a completed qualification awaiting rendering, never an invitation to requalify.
-struct Record {
-    lead: TableRow<Lead>,
-    result: TableRow<Assessment>,
-    artifact: Option<ReportArtifact>,
+enum Renderer {
+    Isolated(Sandbox),
+    #[cfg(test)]
+    Fixture,
+}
+pub(crate) struct Resources {
+    data: ProjectData,
+    renderer: Renderer,
+    application: String,
+    provision: bool,
+}
+impl Resources {
+    pub(crate) fn deployed(
+        services: &StorageServices,
+        workspace: &Workspace,
+        image: &str,
+        provision: bool,
+    ) -> Result<Self> {
+        if !services.durable {
+            return Err(unavailable());
+        }
+        Self::bind(
+            services,
+            workspace,
+            Renderer::Isolated(Sandbox::local(image)?),
+            provision,
+        )
+    }
+    fn bind(
+        services: &StorageServices,
+        workspace: &Workspace,
+        renderer: Renderer,
+        provision: bool,
+    ) -> Result<Self> {
+        let application = if workspace == &Workspace::default() {
+            APPLICATION_KEY.to_owned()
+        } else {
+            format!("agent360-workspace:{}", workspace.scope(APPLICATION_KEY)?)
+        };
+        let data = ProjectData::new(
+            services.tables.clone().ok_or_else(unavailable)?,
+            services.artifacts.clone().ok_or_else(unavailable)?,
+            &application,
+            crate::agent360_src::storage::primary::plan(true).artifact_retention_seconds * 1000,
+            Arc::new(move |action, ctx| match action {
+                DataAction::Migrate => {
+                    provision && ctx.caller == "deployment" && ctx.workflow_stack.is_empty()
+                }
+                _ => operator(ctx).is_ok(),
+            }),
+        )?;
+        Ok(Self {
+            data,
+            application,
+            renderer,
+            provision,
+        })
+    }
 }
 
 struct Reports {
-    leads: TableHandle<Lead>,
-    assessments: TableHandle<Assessment>,
+    rows: Option<TablePair<Lead, Assessment>>,
     renderer: SandboxHandle,
-    records: Mutex<BTreeMap<(String, String), Record>>,
+    resources: Option<Resources>,
     #[cfg(test)]
     fail_next_render: std::sync::atomic::AtomicBool,
     #[cfg(test)]
+    lose_ack: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     qualifications: std::sync::atomic::AtomicUsize,
 }
-
+impl Reports {
+    fn rows(&self) -> Result<&TablePair<Lead, Assessment>> {
+        self.rows.as_ref().ok_or_else(unavailable)
+    }
+}
 fn operator(ctx: &Invocation) -> Result<&str> {
     ctx.check_control()?;
-    if ctx.application == APPLICATION_KEY
-        && ctx.caller == DEMO_OWNER
+    if ctx.caller == DEMO_OWNER
         && ctx.workflow_stack == [ID]
         && ctx.parent_run.is_none()
         && ctx.delegation.is_empty()
@@ -87,7 +145,7 @@ impl GraphTask for RecordAssessment {
         vec![tool()]
     }
     fn execute(&self, input: Value, host: &dyn StepHost, ctx: &Invocation) -> Result<TaskOutcome> {
-        let user = operator(ctx)?;
+        operator(ctx)?;
         let Request { operation_id, lead } =
             serde_json::from_value(input).map_err(|_| Error("invalid report input".into()))?;
         if !(1..=64).contains(&operation_id.len())
@@ -102,18 +160,8 @@ impl GraphTask for RecordAssessment {
             return Err(Error("invalid report operation or lead".into()));
         }
         let reports = &self.0;
-        let key = (user.to_owned(), operation_id.clone());
-        // The only call inside this critical section is the registered pure local tool.
-        let mut records = reports.records.lock().map_err(|_| unavailable())?;
-        ctx.check_control()?;
-        if let Some(old) = records.get(&key) {
-            if reports.leads.read(ctx, &old.lead)?.input != lead {
-                return Err(Error("operation already used for different input".into()));
-            }
-        } else {
-            if records.len() >= 256 {
-                return Err(Error("offline report capacity exhausted".into()));
-            }
+        let input = json!(lead);
+        reports.rows()?.insert(ctx, &operation_id, &input, || {
             #[cfg(test)]
             reports
                 .qualifications
@@ -124,22 +172,33 @@ impl GraphTask for RecordAssessment {
             if result["company"] != lead.company {
                 return Err(unavailable());
             }
-            let id = reports.leads.new_id(ctx)?;
-            let assessment = Assessment {
+            let now = unix_time_ms();
+            let id = agent360_sdk::project::new_row_id();
+            let result = Assessment {
+                id: agent360_sdk::project::new_row_id(),
                 operation_id: operation_id.clone(),
                 lead_id: id.clone(),
+                seats: lead.seats,
+                monthly_budget_usd: lead.monthly_budget_usd,
                 qualified: result["qualified"].as_bool().ok_or_else(unavailable)?,
                 estimated_monthly_usd: result["estimated_monthly_usd"]
                     .as_u64()
                     .ok_or_else(unavailable)?,
+                next_step: result["next_step"].as_str().ok_or_else(unavailable)?.into(),
+                run_id: ctx.run_id.clone(),
+                definition_revision: 1,
+                created_ms: now,
             };
-            let record = Record {
-                lead: reports.leads.row(ctx, Lead { id, input: lead })?,
-                result: reports.assessments.row(ctx, assessment)?,
-                artifact: None,
-            };
-            records.insert(key, record);
-        }
+            Ok((
+                Lead {
+                    id,
+                    company: lead.company,
+                    created_ms: now,
+                    updated_ms: now,
+                },
+                result,
+            ))
+        })?;
         Ok(TaskOutcome::Completed(json!(operation_id)))
     }
 }
@@ -147,19 +206,11 @@ impl GraphTask for RecordAssessment {
 struct Render(Arc<Reports>);
 impl GraphTask for Render {
     fn execute(&self, input: Value, _: &dyn StepHost, ctx: &Invocation) -> Result<TaskOutcome> {
-        let user = operator(ctx)?;
+        operator(ctx)?;
         let operation = input.as_str().ok_or_else(unavailable)?;
         let reports = &self.0;
-        let mut records = reports.records.lock().map_err(|_| unavailable())?;
-        let record = records
-            .get_mut(&(user.to_owned(), operation.to_owned()))
-            .ok_or_else(unavailable)?;
-        let result = reports.assessments.read(ctx, &record.result)?;
-        let lead = reports.leads.read(ctx, &record.lead)?;
-        if result.lead_id != lead.id || result.operation_id != operation {
-            return Err(unavailable());
-        }
-        if record.artifact.is_none() {
+        let resources = reports.resources.as_ref().ok_or_else(unavailable)?;
+        let artifact = reports.rows()?.render(ctx, operation, |_, result| {
             #[cfg(test)]
             if reports
                 .fail_next_render
@@ -167,25 +218,76 @@ impl GraphTask for Render {
             {
                 return Err(Error("simulated render failure".into()));
             }
-            let facts = json!({"qualified":result.qualified,"estimated_monthly_usd":result.estimated_monthly_usd});
-            record.artifact = Some(reports.renderer.render(ctx, &facts)?);
+            let facts = json!({
+                "qualified":result.qualified,
+                "estimated_monthly_usd":result.estimated_monthly_usd
+            });
+            match &resources.renderer {
+                Renderer::Isolated(adapter) => {
+                    reports.renderer.render_isolated(adapter, &facts, || {
+                        resources.data.check(DataAction::Render, ctx).is_ok()
+                    })
+                }
+                #[cfg(test)]
+                Renderer::Fixture => Ok(reports.renderer.render(ctx, &facts)?.read(ctx)?.into()),
+            }
+        })?;
+        #[cfg(test)]
+        if reports
+            .lose_ack
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(Error("simulated lost acknowledgement".into()));
         }
-        let artifact = record.artifact.as_ref().ok_or_else(unavailable)?;
         Ok(TaskOutcome::Completed(
-            json!({"artifact_id":artifact.reference(ctx)?}),
+            json!({"artifact_id":artifact.reference}),
         ))
     }
 }
 
-pub(crate) fn workflow(bindings: &mut ProjectBindings<'_>) -> Result<Graph> {
+#[cfg(test)]
+fn workflow(bindings: &mut ProjectBindings<'_>) -> Result<Graph> {
+    bound_workflow(bindings, None)
+}
+pub(crate) fn bound_workflow(
+    bindings: &mut ProjectBindings<'_>,
+    resources: Option<Resources>,
+) -> Result<Graph> {
     let workspace = bindings.workspace(lead_reports::ID)?;
+    let leads = bindings.table(leads::ID)?;
+    let assessments = bindings.table(lead_qualifications::ID)?;
+    let renderer = bindings.sandbox(report_builder::ID, &workspace)?;
+    let rows = if let Some(runtime) = &resources {
+        let pair = runtime.data.bind(leads, assessments)?;
+        if runtime.provision {
+            let deployment = Invocation {
+                application: runtime.application.clone(),
+                caller: "deployment".into(),
+                ..Default::default()
+            };
+            pair.provision(
+                &deployment,
+                SchemaReview {
+                    previous: None,
+                    migration: "initialize-gtm-v1",
+                    recovery: "retain-gtm-v1",
+                },
+                |_, _| false,
+            )?;
+        }
+        pair.ready()?;
+        Some(pair)
+    } else {
+        None
+    };
     let reports = Arc::new(Reports {
-        leads: bindings.table(leads::ID)?,
-        assessments: bindings.table(lead_qualifications::ID)?,
-        renderer: bindings.sandbox(report_builder::ID, &workspace)?,
-        records: Mutex::default(),
+        rows,
+        resources,
+        renderer,
         #[cfg(test)]
         fail_next_render: Default::default(),
+        #[cfg(test)]
+        lose_ack: Default::default(),
         #[cfg(test)]
         qualifications: Default::default(),
     });
@@ -211,11 +313,98 @@ mod tests {
     use agent360_sdk::{Host, MemoryRunStore, Project, ProjectSource, RunStatus, VerifiedCaller};
     use std::{any::Any, sync::atomic::Ordering};
 
+    #[test]
+    #[ignore = "requires local pinned renderer image and Docker"]
+    fn durable_report_resumes_after_persistence_and_lost_ack() -> Result<()> {
+        use agent360_sdk::{Application, SqliteStore, StateStore};
+        let image = std::env::var("AGENT360_TEST_RENDER_IMAGE").unwrap();
+        let path = std::env::temp_dir().join(format!("gtm-report-{}.db", std::process::id()));
+        let mut artifact = None;
+        for (attempt, run_id) in ["persist", "render", "recover"].into_iter().enumerate() {
+            let db = Arc::new(SqliteStore::open(&path)?);
+            let workspace = Workspace {
+                project: "gtm".into(),
+                ..Default::default()
+            };
+            let services = StorageServices::shared(db.clone(), true)
+                .in_workspace(&workspace, APPLICATION_KEY)?;
+            let bound = Resources::deployed(&services, &workspace, &image, attempt == 0)?;
+            let project = crate::agent360_src::project::declare_bound(
+                &Models::Fixture,
+                false,
+                true,
+                Some(bound),
+            )?;
+            let mut config = project.launch_config(services.run_store)?;
+            config.conversation_store = services.conversation_store;
+            config.memory_store = services.memory_store;
+            let app = Application::from_config_in(config, workspace)?;
+            let node = &app.workflow(ID)?.nodes["qualify-and-record"];
+            let reports = &(&*node.task as &dyn Any)
+                .downcast_ref::<RecordAssessment>()
+                .unwrap()
+                .0;
+            reports
+                .fail_next_render
+                .store(attempt != 1, Ordering::Relaxed);
+            reports.lose_ack.store(attempt == 1, Ordering::Relaxed);
+            let caller = VerifiedCaller::new(DEMO_OWNER)?;
+            let ctx = Invocation {
+                caller: DEMO_OWNER.into(),
+                user_id: Some(app.ensure_user(&caller)?.user_id),
+                ..Default::default()
+            };
+            let run = app.run_workflow(ID, run_id, synthetic(), ctx)?;
+            assert_eq!(
+                reports.qualifications.load(Ordering::Relaxed),
+                usize::from(attempt == 0),
+                "{:?}",
+                run.error
+            );
+            let rows = reports.rows()?;
+            let (_, result) = rows.get(&run.context, "synthetic-1")?.unwrap();
+            assert_eq!(result.run_id, "persist");
+            assert_eq!(services.tables.unwrap().list("project-data-v1")?.len(), 1);
+            assert_eq!(
+                services
+                    .artifacts
+                    .unwrap()
+                    .list("project-artifacts-v1")?
+                    .len(),
+                usize::from(attempt > 0)
+            );
+            if attempt < 2 {
+                assert_eq!(run.status, RunStatus::Failed);
+                if attempt == 1 {
+                    assert!(run.error.unwrap().contains("lost acknowledgement"));
+                    artifact = Some(
+                        rows.artifact(&run.context, "synthetic-1")?
+                            .unwrap()
+                            .reference,
+                    );
+                }
+            } else {
+                assert_eq!(run.status, RunStatus::Succeeded);
+                assert_eq!(
+                    run.output.unwrap()["artifact_id"],
+                    artifact.as_ref().unwrap().as_str()
+                );
+            }
+            assert!(db.list("project-data-v1")?.is_empty());
+        }
+        std::fs::remove_file(path).unwrap();
+        Ok(())
+    }
     fn synthetic() -> Value {
         json!({"operation_id":"synthetic-1","lead":{"company":"Synthetic","seats":40,"monthly_budget_usd":1500}})
     }
+    fn offline() -> Result<Project> {
+        let services = StorageServices::shared(Arc::new(MemoryRunStore::default()), false);
+        let resources = Resources::bind(&services, &Workspace::default(), Renderer::Fixture, true)?;
+        crate::agent360_src::project::declare_bound(&Models::Fixture, false, true, Some(resources))
+    }
     fn fixture() -> Result<(Host<Arc<MemoryRunStore>>, Arc<Reports>, Invocation)> {
-        let host = declare(&Models::Fixture, false, true)?.host()?;
+        let host = Host::from_config(offline()?.config(Arc::new(MemoryRunStore::default()))?)?;
         let app = host.application();
         let node = &app.workflow(ID)?.nodes["qualify-and-record"];
         let reports = (&*node.task as &dyn Any)
@@ -235,7 +424,7 @@ mod tests {
     #[test]
     fn reporting_is_explicit_and_inspection_only_returns_contracts() -> Result<()> {
         let base = declare(&Models::Fixture, false, false)?;
-        let enabled = declare(&Models::Fixture, false, true)?;
+        let enabled = offline()?;
         let workflows = |project: &Project| {
             project
                 .components()
@@ -250,7 +439,8 @@ mod tests {
         assert!(nine.remove(&key));
         assert_eq!(nine, default);
         assert!(base.host()?.application().workflow(ID).is_err());
-        let host = enabled.host()?;
+        assert!(enabled.host().is_err());
+        let host = Host::from_config(enabled.config(Arc::new(MemoryRunStore::default()))?)?;
         let app = host.application();
         let index = enabled.source_index()?;
         let manifest = app.validate_project_sources(&index)?;
@@ -263,7 +453,10 @@ mod tests {
         ] {
             assert!(links.contains(resource));
             assert!(!manifest.entries[resource].registered);
-            assert!(manifest.entries[resource].read_only.is_some());
+            assert_eq!(
+                manifest.entries[resource].read_only.is_some(),
+                !resource.starts_with("table/")
+            );
         }
         assert!(
             manifest.entries[&format!("step/{}", json!([ID, "qualify-and-record"]))]
@@ -349,13 +542,10 @@ mod tests {
                 .unwrap_or_default()
                 .contains("simulated render failure")
         );
-        let key = (ctx.user_id.clone().unwrap(), "synthetic-1".to_owned());
-        let lead_id = {
-            let records = reports.records.lock().unwrap();
-            let item = &records[&key];
-            assert!(item.artifact.is_none());
-            reports.leads.read(&failed.context, &item.lead)?.id.clone()
-        };
+        let key = "synthetic-1";
+        let (lead, _) = reports.rows()?.get(&failed.context, key)?.unwrap();
+        let lead_id = lead.id;
+        assert!(reports.rows()?.artifact(&failed.context, key)?.is_none());
         let retry = app.run_workflow(ID, "retry", synthetic(), ctx.clone())?;
         let replay = app.run_workflow(ID, "repeat", synthetic(), ctx.clone())?;
         assert_eq!(retry.status, RunStatus::Succeeded);
@@ -368,24 +558,21 @@ mod tests {
             app.run_workflow(ID, "conflict", conflict, ctx)?.status,
             RunStatus::Failed
         );
-        let records = reports.records.lock().unwrap();
-        assert_eq!(records.len(), 1);
         assert_eq!(reports.qualifications.load(Ordering::Relaxed), 1);
-        let item = &records[&key];
-        let assessment = reports.assessments.read(&retry.context, &item.result)?;
+        let (_, assessment) = reports.rows()?.get(&retry.context, key)?.unwrap();
         assert_eq!(assessment.lead_id, lead_id);
-        let artifact = item.artifact.as_ref().unwrap();
-        assert_eq!(output["artifact_id"], artifact.reference(&retry.context)?);
+        let artifact = reports.rows()?.artifact(&retry.context, key)?.unwrap();
+        assert_eq!(output["artifact_id"], artifact.reference);
         assert_eq!(
-            serde_json::from_str::<Value>(artifact.read(&retry.context)?).unwrap(),
+            serde_json::from_str::<Value>(&artifact.json).unwrap(),
             json!({"qualified":true,"estimated_monthly_usd":1000})
         );
         let foreign = Invocation {
             user_id: Some("other-user".into()),
             ..retry.context
         };
-        assert!(artifact.read(&foreign).is_err());
-        assert!(reports.assessments.read(&foreign, &item.result).is_err());
+        assert!(reports.rows()?.artifact(&foreign, key)?.is_none());
+        assert!(reports.rows()?.get(&foreign, key)?.is_none());
         Ok(())
     }
 
@@ -468,7 +655,12 @@ mod tests {
             );
         }
         assert_eq!(reports.qualifications.load(Ordering::Relaxed), 0);
-        assert!(reports.records.lock().unwrap().is_empty());
+        let authorized = Invocation {
+            application: APPLICATION_KEY.into(),
+            workflow_stack: vec![ID.into()],
+            ..ctx
+        };
+        assert!(reports.rows()?.get(&authorized, "synthetic-1")?.is_none());
         Ok(())
     }
 }

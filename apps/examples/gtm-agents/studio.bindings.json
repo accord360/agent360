@@ -429,7 +429,7 @@
       "references": [],
       "schema": {},
       "writer": null,
-      "read_only": "Inactive offline workflow. Enable in project.rs and regenerate the index."
+      "read_only": "Inactive report workflow. Enable in project.rs and regenerate the index."
     },
     "registration/loader": {
       "version": 1,
@@ -525,17 +525,33 @@
       "references": [],
       "schema": {
         "properties": {
-          "conversations": {
-            "const": true
+          "adapters": {
+            "const": [
+              "fixture",
+              "sqlite",
+              "postgres",
+              "supplied"
+            ]
           },
-          "memory": {
-            "const": true
+          "artifact_retention_seconds": {
+            "const": 900
+          },
+          "require_durable": {
+            "const": false
+          },
+          "roles": {
+            "const": {
+              "conversations": "primary",
+              "memory": "primary",
+              "runs": "primary",
+              "slack": "primary"
+            }
           }
         },
         "type": "object"
       },
-      "writer": null,
-      "read_only": "Storage changes require a migration review"
+      "writer": "rust",
+      "read_only": null
     },
     "table/lead_qualifications": {
       "version": 1,
@@ -544,11 +560,29 @@
       ],
       "schema": {
         "properties": {
+          "created_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "definition_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "estimated_monthly_usd": {
             "minimum": 0,
             "type": "integer"
           },
+          "id": {
+            "type": "string"
+          },
           "lead_id": {
+            "type": "string"
+          },
+          "monthly_budget_usd": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_step": {
             "type": "string"
           },
           "operation_id": {
@@ -556,9 +590,23 @@
           },
           "qualified": {
             "type": "boolean"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seats": {
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
+          "id",
+          "seats",
+          "monthly_budget_usd",
+          "next_step",
+          "run_id",
+          "definition_revision",
+          "created_ms",
           "lead_id",
           "operation_id",
           "qualified",
@@ -566,53 +614,39 @@
         ],
         "type": "object"
       },
-      "writer": null,
-      "read_only": "Table schema changes require migration review"
+      "writer": "rust",
+      "read_only": null
     },
     "table/leads": {
       "version": 1,
       "references": [],
       "schema": {
-        "$defs": {
-          "LeadInput": {
-            "additionalProperties": false,
-            "properties": {
-              "company": {
-                "type": "string"
-              },
-              "monthly_budget_usd": {
-                "minimum": 0,
-                "type": "integer"
-              },
-              "seats": {
-                "minimum": 1,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "company",
-              "seats",
-              "monthly_budget_usd"
-            ],
-            "type": "object"
-          }
-        },
         "properties": {
+          "company": {
+            "type": "string"
+          },
+          "created_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "type": "string"
           },
-          "input": {
-            "$ref": "#/$defs/LeadInput"
+          "updated_ms": {
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "id",
-          "input"
+          "company",
+          "created_ms",
+          "updated_ms"
         ],
         "type": "object"
       },
-      "writer": null,
-      "read_only": "Table schema changes require migration review"
+      "writer": "rust",
+      "read_only": null
     },
     "trigger-definition/daily-capacity": {
       "version": 1,

@@ -6,7 +6,10 @@ fn both_live_agents_use_gemini_flash_lite_with_bounded_low_cost_options() -> Res
     let provider: Arc<dyn ModelProvider> = Arc::new(agent360_providers::GeminiProvider::new(
         agent360_providers::ApiKey::new("offline-fixture-key")?,
     )?);
-    let mut config: LaunchConfig = ApplicationConfig::new(Arc::new(MemoryRunStore::default()));
+    let store = Arc::new(MemoryRunStore::default());
+    let mut config: LaunchConfig = ApplicationConfig::new(store.clone());
+    config.conversation_store = Some(store.clone());
+    config.memory_store = Some(store);
     configure(
         &mut config,
         false,
@@ -40,7 +43,10 @@ fn model_override_does_not_force_an_incompatible_thinking_level() -> Result<()> 
     let provider: Arc<dyn ModelProvider> = Arc::new(agent360_providers::GeminiProvider::new(
         agent360_providers::ApiKey::new("offline-fixture-key")?,
     )?);
-    let mut config: LaunchConfig = ApplicationConfig::new(Arc::new(MemoryRunStore::default()));
+    let store = Arc::new(MemoryRunStore::default());
+    let mut config: LaunchConfig = ApplicationConfig::new(store.clone());
+    config.conversation_store = Some(store.clone());
+    config.memory_store = Some(store);
     configure(
         &mut config,
         false,

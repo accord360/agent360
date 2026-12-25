@@ -216,3 +216,47 @@ sleep 2"#,
     assert_eq!(sibling.wait()?, Outcome::Exited(0));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires AGENT360_TEST_RENDER_IMAGE pointing to a local pinned Python 3 image"]
+fn isolated_renderer_is_bounded_and_revocable() -> Result<()> {
+    let image = std::env::var("AGENT360_TEST_RENDER_IMAGE").unwrap();
+    let sandbox = Sandbox::local(&image)?;
+    let lease = grant("report", &["sandbox"]);
+    let input = r#"{"qualified":true}"#;
+    let text = sandbox.format_json("report", &lease, input, 128, 5000, || true)?;
+    assert!(text.contains("\n"));
+    assert!(
+        sandbox
+            .format_json("report", &lease, input, 4, 5000, || true)
+            .is_err()
+    );
+    assert!(
+        sandbox
+            .format_json("report", &lease, input, 128, 1, || true)
+            .is_err()
+    );
+    assert!(
+        sandbox
+            .format_json("other", &lease, input, 128, 5000, || true)
+            .is_err()
+    );
+    let polls = std::cell::Cell::new(0);
+    assert!(
+        sandbox
+            .format_json("report", &lease, input, 128, 5000, || {
+                polls.set(polls.get() + 1);
+                if polls.get() >= 3 {
+                    lease.revoke();
+                }
+                true
+            })
+            .is_err()
+    );
+    assert!(
+        sandbox
+            .format_json("report", &lease, input, 128, 5000, || true)
+            .is_err()
+    );
+    Ok(())
+}

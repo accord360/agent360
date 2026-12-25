@@ -219,7 +219,10 @@ impl Project {
                     );
                     continue;
                 }
-                Definition::Storage(storage) => {
+                Definition::Storage(_, Some(plan)) => {
+                    resource.schema = plan.schema()?;
+                }
+                Definition::Storage(storage, None) => {
                     let caps = storage.capabilities;
                     resource.schema = json!({"type":"object","properties":{"conversations":{"const":caps.conversations},"memory":{"const":caps.memory}}});
                     resource.writer = None;

@@ -25,4 +25,4 @@ None. Existing behavior remains available to unlinked applications.
 
 Application and PostgreSQL catalogs, manifest ingestion, authorized Studio reads and rebuild tests.
 
-**Depends on** — [Workspace selection and storage](../scope-workspace-project-storage/proposal.md)
+**Depends on** — [Workspace selection and storage](../archive/2026-12-25-scope-workspace-project-storage/proposal.md)

@@ -1,35 +1,57 @@
 import { createServer } from "node:http";
 import { chmodSync, rmSync } from "node:fs";
 import { database, Writer } from "./writer.ts";
-import { Rejected, check, type Role } from "./checkout.ts";
+import { Rejected, check, type Binding, type Role } from "./checkout.ts";
 
 const env = process.env;
 const socket = "/ipc/writer.sock";
 process.umask(0o077);
-check(
-  env.SOURCE_PROJECT &&
-    env.SOURCE_APPLICATION &&
-    env.SOURCE_REPOSITORY &&
-    env.SOURCE_DIRECTORY &&
-    env.SOURCE_BRANCH,
-);
-check(
-  ["author", "prompt", "reviewer", "operator"].includes(env.SOURCE_ROLE ?? ""),
-);
+function bindings(): Binding[] {
+  check(env.SOURCE_REPOSITORY && env.SOURCE_BRANCH);
+  const common = {
+    root: "/repo",
+    repository: env.SOURCE_REPOSITORY,
+    target: env.SOURCE_BRANCH,
+    policy: "local-v1",
+  };
+  const workspace = env.SOURCE_BINDINGS !== undefined;
+  const grants = workspace
+    ? JSON.parse(env.SOURCE_BINDINGS!)
+    : [
+        {
+          id: env.SOURCE_PROJECT,
+          application: env.SOURCE_APPLICATION,
+          root: env.SOURCE_DIRECTORY,
+          role: env.SOURCE_ROLE,
+        },
+      ];
+  check(Array.isArray(grants) && grants.length > 0 && grants.length <= 128);
+  const ids = new Set<string>();
+  return grants.map(({ id, application, root, role }) => {
+    check(
+      typeof id === "string" &&
+        id &&
+        !ids.has(id) &&
+        typeof application === "string" &&
+        application &&
+        typeof root === "string" &&
+        root,
+    );
+    ids.add(id);
+    check(["author", "prompt", "reviewer", "operator"].includes(role));
+    return {
+      ...common,
+      project: id,
+      application,
+      directory: root,
+      role: role as Role,
+      ...(workspace ? { workspace: true } : {}),
+    };
+  });
+}
 const writer = new Writer(
   database("/state/local.sqlite", "source_reviews.sql"),
-  [
-    {
-      root: "/repo",
-      project: env.SOURCE_PROJECT,
-      application: env.SOURCE_APPLICATION,
-      repository: env.SOURCE_REPOSITORY,
-      directory: env.SOURCE_DIRECTORY,
-      target: env.SOURCE_BRANCH,
-      policy: "local-v1",
-      role: env.SOURCE_ROLE as Role,
-    },
-  ],
+  bindings(),
 );
 rmSync(socket, { force: true });
 const server = createServer({ requestTimeout: 10000 }, async (req, res) => {

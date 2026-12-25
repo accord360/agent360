@@ -113,14 +113,54 @@ mod agent360_src {
 }
 
 fn main() -> agent360_sdk::Result<()> {
+    use agent360_sdk::workspace::{Inventory, projects_command};
+    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|a| a == "projects") {
+        return projects_command(&args[1..]);
+    }
+    let project = if args.first().is_some_and(|a| a == "--project") {
+        if args.len() < 2 {
+            return Err(agent360_sdk::Error("missing project ID".into()));
+        }
+        Some(args.drain(..2).nth(1).unwrap())
+    } else {
+        None
+    };
+    let inventory = Inventory::configured()?;
+    let selected = match &inventory {
+        Some(i) => {
+            let selection = i.select(project.as_deref())?;
+            selection.verify(constants::APPLICATION_KEY, &application::compiled_hashes()?)?;
+            Some(selection)
+        }
+        None if project.is_some() => {
+            return Err(agent360_sdk::Error("workspace is not configured".into()));
+        }
+        None => None,
+    };
     if let Some(command @ ("generate-sources" | "check-sources" | "inspect-sources")) =
-        std::env::args().nth(1).as_deref()
+        args.first().map(String::as_str)
     {
         let project = agent360_src::project::project(
             &agent360_src::models::gemini_flash::Models::Fixture,
             false,
         )?;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        if let Some(selection) = selected
+            && command != "inspect-sources"
+        {
+            let denied =
+                || agent360_sdk::Error("selected checkout does not match the build root".into());
+            let authorized = std::path::PathBuf::from(
+                std::env::var_os("AGENT360_WORKSPACE_ROOT").ok_or_else(denied)?,
+            )
+            .join(&selection.binding.root)
+            .canonicalize()
+            .map_err(|_| denied())?;
+            if authorized != root.canonicalize().map_err(|_| denied())? {
+                return Err(denied());
+            }
+        }
         return if command == "generate-sources" {
             project.generate_sources(root)
         } else {
@@ -136,5 +176,5 @@ fn main() -> agent360_sdk::Result<()> {
     }
     agent360_sdk::observability::init_from_env()?;
     let _telemetry = agent360_sdk::observability::start_telemetry()?;
-    application::launch()
+    application::launch(args, selected)
 }

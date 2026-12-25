@@ -115,7 +115,14 @@ fn typed_project_preserves_release_and_placement_identity() -> Result<()> {
                     .contains(&id)
             );
         }
-        assert!(entries["storage/primary"].read_only.is_some());
+        let storage = &entries["storage/primary"];
+        assert!(storage.writer.is_some());
+        let fields = &storage.schema["properties"];
+        for role in ["runs", "conversations", "memory", "slack"] {
+            assert_eq!(fields["roles"]["const"][role], "primary");
+        }
+        assert_eq!(fields["artifact_retention_seconds"]["const"], 900);
+        assert!(!storage.schema.to_string().contains("password"));
         assert!(entries["fixtures/models"].read_only.is_some());
         assert_eq!(
             entries["trigger/daily-capacity"].writer,
@@ -1020,5 +1027,235 @@ fn validates_category_entries_at_assembly() -> Result<()> {
         panic!("triggered workflow referencing a missing workflow was accepted");
     };
     assert!(error.to_string().contains("workflow"));
+    Ok(())
+}
+
+// Populate through the original direct adapter boundary, reopen through the actual
+// launcher, then verify both the policy view and the original Slack receipt.
+#[test]
+fn storage_upgrade_sqlite() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("a360-upgrade-{}.sqlite", std::process::id()));
+    let values = std::collections::BTreeMap::from([(
+        "AGENT360_EXAMPLE_DB".into(),
+        path.to_str().unwrap().to_owned(),
+    )]);
+    storage_upgrade(values, || {
+        Ok(StorageServices::shared(
+            Arc::new(agent360_sdk::SqliteStore::open(&path)?),
+            true,
+        ))
+    })?;
+    std::fs::remove_file(path).unwrap();
+    Ok(())
+}
+#[test]
+#[ignore = "requires an isolated disposable PostgreSQL database"]
+fn storage_upgrade_postgres() -> Result<()> {
+    let host = std::env::var("AGENT360_TEST_PG_HOST").unwrap();
+    let password = std::env::var("AGENT360_TEST_PG_PASSWORD").unwrap();
+    let database = std::env::var("AGENT360_TEST_PG_DATABASE").unwrap();
+    let values = std::collections::BTreeMap::from([
+        ("AGENT360_EXAMPLE_POSTGRES_HOST".into(), host.clone()),
+        ("AGENT360_EXAMPLE_POSTGRES_DB".into(), database.clone()),
+        (
+            "AGENT360_EXAMPLE_POSTGRES_PASSWORD".into(),
+            password.clone(),
+        ),
+    ]);
+    storage_upgrade(values, || {
+        Ok(StorageServices::shared(
+            Arc::new(agent360_sdk::PostgresStore::connect_local_with_credentials(
+                &host, &database, "agent360", &password,
+            )?),
+            true,
+        ))
+    })
+}
+
+fn storage_upgrade(
+    mut vars: std::collections::BTreeMap<String, String>,
+    legacy: impl Fn() -> Result<StorageServices>,
+) -> Result<()> {
+    use agent360_sdk::{
+        outgoing::slack_web::{SlackReplyStatus, SlackWebDelivery},
+        settings::SettingOverrides,
+    };
+    let key = format!(
+        "{}/replies",
+        json!(["agent360.slack", APPLICATION_KEY, SLACK, FIXTURE_WORKSPACE])
+    );
+    let open = |services: StorageServices| {
+        let mut config = ApplicationConfig::new(services.run_store);
+        config.conversation_store = services.conversation_store;
+        config.memory_store = services.memory_store;
+        configure(&mut config, true, Models::Fixture)?;
+        Application::from_config(config)
+    };
+    let owner = VerifiedCaller::new(DEMO_OWNER)?;
+    let (expected, histories) = {
+        let old = legacy()?;
+        old.slack_store.as_ref().unwrap().compare_exchange(
+            &key,
+            "receipt",
+            None,
+            json!(SlackReplyStatus::Sent),
+        )?;
+        let app = open(old)?;
+        let run = app.run_workflow(
+            GTM_FLOW,
+            "review-pending",
+            json!("Qualify Synthetic: 12 seats and USD 600 monthly budget."),
+            Invocation {
+                caller: DEMO_OWNER.into(),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(run.status, RunStatus::WaitingForApproval);
+        let mut histories = vec![];
+        for agent in [GTM, HR] {
+            let turn = app.dispatch(
+                agent360_sdk::IncomingEvent {
+                    trigger: USER_MESSAGE.into(),
+                    event_id: format!("test-{agent}"),
+                    target: Some(agent.into()),
+                    surface: Some(WEB.into()),
+                    thread: Some("same".into()),
+                    conversation: None,
+                    payload: json!(format!("hello {agent}")),
+                },
+                &owner,
+                None,
+            )?;
+            let id = turn.conversation.unwrap();
+            histories.push((
+                id.clone(),
+                serde_json::to_value(app.conversation(&owner, &id)?).unwrap(),
+            ));
+        }
+        // A thread has one caller-owned transcript, independent of the agent selected.
+        assert_eq!(histories[0].0, histories[1].0);
+        histories.remove(0);
+        (
+            serde_json::to_value(app.graph_run("review-pending")?).unwrap(),
+            histories,
+        )
+    };
+    vars.insert("AGENT360_EXAMPLE_MODEL_PROVIDER".into(), "fixture".into());
+    for _ in 0..2 {
+        definition()?.run_with(
+            vec![
+                "start-cli".into(),
+                "inspect".into(),
+                "review-pending".into(),
+            ],
+            &vars,
+            SettingOverrides::default(),
+        )?;
+        let services = legacy()?;
+        let slack = SlackWebDelivery::new(
+            services.slack_store.clone().unwrap(),
+            APPLICATION_KEY,
+            SLACK,
+            FIXTURE_WORKSPACE,
+            ["xoxb", "synthetic"].join("-"),
+        )?;
+        assert!(matches!(
+            slack.reply_status("receipt")?,
+            Some(SlackReplyStatus::Sent)
+        ));
+        let app = open(services)?;
+        assert_eq!(
+            serde_json::to_value(app.graph_run("review-pending")?).unwrap(),
+            expected
+        );
+        for (id, history) in &histories {
+            assert_eq!(
+                &serde_json::to_value(app.conversation(&owner, id)?).unwrap(),
+                history
+            );
+            assert!(
+                app.conversation(&VerifiedCaller::new("other")?, id)
+                    .is_err()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn selected_agent_history_survives_distinct_store_restart() -> Result<()> {
+    use agent360_sdk::{ModelRequest, ModelResponse, ModelResult, SqliteStore};
+    use std::sync::Mutex;
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<String>>);
+    impl ModelProvider for Capture {
+        fn complete(&self, r: &ModelRequest) -> ModelResult<ModelResponse> {
+            self.0.lock().unwrap().push(
+                r.messages
+                    .iter()
+                    .map(|m| m.text_content())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            Ok(ModelResponse::text(&r.model, "How can I help?"))
+        }
+    }
+    let root = std::env::temp_dir().join(format!("gtm-history-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let capture = Arc::new(Capture::default());
+    let open = || -> Result<_> {
+        let mut host = LaunchConfig::new(Arc::new(SqliteStore::open(root.join("runs"))?));
+        host.conversation_store = Some(Arc::new(SqliteStore::open(root.join("history"))?));
+        host.memory_store = Some(Arc::new(SqliteStore::open(root.join("facts"))?));
+        configure(
+            &mut host,
+            false,
+            Models::Gemini {
+                provider: capture.clone(),
+                model: DEFAULT_GEMINI_MODEL.into(),
+            },
+        )?;
+        Application::from_config(host)
+    };
+    let mut missing = LaunchConfig::new(Arc::new(MemoryRunStore::default()));
+    assert!(configure(&mut missing, false, Models::Fixture).is_err());
+    for (agent, caller, thread, text, expected, excluded) in [
+        (GTM, DEMO_OWNER, "one", "markerAlpha", "", "markerBeta"),
+        (HR, DEMO_OWNER, "one", "markerBeta", "", "markerAlpha"),
+        (HR, DEMO_OWNER, "one", "nextHr", "markerBeta", "markerAlpha"),
+        (
+            GTM,
+            DEMO_OWNER,
+            "one",
+            "nextGtm",
+            "markerAlpha",
+            "markerBeta",
+        ),
+        (GTM, DEMO_OWNER, "two", "differentThread", "", "markerAlpha"),
+        (HR, "different", "one", "differentUser", "", "markerBeta"),
+    ] {
+        let app = open()?;
+        capture.0.lock().unwrap().clear();
+        let turn = app.dispatch(
+            agent360_sdk::IncomingEvent {
+                trigger: USER_MESSAGE.into(),
+                event_id: text.into(),
+                target: Some(agent.into()),
+                surface: Some(WEB.into()),
+                thread: Some(thread.into()),
+                conversation: None,
+                payload: json!(text),
+            },
+            &VerifiedCaller::new(caller)?,
+            None,
+        )?;
+        assert_eq!(turn.run.status, RunStatus::Succeeded);
+        let prompts = capture.0.lock().unwrap().join(" ");
+        assert!(
+            prompts.contains(text) && prompts.contains(expected) && !prompts.contains(excluded),
+            "incorrect selected history for {text}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
     Ok(())
 }

@@ -156,14 +156,35 @@ impl<'a> Environment<'a> {
         self.access(Action::Read)?;
         Ok(self.load::<Deployment>("deploy-v1")?.0)
     }
+    pub fn active(&self) -> Result<Option<Artifact>> {
+        self.access(Action::Read)?;
+        let (_, state) = self.load::<Deployment>("deploy-v1")?;
+        state
+            .active
+            .map(|id| state.artifacts.get(&id).cloned().ok_or_else(unavailable))
+            .transpose()
+    }
     pub fn resolve(&self, run: &str) -> Result<Artifact> {
+        self.resolve_checked(run, |_| true)
+    }
+    /// Validate the selected release before creating a pin for a new run.
+    pub fn resolve_checked(
+        &self,
+        run: &str,
+        compatible: impl FnOnce(&Artifact) -> bool,
+    ) -> Result<Artifact> {
         self.access(Action::Read)?;
         if run.trim().is_empty() {
             return Err(unavailable());
         }
         let (rev, mut state) = self.load::<Deployment>("deploy-v1")?;
         if let Some(digest) = state.runs.get(run) {
-            return state.artifacts.get(digest).cloned().ok_or_else(unavailable);
+            return state
+                .artifacts
+                .get(digest)
+                .filter(|v| compatible(v))
+                .cloned()
+                .ok_or_else(unavailable);
         }
         self.access(Action::Admit)?;
         let digest = state.active.clone().ok_or_else(unavailable)?;
@@ -172,6 +193,9 @@ impl<'a> Environment<'a> {
             .get(&digest)
             .cloned()
             .ok_or_else(unavailable)?;
+        if !compatible(&artifact) {
+            return Err(unavailable());
+        }
         state.runs.insert(run.into(), digest);
         self.write(rev, state)?;
         Ok(artifact)

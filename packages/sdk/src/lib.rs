@@ -18,8 +18,9 @@ pub use agent360_adapters::{CliConfig, RUNS_ROUTE, RunApi, incoming, outgoing, s
 pub use agent360_providers::ApiKey;
 pub use agent360_storage::{MemoryRunStore, PostgresStore, SqliteStore};
 pub use bootstrap::{
-    ApplicationDefinition, Component, IdentityPolicy, LaunchApp, LaunchConfig, LaunchStore,
-    SlackAgent, SlackFixture, StorageCapabilities, StorageServices, api_requirement,
+    Adapter, ApplicationDefinition, Component, IdentityPolicy, LaunchApp, LaunchConfig,
+    LaunchStore, SlackAgent, SlackFixture, StorageCapabilities, StoragePlan, StorageRole,
+    StorageServices, StoreBinding, api_requirement,
 };
 
 extern crate self as agent360_sdk;
@@ -30,6 +31,7 @@ pub use agent360_macros::{
 pub mod authoring;
 pub mod messaging;
 pub mod project;
+pub mod workspace;
 pub use project::{
     ModelProcessor, Project, ProjectAgent, ProjectBindings, ProjectBuilder, ProjectMemory,
     ProjectResource, ProjectSource, ProjectStorage, ProjectTable, ProjectTrigger, ReplyPolicy,

@@ -2,7 +2,7 @@
 
 ## Context
 
-The [catalog scope](../../../packages/core/src/catalog.rs) already includes tenant, project and environment. Storage selection is currently host-driven. Catalog scope alone cannot demonstrate isolation of all runtime data.
+The [catalog scope](../../../../packages/core/src/catalog.rs) already includes tenant, project and environment. Storage selection is currently host-driven. Catalog scope alone cannot demonstrate isolation of all runtime data.
 
 ## Goals / Non-Goals
 
@@ -28,7 +28,7 @@ Expose the same authorized project inventory and resolution logic through Studio
 
 ### Declare storage per project
 
-The current [bootstrap](../../../packages/adapters/src/bootstrap/storage.rs) can inject run, conversation, memory and Slack stores or share one store. GTM currently selects memory, SQLite or PostgreSQL at launch. Preserve these capabilities. Introduce registered storage declarations under each project's `src/agent360_src/storage/`. Project code owns logical stores, role assignments, provider constraints, durability requirements and retention policy. Environment bindings resolve physical endpoints, namespaces and secret references. Actual data, connection strings and credentials stay outside Git and the public manifest.
+The current [bootstrap](../../../../packages/adapters/src/bootstrap/storage.rs) can inject run, conversation, memory and Slack stores or share one store. GTM currently selects memory, SQLite or PostgreSQL at launch. Preserve these capabilities. Introduce registered storage declarations under each project's `src/agent360_src/storage/`. Project code owns logical stores, role assignments, provider constraints, durability requirements and retention policy. Environment bindings resolve physical endpoints, namespaces and secret references. Actual data, connection strings and credentials stay outside Git and the public manifest.
 
 | Fixture project | Declared roles | Acceptance boundary |
 | --- | --- | --- |
@@ -57,9 +57,9 @@ A shared physical database can serve independent memory components. Bind the GTM
 
 ### Resolve project storage and agent resources independently
 
-Use the [SDK declaration](../archive/2026-12-25-standardize-sdk-component-sources/design.md) in each selected root. In the fixture, both `apps/gtm-agents/src/agent360_src/project.rs` and `apps/coding-agents/src/agent360_src/project.rs` can declare a logical store named `primary`. In the actual example the project root is `apps/examples/gtm-agents`. Verify that the selected entry point, application identity and ownership metadata agree. Project discovery reads metadata without instantiating any runtime store.
+Use the [SDK declaration](../2026-12-25-standardize-sdk-component-sources/design.md) in each selected root. In the fixture, both `apps/gtm-agents/src/agent360_src/project.rs` and `apps/coding-agents/src/agent360_src/project.rs` can declare a logical store named `primary`. In the actual example the project root is `apps/examples/gtm-agents`. Verify that the selected entry point, application identity and ownership metadata agree. Project discovery reads metadata without instantiating any runtime store.
 
-The migration starts from [GTM’s capability flags](../../../apps/examples/gtm-agents/src/agent360_src/storage/primary.rs). Replace them with the registered factory and derive flags from its verified capabilities only where legacy interfaces require them. Keep runtime state, application data and derived configuration catalogs logically separate even when backed by the same PostgreSQL installation. The monorepo workspace selects a project. A runtime workspace grants limited artifact access within a selected project and operation.
+The migration starts from [GTM’s capability flags](../../../../apps/examples/gtm-agents/src/agent360_src/storage/primary.rs). Replace them with the registered factory and derive flags from its verified capabilities only where legacy interfaces require them. Keep runtime state, application data and derived configuration catalogs logically separate even when backed by the same PostgreSQL installation. The monorepo workspace selects a project. A runtime workspace grants limited artifact access within a selected project and operation.
 
 ### GTM business data
 
@@ -76,7 +76,7 @@ Provide bounded typed operations and separate grants for definition inspection, 
 
 ### Isolated rendering and cleanup
 
-Build on [artifact isolation](../../specs/agent-workspaces/spec.md) and [job limits](../../specs/sandbox-execution/spec.md). The existing [virtual workspace](../../../packages/adapters/src/isolation/workspace.rs) and [local sandbox](../../../packages/adapters/src/isolation/sandbox.rs) provide separate primitives. Verify each adapter's actual capabilities before binding. Never claim host mounts, durable storage or sandbox support from a descriptor alone.
+Build on [artifact isolation](../../../specs/agent-workspaces/spec.md) and [job limits](../../../specs/sandbox-execution/spec.md). The existing [virtual workspace](../../../../packages/adapters/src/isolation/workspace.rs) and [local sandbox](../../../../packages/adapters/src/isolation/sandbox.rs) provide separate primitives. Verify each adapter's actual capabilities before binding. Never claim host mounts, durable storage or sandbox support from a descriptor alone.
 
 Bind an expiring workspace per authorized operation with a read-only input, an output allowlist, byte and file limits and no access to sibling jobs or repository paths. Use a trusted pinned renderer with CPU, memory and wall-time limits, no outbound network, host mounts, Docker socket, runtime secrets or database connection. Terminate the affected job on timeout or grant revocation and clean up scratch files after cancellation, failure or completion. Keep a validated output under a separately scoped artifact handle and retention policy. Require fresh authorization on retrieval. Test blocked paths, symlinks, output overflow and expiry.
 

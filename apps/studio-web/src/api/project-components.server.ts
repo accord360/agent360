@@ -28,27 +28,35 @@ export function projectComponents(
   items: Item[],
   local: boolean,
   fullCatalog: boolean,
+  target?: import("./workspace.server").ProjectTarget,
 ): ProjectEntry[] | undefined {
-  const root =
-    process.env.AGENT360_COMPONENT_ROOT || process.env.AGENT360_SOURCE_ROOT;
+  const root = target
+    ? process.env.AGENT360_WORKSPACE_ROOT
+    : process.env.AGENT360_COMPONENT_ROOT || process.env.AGENT360_SOURCE_ROOT;
   if (
     !local ||
     !root ||
     app.workspace.tenant !== "local" ||
-    app.workspace.environment !== "development" ||
+    app.workspace.environment !== "development"
+  )
+    return;
+  if (target) {
+    if (
+      !fullCatalog ||
+      app.workspace.project !== target.id ||
+      app.application !== target.application ||
+      !app.sources
+    )
+      return;
+  } else if (
     !["default", process.env.AGENT360_SOURCE_PROJECT].includes(
       app.workspace.project,
-    )
+    ) ||
+    (process.env.AGENT360_SOURCE_PROJECT &&
+      app.application !== process.env.AGENT360_SOURCE_PROJECT)
   )
     return;
-  // With full access the authenticated build supplies the complete catalog.
-  // A read-only bind mount can expose a different link count on Docker Desktop.
-  // Only legacy discovery reads that file. The writer still verifies the checkout.
-  if (
-    process.env.AGENT360_SOURCE_PROJECT &&
-    app.application !== process.env.AGENT360_SOURCE_PROJECT
-  )
-    return;
+  // The authenticated build supplies the complete catalog. Only legacy discovery reads the map.
   const visible = new Map(items.map((item) => [item.key, item]));
   if (
     fullCatalog &&

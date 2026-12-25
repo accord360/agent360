@@ -16,6 +16,8 @@ impl ProgressSink for Capture {
 fn annotated_main_agent_forwards_status_through_context_complete() -> Result<()> {
     let services = StorageServices::shared(Arc::new(MemoryRunStore::default()), false);
     let mut config: LaunchConfig = ApplicationConfig::new(services.run_store);
+    config.conversation_store = services.conversation_store;
+    config.memory_store = services.memory_store;
     configure(&mut config, false, Models::Fixture)?;
     let app = Application::from_config(config)?;
     let capture = Arc::new(Capture::default());

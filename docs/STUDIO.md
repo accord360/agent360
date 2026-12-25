@@ -278,6 +278,16 @@ Select a section and kind, then search for a source path. Opening a source
 and returning preserves the filters. Shared steps show their workflow uses.
 Only the authorized checkout determines whether a file can be edited.
 
+For [multiple SDK projects](WORKSPACE_STORAGE.md), configure a trusted CLI,
+workspace root, project grants and per-project loopback connections. Choose a
+project at sign-in. Switch project signs out of the previous harness. Saved
+drafts remain scoped to their original project. Select **Storage** to inspect
+the running build's logical roles, permitted adapters, retention and activation
+status. **Data tables** shows schema readiness, dependencies and migration
+impact. These views expose no business rows or connection settings. A source
+review can update Rust declarations. Schema provisioning is a separate host
+operation.
+
 
 New [typed SDK projects](AUTHORING.md#generate-and-check-source-ownership)
 generate their version 2 map from the validated project. The optional

@@ -136,7 +136,8 @@ function selectedTab(
   if (tab === "tools" && detail.component.kind === "agent") return "Tools";
   if (tab === "surfaces" && detail.component.kind === "agent")
     return "Surfaces";
-  if (tab === "source" && (rights.source_sync || rights.checkout)) return "Source";
+  if (tab === "source" && (rights.source_sync || rights.checkout))
+    return "Source";
   if (tab === "test") return "Test";
   if (tab === "versions") return "Versions";
   if (tab === "references") return "References";
@@ -164,7 +165,7 @@ function useWorkspace() {
 
   const [checkingSession, setCheckingSession] = useState(true);
   const [connections, setConnections] = useState<
-    { key: string; name: string }[]
+    { key: string; name: string; project?: boolean }[]
   >([]);
   const [connection, setConnection] = useState("default");
   const [managed, setManaged] = useState<Discovery>();
@@ -427,9 +428,15 @@ function useWorkspace() {
     },
   });
   useEffect(() => {
-    void api<{ key: string; name: string }[]>({ action: "connections" })
+    void api<{ key: string; name: string; project?: boolean }[]>({
+      action: "connections",
+    })
       .then((list) => {
         setConnections(list);
+        if (list.some((c) => c.project)) {
+          setConnection(list.length === 1 ? list[0].key : "");
+          return;
+        }
         const saved = localStorage.getItem("studio.connection");
         if (saved && list.some((c) => c.key === saved)) setConnection(saved);
       })
@@ -456,7 +463,8 @@ function useWorkspace() {
             const token = new FormData(e.currentTarget).get("token") as string;
             void run(async () => {
               await api({ action: "connect", token, key: connection });
-              localStorage.setItem("studio.connection", connection);
+              if (!connections[0]?.project)
+                localStorage.setItem("studio.connection", connection);
               await refresh();
             });
           }}
@@ -465,9 +473,11 @@ function useWorkspace() {
           <h1>Connect to your application</h1>
           {connections.length > 0 && (
             <RegistryChoice
-              label="Server"
+              label={connections[0]?.project ? "Project" : "Server"}
               required
-              placeholder="Choose server"
+              placeholder={
+                connections[0]?.project ? "Choose project" : "Choose server"
+              }
               options={connections}
               value={connection}
               change={setConnection}
@@ -654,6 +664,10 @@ function useWorkspace() {
                     sequence.current++;
                     await api({ action: "disconnect" });
 
+                    if (connections[0]?.project) {
+                      window.location.replace("/");
+                      return;
+                    }
                     setCatalog(undefined);
                     setDetail(undefined);
                     setVersions([]);
@@ -673,7 +687,11 @@ function useWorkspace() {
               }}
             >
               <LogOut size={15} />{" "}
-              {connections.length > 1 ? "Switch server" : "Disconnect"}
+              {connections[0]?.project
+                ? "Switch project"
+                : connections.length > 1
+                  ? "Switch server"
+                  : "Disconnect"}
             </Button>
           </>
         }

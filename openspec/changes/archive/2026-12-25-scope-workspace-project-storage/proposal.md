@@ -25,4 +25,4 @@ None. Existing behavior remains available to unlinked applications.
 
 SDK storage factories, agent memory bindings, GTM startup, launcher lifecycle, CLI, Studio picker, storage editor and isolation fixtures. The SDK component change defines independent typed exports. This change connects them to the selected environment.
 
-**Depends on** — [SDK component sources](../archive/2026-12-25-standardize-sdk-component-sources/proposal.md)
+**Depends on** — [SDK component sources](../2026-12-25-standardize-sdk-component-sources/proposal.md)

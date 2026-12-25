@@ -74,6 +74,7 @@ export type Detail = {
   component: Component;
 };
 export type App = {
+  storage?: { durable: boolean; ready_tables: string[] } | null;
   sources?: import("./checkout").Sources;
   build?: string | null;
   server?: string;

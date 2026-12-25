@@ -101,7 +101,7 @@ function project(t) {
       apply: () => request(key, "apply", config, result.ticket),
     };
   }
-  return { base, actor, request, review, git };
+  return { base, actor, request, review, git, writer, root };
 }
 const starter = process.env.AGENT360_TEST_STARTER;
 const suite = compiled && !starter ? test : test.skip;
@@ -236,12 +236,17 @@ suite(
       ],
     }));
     assert.equal(restore.diff.length, 2);
-    assert.throws(() =>
-      review(
-        "storage/primary",
-        edit((s) => s + "\n"),
-      ),
+    const storage = review(
+      "storage/primary",
+      edit((s) => s.replace("seconds: 900", "seconds: 600")),
     );
+    assert.equal(storage.diff.length, 1);
+    const schema = review(
+      "table/leads",
+      edit((s) => s.replace("pub company:", "pub company_name:")),
+    );
+    assert.equal(schema.diff.length, 1);
+    assert.equal(schema.diff[0].path, "demo/src/agent360_src/tables/leads.rs");
     assert.throws(() =>
       review(
         "agent/gtm",
@@ -419,5 +424,84 @@ suite(
       } else plan.apply();
       assert.equal(git("diff", "--name-only").trim(), "demo/" + file.path);
     }
+  },
+);
+
+suite(
+  "workspace review scopes storage policy edits, tickets and drafts to one project",
+  (t) => {
+    const { root, base, git, request, review, actor, writer } = project(t);
+    const manifest = root + "/agent360.workspace.toml";
+    const toml =
+      "version=1\n" +
+      ["gtm", "coding"]
+        .map(
+          (id, i) =>
+            '[[projects]]\nid="' +
+            id +
+            '"\nroot="' +
+            (i ? "coding" : "demo") +
+            '"\napplication="' +
+            actor.application +
+            '"\n',
+        )
+        .join("");
+    writeFileSync(manifest, toml);
+    cpSync(base, root + "/coding", { recursive: true });
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "workspace",
+    );
+    writer.bindings = ["gtm", "coding"].map((project, i) => ({
+      ...writer.bindings[0],
+      project,
+      workspace: true,
+      directory: i ? "coding" : "demo",
+    }));
+    const select = (project) =>
+      Object.assign(actor, {
+        project,
+        directory: project === "gtm" ? "demo" : "coding",
+        revision: createHash("sha256").update(toml).digest("hex"),
+        session: project,
+      });
+    const key = "storage/primary";
+    const change = ([file]) => ({
+      edits: [
+        {
+          id: file.id,
+          next: file.text.replace("seconds: 900", "seconds: 720"),
+        },
+      ],
+    });
+    select("gtm");
+    const old = review(key, change);
+    select("coding");
+    assert.equal(request(key).draft, undefined);
+    const plan = review(key, change);
+    assert.throws(() => old.apply());
+    assert.deepEqual(
+      plan.diff.map((d) => d.path),
+      ["coding/src/agent360_src/storage/primary.rs"],
+    );
+    writeFileSync(manifest, toml + "# stale\n");
+    assert.throws(() => plan.apply());
+    writeFileSync(manifest, toml);
+    const fresh = review(key, change);
+    fresh.apply();
+    assert.equal(
+      git("diff", "--name-only").trim(),
+      "coding/src/agent360_src/storage/primary.rs",
+    );
+    select("gtm");
+    assert.ok(request(key).draft);
+    actor.directory = "coding";
+    assert.throws(() => request(key));
   },
 );
