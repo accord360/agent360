@@ -25,18 +25,18 @@ None. Existing behavior remains available to unlinked applications.
 
 Trusted build and deployment services, startup policy, migration tools and integrated acceptance tests.
 
-**Depends on** — [Settings from Git](../derive-settings-from-git/proposal.md), [Remote Git reviews](../submit-studio-git-reviews/proposal.md), [Run identity and rollback](../pin-run-release-identity/proposal.md)
+**Depends on** — [Settings from Git](../archive/2026-12-25-derive-settings-from-git/proposal.md), [Remote Git reviews](../submit-studio-git-reviews/proposal.md), [Run identity and rollback](../pin-run-release-identity/proposal.md)
 
 ## Implementation order
 
-The local GTM prompt round trip is complete. Step 2 completed the typed SDK declaration, GTM migration and Studio grouping. Step 3 completed workspace selection and project storage. Continue with settings from Git in step 4. Each row owns its own requirements, design and checklist. The last row is the original change, narrowed to rollout and end-to-end verification. The previous 42 task numbers are included for traceability. Task totals include the new project and reporting checks. The final column preserves the original planning references only.
+The local GTM prompt round trip is complete. Step 2 completed the typed SDK declaration, GTM migration and Studio grouping. Step 3 completed workspace selection and project storage. Step 4 completed Git-derived settings and snapshot comparisons. Continue with Studio project connections in step 5. Each row owns its own requirements, design and checklist. The last row is the original change, narrowed to rollout and end-to-end verification. The previous 42 task numbers are included for traceability. Task totals include the new project and reporting checks. The final column preserves the original planning references only.
 
 | Order | Change | Depends on | Tasks | Previous task IDs |
 | --- | --- | --- | --- | --- |
 | 1 | [Local Studio edits](../archive/2026-12-25-edit-studio-projects-locally/proposal.md) · [Tasks](../archive/2026-12-25-edit-studio-projects-locally/tasks.md) | Completed | 10 | 1.1, 1.2, 1.3, 1.5, 2.2, 2.3, 2.4, 2.7, 2.5, 2.6 |
 | 2 | [SDK component sources](../archive/2026-12-25-standardize-sdk-component-sources/proposal.md) · [Tasks](../archive/2026-12-25-standardize-sdk-component-sources/tasks.md) | Completed | 22 | 1.4, 2.1, 2.8, 2.9 |
 | 3 | [Workspace selection and storage](../archive/2026-12-25-scope-workspace-project-storage/proposal.md) · [Tasks](../archive/2026-12-25-scope-workspace-project-storage/tasks.md) | Completed | 13 | 1.6, 1.7, 2.10, 4.10, 6.5 |
-| 4 | [Settings from Git](../derive-settings-from-git/proposal.md) · [Tasks](../derive-settings-from-git/tasks.md) | 3 | 8 | 4.1, 4.7, 4.9 |
+| 4 | [Settings from Git](../archive/2026-12-25-derive-settings-from-git/proposal.md) · [Tasks](../archive/2026-12-25-derive-settings-from-git/tasks.md) | Completed | 8 | 4.1, 4.7, 4.9 |
 | 5 | [Studio project connections](../connect-studio-project-sources/proposal.md) · [Tasks](../connect-studio-project-sources/tasks.md) | 3 | 11 | New source connection scope |
 | 6 | [Remote Git reviews](../submit-studio-git-reviews/proposal.md) · [Tasks](../submit-studio-git-reviews/tasks.md) | 5 | 7 | 3.1, 3.2, 3.3, 3.4, 3.5 |
 | 7 | [Run identity and rollback](../pin-run-release-identity/proposal.md) · [Tasks](../pin-run-release-identity/tasks.md) | 4 | 9 | 5.1, 5.2, 5.3, 5.4, 4.8, 5.5, 6.3 |

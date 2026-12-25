@@ -61,7 +61,7 @@ A trusted build service binds the repository ID, project path, object format and
 
 ### Authorize activation against the verified settings
 
-Consume the [settings snapshot](../derive-settings-from-git/design.md) and [run identity](../pin-run-release-identity/design.md) contracts. Validate the build, its complete catalog, eligible storage bindings and worker readiness before calling the guarded activation operation. Store the new active release, its snapshot reference and the audit decision atomically. Leave the previous release serving on failure. An approval or merge event alone never activates a deployment.
+Consume the [settings snapshot](../archive/2026-12-25-derive-settings-from-git/design.md) and [run identity](../pin-run-release-identity/design.md) contracts. Validate the build, its complete catalog, eligible storage bindings and worker readiness before calling the guarded activation operation. Store the new active release, its snapshot reference and the audit decision atomically. Leave the previous release serving on failure. An approval or merge event alone never activates a deployment.
 
 In a linked project, publication in the existing Studio configuration contract means activation of a verified release. Restore creates a reviewed source change for a permanent revision. Emergency rollback is an authorized activation of a retained release. Unlinked projects retain the existing direct publication and local sync paths.
 
