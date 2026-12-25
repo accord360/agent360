@@ -9,6 +9,29 @@ set `.short_term_memory(8)` before build, then retain the same
 `let mut chat = agent.chat()?;` across calls to `chat.prompt(text).await?`.
 Each new chat is isolated. Use a Tokio runtime for either path.
 
+## Registration and schema checks
+
+Use `ApplicationBuilder::into_config()` followed by `config.validate_manifest()`
+to collect top-level key diagnostics before starting a host. See the
+[registry example](../packages/sdk/examples/registry.rs). The configuration
+is the project manifest. The check keeps exact names, rejects whitespace-only
+keys and reports duplicate executable or tool declarations. Host construction
+also performs this check and validates graph and attached tool contracts.
+
+For equivalent Rust types, `#[tool]` and `inferred_tool` share the
+`component_metadata` generator. It derives input schemas for deserialization
+and output schemas for serialization. Round-trip full `ComponentMetadata` as
+JSON in trusted authoring tools. The [scoped discovery API](API.md#scoped-registration-discovery)
+exposes only structural fields. Schemas describe the Rust declaration and do
+not provide a separate runtime JSON Schema validator.
+
+A tool may be attached to several agents and also registered once globally.
+Each agent may attach its name only once. The same key must have identical
+input schema JSON and agree on all declared output schemas. A legacy tool
+can omit its output schema. Registration checks compare JSON values, not
+semantic equivalence between differently expressed schemas. An attachment
+does not register a global invocation target or grant execution rights.
+
 ## Sequential workflows
 
 Start with a typed entry and attach each step in execution order. The compiler

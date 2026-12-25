@@ -111,7 +111,8 @@ shows both modes and Compose.
 The default fixture still needs no credentials. OpenAI, Anthropic and Gemini
 implement the common synchronous model interface; see [PROVIDERS.md](PROVIDERS.md)
 for configuration, inference controls, source migration and offline acceptance.
-Token streaming, forced interruption of custom code, distributed leases/workers and the managed
+Custom providers can implement [native deltas](PROVIDERS.md#native-provider-deltas).
+Built-in HTTP token streaming, forced interruption of custom code, distributed leases/workers and the managed
 control plane are not implemented. SSE streams committed execution events plus separate transient agent-status
 frames during live chat. Slack uses native thinking status with separate final answers; CLI activity uses stderr; see [PROVIDERS.md](PROVIDERS.md#visible-activity-during-chat). Process tasks
 are trusted code, not a sandbox. External effects require application-enforced

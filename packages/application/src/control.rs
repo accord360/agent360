@@ -38,6 +38,7 @@ impl<S: RunStore> Application<'_, S> {
         if run.context.caller != caller.id() && !self.settings.operators.contains(caller.id()) {
             return Err(Error("run not found in caller scope".into()));
         }
+        self.authorize(caller, crate::Operation::CancelRun(id.into()))?;
         if run.context.parent_run.is_some() {
             return Err(Error("cancel the root run instead of a child".into()));
         }

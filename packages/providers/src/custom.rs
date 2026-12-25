@@ -60,7 +60,21 @@ where
         self.descriptor.clone()
     }
 
+    fn capabilities(&self, model: &str) -> ModelCapabilities {
+        let mut caps =
+            ModelCapabilities::declared(self.descriptor(), env!("CARGO_PKG_VERSION"), model);
+        if !self.descriptor.tool_calls {
+            caps.tool_calls = ModelSupport::Unsupported;
+        }
+        if !self.descriptor.text {
+            caps.text = ModelSupport::Unsupported;
+        }
+        caps.streaming = ModelSupport::Unsupported;
+        caps.image_input = ModelSupport::Unsupported;
+        caps
+    }
     fn complete(&self, request: &ModelRequest) -> ModelResult<ModelResponse> {
+        self.preflight(request)?;
         let id = self.descriptor.id;
         crate::common::validate(request, id)?;
         let options = &request.options;

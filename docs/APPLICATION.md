@@ -300,8 +300,8 @@ Model usage/cost metrics, cross-process export, GPU/host resources, queue-depth
 gauges and full distributed worker tracing are not implemented.
 
 The fixture model remains deterministic. Live providers and cooperative run control
-now have initial implementations; see [run control](RUN_CONTROL.md). Model-token
-streaming, forced custom-code interruption, Studio UI and managed production execution remain future work.
+now have initial implementations; see [run control](RUN_CONTROL.md). See [native provider deltas](PROVIDERS.md#native-provider-deltas) for the optional SDK contract.
+Built-in HTTP token streaming, forced custom-code interruption and managed production execution remain future work.
 See the [archived design](../openspec/changes/archive/2026-12-20-agent-platform-foundation/design.md)
 and [development checks](DEVELOPMENT.md).
 

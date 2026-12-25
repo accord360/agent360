@@ -359,3 +359,112 @@ fn constructor_and_compatibility_macro_keep_policy_on_the_agent() {
             .is_empty()
     );
 }
+
+#[test]
+fn registry_schema_matches_builder_and_macro_and_round_trips() -> Result<()> {
+    use agent360_sdk::{ComponentDescriptor, ComponentMetadata, DiscoveryScope, inferred_tool};
+    let metadata = double::metadata();
+    let round_trip: ComponentMetadata =
+        serde_json::from_value(serde_json::to_value(&metadata).unwrap()).unwrap();
+    assert_eq!(round_trip, metadata);
+    let builder = inferred_tool("double", &metadata.description, double);
+    let declaration = double::register();
+    for (_, tool) in [&builder, &declaration] {
+        assert_eq!(tool.definition().input_schema, metadata.input_schema);
+        assert_eq!(tool.output_schema().as_ref(), Some(&metadata.output_schema));
+    }
+    let mut config = ApplicationConfig::new(MemoryRunStore::default());
+    config.agents.push(assistant::register(agent_options()));
+    config.tools.push(builder);
+    assert!(config.validate_manifest().is_empty());
+    let app = Application::from_config(config)?;
+    let view = app.registry(DiscoveryScope::All);
+    let descriptor = view.resolve("tool/double")?;
+    assert_eq!(view.list().filter(|entry| entry.id == "double").count(), 1);
+    assert_eq!(
+        descriptor.input_schema.as_ref().unwrap()["properties"]["value"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        descriptor.output_schema.as_ref().unwrap()["properties"]["doubled"]["type"],
+        "integer"
+    );
+    let round_trip: ComponentDescriptor =
+        serde_json::from_value(serde_json::to_value(descriptor).unwrap()).unwrap();
+    assert_eq!(&round_trip, descriptor);
+    Ok(())
+}
+
+#[test]
+fn registry_rejects_duplicate_manifest_and_conflicting_contracts_without_partial_registration()
+-> Result<()> {
+    use agent360_sdk::{DiscoveryScope, inferred_tool};
+    let mut config = ApplicationConfig::new(MemoryRunStore::default());
+    config
+        .tools
+        .extend([double::register(), double::register()]);
+    config.agents.extend([
+        assistant::register(agent_options()),
+        assistant::register(agent_options()),
+    ]);
+    let errors = config.validate_manifest();
+    assert_eq!(errors.len(), 2);
+    assert!(errors[0].0.contains("agent/assistant"));
+    assert!(errors[1].0.contains("tool/double"));
+    assert!(Application::from_config(config).is_err());
+
+    let mut app = Application::new(MemoryRunStore::default());
+    app.register_tool("double", double::register().1)?;
+    let conflicting = inferred_tool("double", "different output", |_: Request| Ok(false));
+    let first = inferred_tool("first", "staged", |x: u32| Ok(x));
+    assert!(
+        app.register_owned_agent(
+            "failed",
+            Agent::new("failed", "test", "fixture"),
+            Arc::new(Provider),
+            vec![first.1, conflicting.1]
+        )
+        .is_err()
+    );
+    let view = app.registry(DiscoveryScope::All);
+    assert_eq!(view.list().len(), 1);
+    assert!(view.resolve("agent/failed").is_err());
+    assert!(view.resolve("tool/first").is_err());
+    assert_eq!(
+        app.tool("double")?.invoke(json!({"value":3}))?,
+        json!({"doubled":6})
+    );
+    Ok(())
+}
+
+#[test]
+fn registry_exposes_only_structural_tool_metadata() -> Result<()> {
+    use agent360_sdk::{DiscoveryScope, named_tool};
+    let mut app = Application::new(MemoryRunStore::default());
+    let (_, tool) = named_tool(
+        "lookup",
+        "private annotation",
+        json!({
+            "type":"object",
+            "properties":{"field":{"type":"string","default":"private default","examples":["private example"]}},
+            "required":["field"]
+        }),
+        |input: serde_json::Value| Ok(input),
+    );
+    app.register_tool("lookup", tool)?;
+    let view = app.registry(DiscoveryScope::All);
+    let descriptor = view.resolve("tool/lookup")?;
+    assert_eq!(
+        descriptor.input_schema,
+        Some(json!({
+            "type":"object","properties":{"field":{"type":"string"}},"required":["field"]
+        }))
+    );
+    assert!(descriptor.output_schema.is_none());
+    assert!(
+        !serde_json::to_string(descriptor)
+            .unwrap()
+            .contains("private")
+    );
+    Ok(())
+}

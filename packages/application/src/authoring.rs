@@ -53,15 +53,20 @@ where
     O: Serialize + schemars::JsonSchema + 'static,
     F: Fn(I) -> Result<O> + Send + Sync + 'static,
 {
-    let generator = schemars::SchemaGenerator::default();
-    let input = generator.into_root_schema_for::<I>().to_value();
-    let output = schemars::generate::SchemaSettings::default()
-        .with(|settings| settings.contract = schemars::generate::Contract::Serialize)
-        .into_generator()
-        .into_root_schema_for::<O>()
-        .to_value();
-    let (key, tool) = named_tool(key, description, input, handler);
-    (key, Arc::new(ToolSchema { tool, output }))
+    let metadata = crate::function_authoring::component_metadata::<I, O>(key, description);
+    let (key, tool) = named_tool(
+        metadata.name,
+        metadata.description,
+        metadata.input_schema,
+        handler,
+    );
+    (
+        key,
+        Arc::new(ToolSchema {
+            tool,
+            output: metadata.output_schema,
+        }),
+    )
 }
 
 struct ToolSchema {
@@ -90,5 +95,52 @@ impl Tool for ToolSchema {
 
     fn invoke(&self, arguments: serde_json::Value) -> Result<serde_json::Value> {
         self.tool.invoke(arguments)
+    }
+}
+
+impl<S> crate::ApplicationConfig<'_, S> {
+    /// Inspect top-level declaration keys without invoking handlers, contacting
+    /// providers or opening a host. Registration still validates graph and tool contracts.
+    pub fn validate_manifest(&self) -> Vec<crate::Error> {
+        use crate::RegistryKind;
+        use std::collections::BTreeSet;
+        let mut diagnostics = Vec::new();
+        let mut executables = BTreeSet::new();
+        let mut tools = BTreeSet::new();
+        let declarations = self
+            .agents
+            .iter()
+            .map(|a| (RegistryKind::Agent, a.key()))
+            .chain(
+                self.executors
+                    .iter()
+                    .map(|(key, _)| (RegistryKind::Executor, key.as_str())),
+            )
+            .chain(
+                self.workflows
+                    .iter()
+                    .map(|(key, _)| (RegistryKind::Workflow, key.as_str())),
+            )
+            .chain(
+                self.tools
+                    .iter()
+                    .map(|(key, _)| (RegistryKind::Tool, key.as_str())),
+            );
+        for (kind, id) in declarations {
+            let keys = if kind == RegistryKind::Tool {
+                &mut tools
+            } else {
+                &mut executables
+            };
+            if id.trim().is_empty() {
+                diagnostics.push(crate::Error(format!("blank registration key for {kind:?}")));
+            } else if !keys.insert(id) {
+                diagnostics.push(crate::Error(format!(
+                    "duplicate registration: {}",
+                    kind.key(id)
+                )));
+            }
+        }
+        diagnostics
     }
 }

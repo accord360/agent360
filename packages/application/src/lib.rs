@@ -1,9 +1,15 @@
 //! Application registry and convenience facade for default-executor authoring.
 //! Custom executor authors can depend on agent360-core without this crate.
 pub use agent360_core::{Error, Executor, ModelProvider, Result, Tool, ToolDefinition, TypedTool};
+pub use agent360_core::{TurnFinishReason, TurnInput, TurnLimits, TurnOutcome};
 mod agent_schema;
 pub mod messaging;
 mod model_loop;
+mod tool_registry;
+pub use agent360_core::{Frame, Processor, ProcessorDecision, Processors, Stage};
+pub use agent360_core::{ToolApproval, ToolCall, ToolPolicy, ToolReceipt, ToolRequest};
+pub use dispatch::LoopPolicy;
+pub use tool_registry::{AuthorizedCall, ToolRegistry};
 mod step_schema;
 mod studio_test;
 pub use model_loop::{
@@ -58,3 +64,9 @@ mod message_agent;
 pub use message_agent::MessageAgent;
 mod catalog;
 pub use agent360_core::catalog::{Descriptor, Draft, Snapshot, Workspace};
+
+mod registry;
+pub use agent360_core::catalog::{ComponentDescriptor, RegistryKind};
+pub use registry::{DiscoveryScope, Registry};
+
+pub use agent360_core::{AccessRequest, Authorizer, Grant, Operation};

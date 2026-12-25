@@ -59,3 +59,10 @@ root API rather than define separate component inventories or run stores.
 #### Scenario: Runnable GTM agents application
 - **WHEN** a developer runs the gtm-agents example app without credentials
 - **THEN** it lists a named GTM agent and custom executor and demonstrates direct invocation and tracked runs through one application root using an offline qualification fixture
+
+### Requirement: Scoped discovery
+The system SHALL expose versioned descriptors only for authorized keys.
+
+#### Scenario: A principal lists a registry containing a hidden agent
+- **WHEN** a principal lists a registry containing a hidden agent
+- **THEN** only visible descriptors appear and hidden lookup matches an unknown key

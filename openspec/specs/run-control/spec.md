@@ -38,3 +38,10 @@ API/CLI SHALL expose authorized run cancellation; live SSE SHALL identify the ru
 #### Scenario: Retried old Stop
 - **WHEN** the same Stop event is delivered after a new turn begins
 - **THEN** only previously snapshotted run IDs are targeted
+
+### Requirement: Revocable grants
+The system SHALL bind grants to principal, action, resource and expiry and recheck each mutation and subscription emission.
+
+#### Scenario: A viewer loses access during an open subscription
+- **WHEN** a viewer loses access during an open subscription
+- **THEN** the stream closes before the next payload and subsequent commands are denied

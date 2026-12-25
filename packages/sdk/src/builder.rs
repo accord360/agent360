@@ -21,7 +21,20 @@ impl Model {
         }
     }
     pub fn options(mut self, options: GenerationOptions) -> Self {
+        let required = std::mem::take(&mut self.options.required_operations);
         self.options = options;
+        for operation in required {
+            self = self.require(operation);
+        }
+        self
+    }
+    pub fn capabilities(&self) -> ModelCapabilities {
+        self.provider.capabilities(&self.id)
+    }
+    pub fn require(mut self, operation: ModelOperation) -> Self {
+        if !self.options.required_operations.contains(&operation) {
+            self.options.required_operations.push(operation);
+        }
         self
     }
     pub fn temperature(mut self, value: f64) -> Self {
@@ -109,6 +122,19 @@ impl AgentBuilder {
             .extend(ids.into_iter().map(Into::into));
         self
     }
+    /// Set ceilings for each default-loop turn, including hosted chat.
+    pub fn turn_limits(mut self, limits: TurnLimits) -> Self {
+        self.agent.policy.execution.limits = limits;
+        self
+    }
+    pub fn processor(mut self, processor: impl Processor + 'static) -> Self {
+        self.agent.policy.execution.processors.push(processor);
+        self
+    }
+    pub fn tool_policy(mut self, policy: ToolPolicy) -> Self {
+        self.agent.policy.execution.tools = policy;
+        self
+    }
     pub fn max_model_calls(mut self, max: usize) -> Self {
         self.agent.max_model_calls = max;
         self
@@ -159,6 +185,9 @@ impl AgentBuilder {
                 return Err(Error("blank or duplicate tool name".into()));
             }
         }
+        model
+            .capabilities()
+            .require(&model.options.required_operations)?;
         self.agent.model = model.id;
         self.agent.model_options = Box::new(model.options);
         Ok(BuiltAgent {
@@ -205,22 +234,24 @@ impl BuiltAgent {
         input: impl Into<String>,
         control: ExecutionControl,
     ) -> Result<String> {
+        self.turn(
+            TurnInput::new(input).with_control(control),
+            TurnLimits::default(),
+        )
+        .await?
+        .result
+    }
+    /// Execution errors are part of the outcome. Scheduling and binding errors are outer errors.
+    pub async fn turn(&self, input: TurnInput, limits: TurnLimits) -> Result<TurnOutcome> {
         if !matches!(self.agent.policy.strategy, AgentStrategy::DefaultLoop) {
             return Err(Error(
                 "routing and workflow strategies require an application".into(),
             ));
         }
         let this = self.clone();
-        let input = input.into();
         blocking(move || {
             let tools: Vec<_> = this.tools.iter().map(Arc::as_ref).collect();
-            AgentLoop::new(&this.agent, this.provider.as_ref(), &tools).execute_with_context(
-                &input,
-                &Invocation {
-                    control: Some(control),
-                    ..Default::default()
-                },
-            )
+            Ok(AgentLoop::new(&this.agent, this.provider.as_ref(), &tools).turn(input, limits))
         })
         .await
     }

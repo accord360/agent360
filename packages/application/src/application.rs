@@ -2,7 +2,7 @@
 use crate::{Agent, execute};
 use agent360_core::{Error, Executor, ModelProvider, Result, RunRecord, RunStore, Tool};
 use agent360_runtime::Runtime;
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComponentKind {
@@ -29,6 +29,12 @@ struct RegisteredAgent<'a> {
     tools: Vec<&'a dyn Tool>,
 }
 impl Executor for RegisteredAgent<'_> {
+    fn tool_contracts(&self) -> Vec<(agent360_core::ToolDefinition, Option<serde_json::Value>)> {
+        self.tools
+            .iter()
+            .map(|tool| (tool.definition(), tool.output_schema()))
+            .collect()
+    }
     fn tool_definitions(&self) -> Vec<agent360_core::ToolDefinition> {
         self.tools.iter().map(|t| t.definition()).collect()
     }
@@ -87,12 +93,14 @@ pub struct Application<'a, S> {
     pub(crate) recovery: BTreeMap<(String, String), crate::Graph>,
     pub(crate) generation_only: BTreeMap<String, crate::Graph>,
     pub(crate) workflows: BTreeMap<String, std::sync::Arc<agent360_runtime::graph::Graph>>,
+    pub(crate) tool_contracts: BTreeMap<String, crate::registry::ToolContract>,
     pub(crate) tools: BTreeMap<String, std::sync::Arc<dyn Tool>>,
     pub(crate) providers: BTreeMap<String, std::sync::Arc<dyn ModelProvider>>,
     pub(crate) mcp: BTreeMap<String, std::sync::Arc<dyn agent360_core::McpServer>>,
     pub(crate) delivery_sinks: BTreeMap<String, std::sync::Arc<dyn agent360_core::DeliverySink>>,
     pub(crate) notification_routes: BTreeMap<String, crate::notifications::NotificationRoute>,
     pub(crate) fanout_lock: std::sync::Mutex<()>,
+    pub(crate) authorizer: Option<std::sync::Arc<dyn crate::Authorizer>>,
     pub(crate) settings: crate::RuntimeSettings,
     pub(crate) surfaces: BTreeMap<String, crate::ChatSurface>,
     pub(crate) triggers: BTreeMap<String, crate::Trigger>,
@@ -120,11 +128,13 @@ impl<'a, S: RunStore> Application<'a, S> {
             recovery: BTreeMap::new(),
             generation_only: BTreeMap::new(),
             tools: BTreeMap::new(),
+            tool_contracts: BTreeMap::new(),
             providers: BTreeMap::new(),
             mcp: BTreeMap::new(),
             delivery_sinks: BTreeMap::new(),
             fanout_lock: Default::default(),
             notification_routes: BTreeMap::new(),
+            authorizer: None,
             settings: crate::RuntimeSettings::default(),
             surfaces: BTreeMap::new(),
             triggers: BTreeMap::new(),
@@ -218,26 +228,32 @@ impl<'a, S: RunStore> Application<'a, S> {
         kind: ComponentKind,
         executor: impl Executor + 'a,
     ) -> Result<()> {
-        if self.workflows.contains_key(&key) {
+        if self.workflows.contains_key(&key) || self.components.contains_key(&key) {
             return Err(Error(format!("component already registered: {key}")));
         }
         if key.trim().is_empty() {
             return Err(Error("component key must not be blank".into()));
         }
-        match self.components.entry(key) {
-            Entry::Occupied(entry) => Err(Error(format!(
-                "component already registered: {}",
-                entry.key()
-            ))),
-            Entry::Vacant(entry) => {
-                entry.insert(Component {
-                    kind,
-                    agent: None,
-                    executor: Box::new(executor),
-                });
-                Ok(())
-            }
+        if kind == ComponentKind::Agent {
+            self.install_tools(executor.tool_contracts().into_iter().map(|(tool, output)| {
+                (
+                    tool.name,
+                    crate::registry::ToolContract {
+                        input: tool.input_schema,
+                        output,
+                    },
+                )
+            }))?;
         }
+        self.components.insert(
+            key,
+            Component {
+                kind,
+                agent: None,
+                executor: Box::new(executor),
+            },
+        );
+        Ok(())
     }
 
     /// Stable application namespace for adapter-owned state.
@@ -332,6 +348,12 @@ struct OwnedAgent {
     tools: Vec<std::sync::Arc<dyn Tool>>,
 }
 impl Executor for OwnedAgent {
+    fn tool_contracts(&self) -> Vec<(agent360_core::ToolDefinition, Option<serde_json::Value>)> {
+        self.tools
+            .iter()
+            .map(|tool| (tool.definition(), tool.output_schema()))
+            .collect()
+    }
     fn tool_definitions(&self) -> Vec<agent360_core::ToolDefinition> {
         self.tools.iter().map(|t| t.definition()).collect()
     }

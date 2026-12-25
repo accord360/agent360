@@ -52,7 +52,11 @@ impl ModelProvider for OpenAiProvider {
     fn reasoning_capabilities(&self, model: &str) -> ReasoningCapabilities {
         reasoning::capabilities(self.id, model)
     }
+    fn capabilities(&self, model: &str) -> ModelCapabilities {
+        crate::common::capabilities(self.descriptor(), model)
+    }
     fn complete(&self, r: &ModelRequest) -> ModelResult<ModelResponse> {
+        self.preflight(r)?;
         let p = self.id;
         validate(r, p)?;
         let mut messages = vec![];
