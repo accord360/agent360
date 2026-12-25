@@ -2,7 +2,7 @@
 use crate::agent360_src::{
     models::gemini_flash::{DEFAULT_GEMINI_MODEL, GEMINI_PROFILE, Models},
     notifications,
-    project::{STORAGE, project},
+    project::project,
     settings::defaults,
     workflows,
 };
@@ -81,30 +81,63 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
             }
             Ok(trusted_owner.clone())
         });
-    let mut app = ApplicationDefinition::new(APPLICATION_KEY, move |settings, config| {
-        let models = match settings.require(&selected_mode)? {
-            ModelMode::Fixture => Models::Fixture,
-            ModelMode::Gemini => Models::Gemini {
-                provider: Arc::new(agent360_providers::GeminiProvider::new(
-                    agent360_providers::ApiKey::new(settings.require(&selected_key)?.expose())?,
-                )?),
-                model: settings.require(&selected_model)?.clone(),
-            },
-        };
-        configure(
-            config,
-            settings.get(&setting).copied().unwrap_or_default(),
-            models,
-        )?;
-        config.runtime.run_timeout_ms = *settings.require(&selected_timeout)?;
-        Ok(())
-    })
+    use crate::agent360_src::project::ENABLE_QUALIFICATION_REPORT;
+    let image = EnvField::new(
+        "AGENT360_EXAMPLE_REPORT_IMAGE",
+        "Pinned local Python renderer image digest.",
+        |s| {
+            s.strip_prefix("sha256:")
+                .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(|_| s.to_owned())
+        },
+    );
+    let provision = EnvField::new(
+        "AGENT360_EXAMPLE_REPORT_PROVISION",
+        "Authorize initial schema registration for the opted-in report.",
+        |s| s.parse::<bool>().ok(),
+    );
+    let selected_image = image.clone();
+    let initialize = provision.clone();
+    let mut app = ApplicationDefinition::with_resources(
+        APPLICATION_KEY,
+        move |settings, config, services, workspace| {
+            let models = match settings.require(&selected_mode)? {
+                ModelMode::Fixture => Models::Fixture,
+                ModelMode::Gemini => Models::Gemini {
+                    provider: Arc::new(agent360_providers::GeminiProvider::new(
+                        agent360_providers::ApiKey::new(settings.require(&selected_key)?.expose())?,
+                    )?),
+                    model: settings.require(&selected_model)?.clone(),
+                },
+            };
+            let resources = if ENABLE_QUALIFICATION_REPORT {
+                Some(workflows::lead_qualification_report::Resources::deployed(
+                    services,
+                    workspace,
+                    settings.require(&selected_image)?,
+                    settings.get(&initialize).copied().unwrap_or(false),
+                )?)
+            } else {
+                None
+            };
+            configure_runtime(
+                config,
+                resources,
+                settings.get(&setting).copied().unwrap_or_default(),
+                models,
+            )?;
+            config.runtime.run_timeout_ms = *settings.require(&selected_timeout)?;
+            Ok(())
+        },
+    )
     .with_environment_prefix(ENVIRONMENT_PREFIX)
     .with_listen_address(([127, 0, 0, 1], 3600).into())
     .with_identity(identity)
-    // The launcher selects memory/SQLite/PostgreSQL from declared environment settings.
-    .with_storage_capabilities(STORAGE.capabilities)
-    .with_offline_storage(STORAGE.offline)
+    .with_storage_plan(
+        project(&Models::Fixture, false)?
+            .storage_plan()
+            .ok_or_else(|| Error("GTM storage policy is missing".into()))?,
+    )
     .with_demo(demo::run)
     .with_slack(vec![SlackAgent::new(GTM, SLACK)])
     .with_slack_fixture(SlackFixture {
@@ -114,6 +147,12 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
         caller: owner,
         delivery: Arc::new(slack::OfflineDelivery::default()),
     });
+    if ENABLE_QUALIFICATION_REPORT {
+        app.settings()
+            .declare("Report sandbox", &image, Requirement::Required)?;
+        app.settings()
+            .declare("Report tables", &provision, Requirement::Optional)?;
+    }
     app.settings()
         .selector("Model provider", &mode, Requirement::Optional)?;
     app.settings()
@@ -141,15 +180,47 @@ pub(crate) fn compiled_hashes() -> Result<std::collections::BTreeMap<String, Str
         .map_err(|_| Error("invalid compiled source evidence".into()))
 }
 
+#[cfg(test)]
 fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) -> Result<()> {
+    configure_runtime(config, None, require_approval, models)
+}
+fn configure_runtime(
+    config: &mut LaunchConfig,
+    resources: Option<workflows::lead_qualification_report::Resources>,
+    require_approval: bool,
+    models: Models,
+) -> Result<()> {
     let live = matches!(models, Models::Gemini { .. });
     let project = project(&models, require_approval)?;
     let sources = project.compiled_sources(&compiled_hashes()?)?;
-    let mut staged = project.launch_config(config.store.clone())?;
-    staged.conversation_store = config.conversation_store.clone();
-    staged.memory_store = config.memory_store.clone();
+    let reporting = resources.is_some();
+    let project = if let Some(resources) = resources {
+        crate::agent360_src::project::declare_bound(
+            &models,
+            require_approval,
+            true,
+            Some(resources),
+        )?
+    } else {
+        project
+    };
+    let mut staged = project.bind_launch_storage(config)?;
     staged.runtime.source_defaults = defaults::studio()?;
     staged.runtime.studio_tests = crate::agent360_src::settings::inputs::examples();
+    if reporting {
+        staged.runtime.ready_tables.extend(
+            sources
+                .references
+                .get(&format!(
+                    "workflow/{}",
+                    workflows::lead_qualification_report::ID
+                ))
+                .into_iter()
+                .flatten()
+                .filter(|id| id.starts_with("table/"))
+                .cloned(),
+        );
+    }
     staged.runtime.project_sources = Some(sources);
     let base = match (live, require_approval) {
         (true, true) => "gtm-agents-gemini-approval",
@@ -249,14 +320,28 @@ mod compatibility;
 
 /// Keep root .env access local to the example. Do not enable model, Slack or
 /// database credentials as a side effect of connecting Studio.
-pub(crate) fn launch() -> Result<()> {
+pub(crate) fn launch(
+    args: Vec<String>,
+    selected: Option<&agent360_sdk::workspace::Selection>,
+) -> Result<()> {
     use agent360_sdk::settings::{Environment, ProcessEnvironment, SettingOverrides};
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut launch = definition()?;
+    if let Some(target) = selected {
+        launch = launch.with_workspace(agent360_sdk::Workspace {
+            project: target.binding.id.clone(),
+            ..Default::default()
+        });
+    }
     let process = ProcessEnvironment;
     #[cfg(unix)]
     if args.first().is_some_and(|arg| arg == "start-api")
         && std::env::var("AGENT360_GTM_PRIVATE_STUDIO").as_deref() == Ok("1")
     {
+        if selected.is_some() {
+            return Err(Error(
+                "the standalone Studio socket cannot be shared by workspace projects".into(),
+            ));
+        }
         let configured = std::env::var(STUDIO_TOKEN).unwrap_or_default();
         let chat =
             std::env::var("AGENT360_EXAMPLE_TOKEN").unwrap_or_else(|_| DEFAULT_TOKEN.to_owned());
@@ -271,7 +356,7 @@ pub(crate) fn launch() -> Result<()> {
             "custom Studio token active"
         };
         eprintln!("GTM Agents Studio http://127.0.0.1:3000 — {hint}");
-        return definition()?
+        return launch
             .with_studio_socket("/studio-ipc/admin.sock")
             .run_with(
                 args,
@@ -289,14 +374,14 @@ pub(crate) fn launch() -> Result<()> {
                     .parse::<std::net::SocketAddr>()
                     .is_ok_and(|addr| addr.ip().is_loopback())
         });
-    let token = if local && process.get(STUDIO_TOKEN).is_none() {
+    let token = if local && selected.is_none() && process.get(STUDIO_TOKEN).is_none() {
         local_studio_token(
             &std::env::current_dir().map_err(|_| Error("cannot locate workspace".into()))?,
         )?
     } else {
         None
     };
-    definition()?.run_with(
+    launch.run_with(
         args,
         &LocalEnvironment {
             process: &process,

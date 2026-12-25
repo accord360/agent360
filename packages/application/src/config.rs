@@ -9,6 +9,10 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSettings {
+    /// Verified storage capabilities at activation. No physical binding values.
+    pub storage_durable: Option<bool>,
+    /// Table declarations with a compatible schema bound during activation.
+    pub ready_tables: std::collections::BTreeSet<String>,
     /// Optional, validated ownership index from the application build.
     pub project_sources: Option<crate::ProjectSources>,
     /// Root workflow wall-clock budget. None explicitly disables the default deadline.
@@ -27,6 +31,8 @@ impl Default for RuntimeSettings {
     fn default() -> Self {
         Self {
             project_sources: None,
+            storage_durable: None,
+            ready_tables: Default::default(),
             run_timeout_ms: Some(120_000),
             source_defaults: Default::default(),
             studio_tests: Default::default(),
@@ -290,6 +296,10 @@ impl<'a, S: RunStore> Application<'a, S> {
         app.reconcile_catalog()?;
         app.persist_triggered_workflows()?;
         Ok(app)
+    }
+    /// Operator-visible startup evidence. It is not a live database probe.
+    pub fn storage_readiness(&self) -> Option<Value> {
+        self.settings.storage_durable.map(|durable|serde_json::json!({"durable":durable,"ready_tables":self.settings.ready_tables}))
     }
     pub fn configure(&mut self, mut settings: RuntimeSettings) -> Result<()> {
         if settings.application.trim().is_empty() || settings.release.trim().is_empty() {

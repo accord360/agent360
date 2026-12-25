@@ -1,3 +1,5 @@
+import type { App } from "../../api";
+import type { Sources } from "../../api/checkout";
 import { Card, TextField } from "@accord360/ui";
 import { Link, useSearch } from "@tanstack/react-router";
 import { ArrowUpRight, FolderTree, Search } from "lucide-react";
@@ -266,6 +268,100 @@ export function ProjectList({
   );
 }
 
+export function StorageReview({
+  sources,
+  component,
+  storage,
+}: {
+  storage?: App["storage"];
+  sources: Sources;
+  component: string;
+}) {
+  const fields = sources.entries[component]?.schema?.properties;
+
+  const consumers = Object.entries(sources.entries)
+    .filter(([, d]) => d.dependencies.includes(component))
+    .map(([key]) => key);
+  const descriptor = sources.entries[component];
+  if (component.startsWith("table/") && descriptor?.schema) {
+    return (
+      <section className="storage-review" aria-label="Table migration review">
+        <h3>Table schema · version {descriptor.version}</h3>
+        <p>
+          {!storage
+            ? "Schema status unavailable"
+            : storage.ready_tables.includes(component)
+              ? "Schema verified at startup"
+              : "Schema declared only · no active binding"}
+        </p>
+        <p>
+          References {descriptor.dependencies.join(", ") || "no other tables"}
+        </p>
+        <p>Used by {consumers.join(", ") || "no active workflow"}</p>
+        <p>
+          Review required fields and references before migration. Applying a
+          source diff changes no rows or database schema. Deployment verifies
+          compatibility and recovery separately.
+        </p>
+        <details>
+          <summary>Running schema</summary>
+          <pre>{JSON.stringify(descriptor.schema, null, 2)}</pre>
+        </details>
+      </section>
+    );
+  }
+  if (!fields?.roles?.const || !Array.isArray(fields.adapters?.const))
+    return null;
+  const roles = Object.entries(fields.roles.const).filter(
+    ([, value]) => typeof value === "string",
+  );
+  return (
+    <section className="storage-review" aria-label="Storage policy">
+      <h3>Storage policy</h3>
+      <p>
+        {!storage
+          ? "Binding status unavailable"
+          : storage.durable
+            ? "Durable storage verified at startup"
+            : "Volatile storage · changes are lost on restart"}
+      </p>
+      <p>
+        Running build ·{" "}
+        {fields.require_durable?.const
+          ? "Durability required"
+          : "Fixture allowed where authorized"}
+      </p>
+      <dl>
+        {roles.map(([role, id]) => (
+          <div key={role}>
+            <dt>{role}</dt>
+            <dd>{String(id)}</dd>
+          </div>
+        ))}
+        <div>
+          <dt>Allowed adapters</dt>
+          <dd>{fields.adapters.const.join(", ")}</dd>
+        </div>
+        <div>
+          <dt>Artifact retention</dt>
+          <dd>
+            {fields.artifact_retention_seconds?.const ?? "Unspecified"} seconds
+          </dd>
+        </div>
+        <div>
+          <dt>Used by</dt>
+          <dd>{consumers.join(", ") || "No declared consumers"}</dd>
+        </div>
+      </dl>
+      <p>
+        Review affected bindings before deployment. Changing a store or
+        shortening retention may require migration and recovery checks. Applying
+        this diff updates source only. It cannot move or delete stored data.
+      </p>
+    </section>
+  );
+}
+
 export function ProjectBrowser() {
   const { catalog, go, search, error, refresh, setSourceDirty } =
     useSession().editor;
@@ -292,6 +388,14 @@ export function ProjectBrowser() {
         </Link>
         <h2>{component}</h2>
         <Repository rights={catalog.rights} app={catalog.app} selected={key} />
+        {(component.startsWith("storage/") ||
+          component.startsWith("table/")) && (
+          <StorageReview
+            sources={catalog.app.sources}
+            component={component}
+            storage={catalog.app.storage}
+          />
+        )}
         {reason ? (
           <>
             <p>{reason}</p>

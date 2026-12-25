@@ -1,10 +1,12 @@
-//! Typed declarations and strictly in-memory fixtures for project data and offline jobs.
+//! Typed project resources, storage and isolated rendering.
+mod data;
 use super::registry::{Declaration, Definition};
 use crate::{
     Error, Graph, Invocation, JsonSchema, ProjectBuilder, ProjectResource, ProjectSource, Result,
     isolation::{Artifact, Grant, Workspace},
     unix_time_ms,
 };
+pub use data::*;
 use serde_json::{Value, json};
 use std::{any::TypeId, collections::BTreeSet, marker::PhantomData, time::Instant};
 
@@ -53,7 +55,7 @@ pub(super) enum Binding {
     Sandbox(SandboxPolicy),
 }
 
-pub(super) type Factory = fn(&mut ProjectBindings<'_>) -> Result<Graph>;
+pub(super) type Factory = Box<dyn FnOnce(&mut ProjectBindings<'_>) -> Result<Graph>>;
 
 impl ProjectBuilder {
     pub fn table<T: JsonSchema + 'static>(
@@ -63,7 +65,7 @@ impl ProjectBuilder {
     ) -> Self {
         let mut r =
             ProjectResource::new("table", &table.id, source, json!(schemars::schema_for!(T)))
-                .read_only("Table schema changes require migration review");
+                .writer(crate::SourceWriter::Rust);
         if let Some((key, _)) = &table.parent {
             r.references.push(key.clone());
         }
@@ -92,8 +94,12 @@ impl ProjectBuilder {
     }
 
     /// Resolve typed handles during validation, recording exactly the resources requested.
-    pub fn resource_workflow(mut self, factory: Factory, source: ProjectSource) -> Self {
-        self.factories.push((factory, source));
+    pub fn resource_workflow(
+        mut self,
+        factory: impl FnOnce(&mut ProjectBindings<'_>) -> Result<Graph> + 'static,
+        source: ProjectSource,
+    ) -> Self {
+        self.factories.push((Box::new(factory), source));
         self
     }
 }
@@ -163,11 +169,16 @@ impl<'a> ProjectBindings<'a> {
     }
     pub fn table<T: 'static>(&mut self, id: &str) -> Result<TableHandle<T>> {
         let key = format!("table/{id}");
-        if !matches!(self.lookup(&key)?,Binding::Table(ty,_) if *ty==TypeId::of::<T>()) {
+        let Binding::Table(ty, parent) = self.lookup(&key)? else {
+            return Err(denied());
+        };
+        let parent = parent.as_ref().map(|(key, _)| key.clone());
+        if *ty != TypeId::of::<T>() {
             return Err(Error(format!("incompatible row type for {key}")));
         }
         self.used.insert(key);
         Ok(TableHandle {
+            parent,
             project: self.project.into(),
             id: id.into(),
             row: PhantomData,
@@ -204,6 +215,9 @@ impl<'a> ProjectBindings<'a> {
 fn denied() -> Error {
     Error("offline resource unavailable or access denied".into())
 }
+pub fn new_row_id() -> String {
+    opaque_id()
+}
 fn opaque_id() -> String {
     agent360_core::telemetry::TraceContext::fresh().trace_id
 }
@@ -233,6 +247,7 @@ impl Owner {
 
 /// Stage a scoped record. The caller commits related rows together in its operation store.
 pub struct TableHandle<T> {
+    parent: Option<String>,
     project: String,
     id: String,
     row: PhantomData<fn() -> T>,
@@ -296,6 +311,44 @@ fn render_json(input: &str) -> Result<String> {
     serde_json::to_string_pretty(&facts).map_err(|_| denied())
 }
 impl SandboxHandle {
+    /// Never fall back to the offline formatter if the pinned adapter is unavailable.
+    pub fn render_isolated(
+        &self,
+        adapter: &crate::isolation::Sandbox,
+        facts: &Value,
+        authorized: impl Fn() -> bool,
+    ) -> Result<String> {
+        let limits = self.workspace.limits;
+        let input = serde_json::to_string(facts).map_err(|_| denied())?;
+        if input.len() > limits.max_input_bytes || self.policy.network || !authorized() {
+            return Err(denied());
+        }
+        let run = opaque_id();
+        let grant = Grant::issue(&run, unix_time_ms() + limits.ttl_ms, &["read", "sandbox"])?;
+        let mount = Workspace::mount(
+            &run,
+            false,
+            [("input.json".into(), Artifact::File(input))].into(),
+        )?;
+        let rendered = adapter.format_json(
+            &run,
+            &grant,
+            mount.open(&grant, "input.json")?,
+            limits.max_output_bytes,
+            self.policy.timeout_ms,
+            &authorized,
+        )?;
+        let output = Workspace::mount(
+            &run,
+            false,
+            [("report.json".into(), Artifact::File(rendered))].into(),
+        )?;
+        if !authorized() {
+            return Err(denied());
+        }
+        Ok(output.open(&grant, "report.json")?.into())
+    }
+
     /// In-memory contract fixture. No child process, host paths, environment or network.
     pub fn render(&self, ctx: &Invocation, facts: &Value) -> Result<ReportArtifact> {
         let owner = Owner::check(&self.workspace.project, ctx)?;

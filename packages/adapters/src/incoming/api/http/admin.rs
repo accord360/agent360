@@ -112,6 +112,7 @@ pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
 // its Studio gateway or development writer goes offline.
 fn linked() -> bool {
     std::env::var_os("AGENT360_STUDIO_LINKED").is_some()
+        || std::env::var_os("AGENT360_WORKSPACE_ROOT").is_some()
 }
 fn access<S>(
     state: &HttpState<S>,
@@ -176,7 +177,8 @@ async fn application<S: RunStore + 'static>(
     query(move||{
         let s=state.app.snapshot(None)?;
         let sources=if viewer.components.is_none(){state.app.source_manifest()?}else{None};
-        Ok(json!({"sources":sources,"application":state.app.application_name(),"build":option_env!("AGENT360_BUILD_DIGEST"),"workspace":state.app.workspace(),"release":s.release,"generation":s.generation}))
+        let storage=sources.as_ref().and_then(|_|state.app.storage_readiness());
+        Ok(json!({"sources":sources,"storage":storage,"application":state.app.application_name(),"build":option_env!("AGENT360_BUILD_DIGEST"),"workspace":state.app.workspace(),"release":s.release,"generation":s.generation}))
     }).await
 }
 #[derive(Deserialize, Default)]

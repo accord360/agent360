@@ -11,6 +11,7 @@ export async function localSource(
   app: App,
   rights: Rights,
   items: Item[],
+  target?: import("./workspace.server").ProjectTarget,
 ) {
   const origin = new URL(process.env.STUDIO_ORIGIN || "http://127.0.0.1:3612");
   if (
@@ -24,11 +25,16 @@ export async function localSource(
     rights.managed ||
     app.workspace.tenant !== "local" ||
     app.workspace.environment !== "development" ||
-    app.application !== process.env.AGENT360_SOURCE_PROJECT
+    (target
+      ? app.application !== target.application ||
+        app.workspace.project !== target.id
+      : app.application !== process.env.AGENT360_SOURCE_PROJECT)
   )
     throw new Response(null, { status: 403 });
   const caller = {
     ...app.workspace,
+    revision: target?.revision,
+    directory: target?.root,
     application: app.application,
     generation: app.generation,
     actor: rights.viewer,

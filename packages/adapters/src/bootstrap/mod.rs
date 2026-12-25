@@ -3,8 +3,11 @@ use crate::incoming::cli::CliConfig;
 mod command;
 mod constants;
 mod identity;
+mod policy;
+mod scoped;
 mod slack;
 mod storage;
+pub use policy::{Adapter, StoragePlan, StorageRole, StoreBinding};
 
 pub use identity::IdentityPolicy;
 pub use slack::{SlackAgent, SlackFixture};
@@ -37,7 +40,14 @@ use storage::StorageFields;
 pub type LaunchApp = Application<'static, LaunchStore>;
 pub type LaunchConfig = ApplicationConfig<'static, LaunchStore>;
 
-type Configuration = Box<dyn Fn(&ResolvedSettings, &mut LaunchConfig) -> Result<()>>;
+type Configuration = Box<
+    dyn Fn(
+        &ResolvedSettings,
+        &mut LaunchConfig,
+        &StorageServices,
+        &agent360_application::Workspace,
+    ) -> Result<()>,
+>;
 type Demo = Box<dyn Fn(LaunchApp, &VerifiedCaller, &[String]) -> Result<()>>;
 type SelectProfile = Box<dyn Fn(&ResolvedSettings, &mut Profile)>;
 
@@ -91,12 +101,49 @@ pub struct ApplicationDefinition {
     offline_storage: fn() -> Result<agent360_storage::MemoryRunStore>,
     listen: SocketAddr,
     supplied_storage: Option<StorageServices>,
+    storage_plan: Option<StoragePlan>,
+    role_stores: BTreeMap<String, StorageServices>,
+    workspace: agent360_application::Workspace,
 }
 
 impl ApplicationDefinition {
+    pub fn with_storage_plan(mut self, plan: StoragePlan) -> Self {
+        self.storage_plan = Some(plan);
+        self
+    }
+    pub fn with_workspace(mut self, workspace: agent360_application::Workspace) -> Self {
+        self.workspace = workspace;
+        self
+    }
+    /// Bind a non-primary logical store. Duplicate selectors are rejected.
+    pub fn with_role_store(
+        mut self,
+        id: impl Into<String>,
+        services: StorageServices,
+    ) -> Result<Self> {
+        if self.role_stores.insert(id.into(), services).is_some() {
+            return Err(Error("duplicate role store".into()));
+        }
+        Ok(self)
+    }
+
     pub fn new(
         key: impl Into<String>,
         configure: impl Fn(&ResolvedSettings, &mut LaunchConfig) -> Result<()> + 'static,
+    ) -> Self {
+        Self::with_resources(key, move |settings, config, _, _| {
+            configure(settings, config)
+        })
+    }
+    pub fn with_resources(
+        key: impl Into<String>,
+        configure: impl Fn(
+            &ResolvedSettings,
+            &mut LaunchConfig,
+            &StorageServices,
+            &agent360_application::Workspace,
+        ) -> Result<()>
+        + 'static,
     ) -> Self {
         Self {
             #[cfg(unix)]
@@ -116,6 +163,9 @@ impl ApplicationDefinition {
             offline_storage: || Ok(Default::default()),
             listen: DEFAULT_LISTEN,
             supplied_storage: None,
+            storage_plan: None,
+            role_stores: BTreeMap::new(),
+            workspace: Default::default(),
         }
     }
 
@@ -256,6 +306,10 @@ impl Launcher {
     pub fn new(mut definition: ApplicationDefinition) -> Result<Self> {
         if definition.key.trim().is_empty() {
             return Err(Error("application needs a stable nonblank key".into()));
+        }
+        definition.workspace.scope(&definition.key)?;
+        if let Some(plan) = definition.storage_plan {
+            plan.validate()?;
         }
         let slack = SlackSettings::new(&definition.key, std::mem::take(&mut definition.slack))?;
         let environment_prefix = &definition.environment_prefix;
@@ -420,7 +474,7 @@ impl Launcher {
                 overrides.set(&self.definition.flags[flag], true);
             }
         }
-        if self.definition.supplied_storage.is_none() {
+        if self.definition.supplied_storage.is_none() || self.definition.storage_plan.is_some() {
             profile.enable(SELECT_STORAGE);
         }
         self.definition.catalog.resolve_selectors(
@@ -433,7 +487,16 @@ impl Launcher {
             select(resolution.settings(), &mut profile);
         }
         let durable = match &self.definition.supplied_storage {
-            Some(services) => Some(services.durable),
+            Some(services) => {
+                if self.definition.storage_plan.is_some()
+                    && self.storage.select(&mut profile, &mut resolution) == Some(true)
+                {
+                    return Err(Error(
+                        "supplied storage conflicts with a database selector".into(),
+                    ));
+                }
+                Some(services.durable)
+            }
             None => self.storage.select(&mut profile, &mut resolution),
         };
         let mut selected_slack = None;
@@ -497,14 +560,44 @@ impl Launcher {
             .as_ref()
             .map(|selected| self.slack.connections(selected, &settings))
             .transpose()?;
-        let services = match &self.definition.supplied_storage {
-            Some(services) => services.clone(),
-            None => self.storage.open(
-                &settings,
-                self.definition.storage_capabilities,
-                self.definition.offline_storage,
-            )?,
+        let definition = &self.definition;
+        let primary = match &definition.supplied_storage {
+            Some(s) => StoreBinding::Supplied(s),
+            None => self.storage.binding(&settings)?,
         };
+        let services = if let Some(plan) = definition.storage_plan {
+            if definition.workspace != agent360_application::Workspace::default()
+                && matches!(primary, StoreBinding::Fixture)
+            {
+                return Err(Error(
+                    "workspace projects need an explicit storage binding".into(),
+                ));
+            }
+            let mut bindings = BTreeMap::from([(plan.id, primary)]);
+            for (id, store) in &definition.role_stores {
+                if bindings
+                    .insert(id.as_str(), StoreBinding::Supplied(store))
+                    .is_some()
+                {
+                    return Err(Error("duplicate role store".into()));
+                }
+            }
+            plan.activate(
+                bindings,
+                link.is_some() || selected_slack.as_ref().is_some_and(|s| s.live()),
+            )?
+        } else if !definition.role_stores.is_empty() {
+            return Err(Error(
+                "role bindings require a registered storage plan".into(),
+            ));
+        } else if let Some(s) = &definition.supplied_storage {
+            s.clone()
+        } else {
+            definition
+                .storage_capabilities
+                .apply(primary.construct(definition.offline_storage)?)
+        };
+        let services = services.in_workspace(&definition.workspace, &definition.key)?;
         let app = self.build(&services, &settings)?;
         startup.success();
         drop(startup);
@@ -557,16 +650,34 @@ impl Launcher {
         config.runtime.application = self.definition.key.clone();
         config.conversation_store = services.conversation_store.clone();
         config.memory_store = services.memory_store.clone();
-        (self.definition.configure)(settings, &mut config)?;
+        (self.definition.configure)(settings, &mut config, services, &self.definition.workspace)?;
         for component in &self.definition.components {
             component.build(settings)?.append(&mut config);
+        }
+        if self.definition.storage_plan.is_some() {
+            config.runtime.storage_durable = Some(services.durable);
+            let same =
+                |a: &Option<Arc<dyn agent360_core::StateStore>>,
+                 b: &Option<Arc<dyn agent360_core::StateStore>>| match (a, b) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    _ => false,
+                };
+            if !Arc::ptr_eq(&config.store, &services.run_store)
+                || !same(&config.memory_store, &services.memory_store)
+                || !same(&config.conversation_store, &services.conversation_store)
+            {
+                return Err(Error(
+                    "registered storage handles cannot be replaced by a component".into(),
+                ));
+            }
         }
         if config.runtime.application != self.definition.key {
             return Err(Error(
                 "runtime application key must match the launch definition".into(),
             ));
         }
-        Application::from_config(config)
+        Application::from_config_in(config, self.definition.workspace.clone())
     }
 
     fn configure_api(

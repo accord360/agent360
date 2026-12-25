@@ -151,10 +151,10 @@ Neither policy opts into persistent writes, working facts or embeddings.
 | [triggers](src/agent360_src/triggers/) | Reviewed JSON registrations, workflow destinations, webhooks and UTC schedules |
 | [notifications](src/agent360_src/notifications/) | Slack notification route, webhook and recovery graphs |
 | [settings](src/agent360_src/settings/) | Call limits, Studio defaults and typed loaders |
-| [storage](src/agent360_src/storage/primary.rs) | Named primary store, authorized roles and offline factory |
+| [storage](src/agent360_src/storage/primary.rs) | Primary store, logical role bindings, retention and adapter factory |
 | [tables](src/agent360_src/tables/) | Typed lead and qualification schemas |
 | [workspaces](src/agent360_src/workspaces/lead_reports.rs) | Report file bounds and expiry |
-| [sandboxes](src/agent360_src/sandboxes/report_builder.rs) | Approved offline renderer and limits |
+| [sandboxes](src/agent360_src/sandboxes/report_builder.rs) | Pinned isolated renderer and limits |
 | [offline models](src/agent360_src/models/offline.rs) and [inputs](src/agent360_src/settings/inputs.rs) | Offline providers and public example inputs |
 | [application.rs](src/application.rs) | Host-side Slack fixtures and offline scenarios |
 
@@ -168,47 +168,66 @@ Web and Slack surface IDs in the runtime and Studio.
 
 ### Optional qualification report
 
-The default declaration runs eight workflows. It exposes the two table schemas,
-workspace and sandbox policy for inspection. Their public contracts are read-only
-until migration and adapter reviews are supported. In Studio, open **Components**
-and inspect **Data tables**, **Workspaces** or **Sandboxes** with full catalog
-access. The local `inspect-sources` command prints the same compiled definitions
-and dependencies without launching the application.
+GTM normally registers eight workflows. Studio lists the two typed tables,
+workspace and sandbox in **Components**. An author can propose Rust changes to
+a storage policy or table definition. Studio shows affected consumers and
+migration impact. Applying a source change never provisions storage or changes
+rows. The store policy, definitions and relationships are also available through
+`inspect-sources` without database credentials.
 
-To exercise the ninth workflow, change `ENABLE_QUALIFICATION_REPORT` to `true`
+To opt into the ninth workflow, set `ENABLE_QUALIFICATION_REPORT` to `true`
 in [project.rs](src/agent360_src/project.rs) in a trusted checkout. Regenerate
-the index, review both files and rebuild. Disable it the same way. No environment
-flag, database setting, message or source file alone registers this workflow.
+the index, review both files and rebuild. No setting or inbound chat can
+register the workflow. Disable it by reverting that declaration and regenerating
+the index. Keep durable data for any required recovery.
 
-Run these commands at the repository root with synthetic inputs and no deployment
-storage variables. The final command starts a fresh offline CLI process.
+Use only synthetic inputs. Run the following commands from the repository root
+with no deployment or Slack settings. The host needs a local Docker Engine and
+a reviewed Linux image with Python 3 at `/usr/local/bin/python3` and no declared
+volumes. Obtain the exact image ID from your trusted local image inventory.
+The host runs Docker. The sandbox receives neither a Docker socket nor mounts
+from the host. The ordinary Compose harness is deliberately unequipped to run
+this optional job.
 
 ```sh
 cargo run --locked --offline -p agent360-gtm-agents -- generate-sources
 cargo run --locked --offline -p agent360-gtm-agents -- check-sources
 cargo run --locked --offline -p agent360-gtm-agents -- inspect-sources
-AGENT360_EXAMPLE_MODEL_PROVIDER=fixture cargo run --locked --offline -p agent360-gtm-agents -- start-cli workflows run lead-qualification-report synthetic-1 '{"operation_id":"op-1","lead":{"company":"Synthetic","seats":40,"monthly_budget_usd":1500}}'
+export AGENT360_EXAMPLE_MODEL_PROVIDER=fixture
+export AGENT360_EXAMPLE_DB="$(mktemp -d)/report.db"
+export AGENT360_EXAMPLE_REPORT_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-slim)"
+AGENT360_EXAMPLE_REPORT_PROVISION=true cargo run --locked --offline -p agent360-gtm-agents -- start-cli workflows run lead-qualification-report synthetic-1 '{"operation_id":"op-1","lead":{"company":"Synthetic","seats":40,"monthly_budget_usd":1500}}' --json
 ```
 
-[The workflow](src/agent360_src/workflows/lead_qualification_report.rs) accepts a
-direct authenticated demo owner invocation. A validated operation calls the pure
-qualification tool and stores a lead with an opaque ID and its assessment together.
-The renderer sees only the decision and estimated monthly amount in `input.json`.
-The built-in JSON formatter writes a bounded virtual `report.json` and returns
-`{"artifact_id":"…"}` as the workflow output. CLI run records also include the
-submitted input. Avoid real business data.
+The one-command provisioning grant initializes the v1 schema receipt on a new
+binding. Omit it on subsequent launches. Missing storage, missing image,
+incompatible schemas and unapproved transitions fail closed. The example
+performs no automatic upgrades. SDK release hosts can authorize a compatible
+transition with a migration and recovery review as described in the
+[storage guide](../../../docs/WORKSPACE_STORAGE.md).
 
-This is an in-memory contract fixture with a maximum of 256 operations per built
-project. Within the same running fixture, retry a failed render with a new run ID
-and the same authenticated user, operation ID and input. The assessment is reused.
-A conflicting input fails. Access expires after 15 minutes. CLI process exit drops
-the rows and artifacts even when the workflow history uses persistent storage.
-The handle is scoped to the fixture and there is no download endpoint. The
-fixed renderer has no shell, host mounts or networking. Durable tables, runtime
-cleanup and process isolation belong to the workspace storage change.
+The [workflow](src/agent360_src/workflows/lead_qualification_report.rs) accepts
+only direct, authenticated developer requests. It calls the local qualification
+tool. The logical `leads` and `lead_qualifications` rows and their operation
+receipt share a single atomic record in the selected state store. There are no
+new physical SQL tables. A separate scoped record stores the accepted report.
+The renderer receives only the decision and estimated monthly amount through a
+read-only virtual `input.json`. A bounded pipe returns the single `report.json`.
+It has no network, database credentials or repository access. Workflow output
+contains an opaque `artifact_id`. Run history still contains the submitted input.
+
+Retry with a fresh run ID and the same authenticated user, operation ID and
+input. The existing assessment and accepted report survive restart. Reusing
+the operation ID with different inputs fails. A new operation creates a
+new assessment and preserves the earlier record. Retrieval requires fresh
+authorization and expires after 15 minutes. Expiration denies further access.
+Physical retention and backups remain the operator's responsibility.
 
 Run `cargo test --locked -p agent360-gtm-agents lead_qualification_report`
-to exercise both declarations and render retries without editing your checkout.
+for offline checks. To verify actual process isolation and recovery without
+editing the project, set `AGENT360_TEST_RENDER_IMAGE` to the trusted image ID
+and run `cargo test --locked -p agent360-gtm-agents durable_report -- --ignored`.
+The in-process formatter is used only in the workflow's test fixtures.
 
 ### Migration and verification
 
@@ -260,13 +279,11 @@ Move any legacy `src/agent-defaults.json` and `src/studio.json` changes into
 validation rejects competing defaults. Existing Studio assignments continue
 to use the same catalog keys and checked defaults.
 
-The primary store builds one in-memory adapter for an offline launch. The
-launcher selects the existing SQLite or PostgreSQL adapter when configured
-and supplies the enabled roles to the application. Discovery never calls the
-project's storage factory. The workspace storage change will bind these roles
-per project and environment, verify isolation and handle migrations. Keep
-connection strings, credentials, business rows and runtime files out of
-`agent360_src`. This migration creates no database tables and changes no stored data.
+The registered primary factory builds the selected SQLite, PostgreSQL or
+standalone fixture adapter, or validates a supplied host store. Discovery
+does not call the factory. See [workspace storage](../../../docs/WORKSPACE_STORAGE.md)
+for scope isolation and migration checks. Keep connection strings, credentials,
+business rows and runtime files out of `agent360_src`.
 
 Open **Workflows → lead-intake** in Studio to explore the qualification tool,
 the budget review path and the GTM agent step. Open **demo-plan** and follow
@@ -692,3 +709,5 @@ Use **Triggered Workflows → Daily Capacity → Graph** to see the cron entry.
 The definition under **Workflows** starts at the planning step. Isolated
 tests do not populate **Runs & traces**. That view shows recorded runs
 available to the connected caller.
+
+See [Workspace selection and storage](../../../docs/WORKSPACE_STORAGE.md) for the registered primary factory, multi-project grants, durable bindings and verification steps.

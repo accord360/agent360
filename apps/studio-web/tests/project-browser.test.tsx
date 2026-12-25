@@ -4,7 +4,10 @@ import {
   RouterContextProvider,
 } from "@tanstack/react-router";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ProjectList } from "../src/components/project/ProjectBrowser";
+import {
+  ProjectList,
+  StorageReview,
+} from "../src/components/project/ProjectBrowser";
 import { getRouter } from "../src/router";
 import { projectKinds, type ProjectEntry } from "../src/api/project-components";
 import { importTrigger } from "../src/components/source/TypedInputs";
@@ -179,4 +182,83 @@ test("source sections count only authorized definitions and restore scoped filte
     "fixtures/test",
   );
   expect(studioSearch({ section: "bogus" })).toEqual({});
+});
+
+test("storage review shows portable roles, dependencies and migration impact", () => {
+  const descriptor = {
+    version: 1,
+    writer: null,
+    read_only: null,
+    dependencies: [],
+    files: [],
+    schema: null,
+    registered: true,
+  };
+  const source = {
+    version: 2 as const,
+    project: "coding",
+    index_digest: "fixture",
+    entries: {
+      "storage/primary": {
+        ...descriptor,
+        schema: {
+          properties: {
+            roles: { const: { runs: "checkpoints" } },
+            adapters: { const: ["sqlite"] },
+            artifact_retention_seconds: { const: 300 },
+          },
+        },
+      },
+      "workspace/patches": { ...descriptor, dependencies: ["storage/primary"] },
+    },
+  };
+  const html = renderToStaticMarkup(
+    <StorageReview sources={source} component="storage/primary" />,
+  );
+  for (const text of [
+    "checkpoints",
+    "workspace/patches",
+    "300 seconds",
+    "migration",
+    "source only",
+  ])
+    expect(html).toContain(text);
+});
+
+test("table review lists references and consumers without querying rows", () => {
+  const descriptor = {
+    version: 1,
+    writer: null,
+    read_only: null,
+    dependencies: [],
+    files: [],
+    schema: null,
+    registered: true,
+  };
+  const entries = {
+    "table/qualifications": {
+      ...descriptor,
+      dependencies: ["table/leads"],
+      schema: { properties: { lead_id: { type: "string" } } },
+    },
+    "workflow/report": {
+      ...descriptor,
+      dependencies: ["table/qualifications"],
+    },
+  };
+  const html = renderToStaticMarkup(
+    <StorageReview
+      sources={{ version: 2, project: "gtm", index_digest: "fixture", entries }}
+      component="table/qualifications"
+      storage={{ durable: true, ready_tables: ["table/qualifications"] }}
+    />,
+  );
+  for (const key of [
+    "Schema verified at startup",
+    "table/leads",
+    "workflow/report",
+    "lead_id",
+    "changes no rows",
+  ])
+    expect(html).toContain(key);
 });

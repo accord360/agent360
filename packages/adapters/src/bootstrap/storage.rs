@@ -1,9 +1,9 @@
+use super::StoreBinding;
 use super::constants::{POSTGRES, SELECT_STORAGE, SQLITE, STORAGE};
 use agent360_application::settings::{
     EnvField, Profile, Requirement, Resolution, ResolvedSettings, SecretString, SettingsCatalog,
 };
-use agent360_core::{Error, Result, RunStore, StateStore};
-use agent360_storage::{MemoryRunStore, PostgresStore, SqliteStore};
+use agent360_core::{Result, RunStore, StateStore};
 use std::{path::PathBuf, sync::Arc};
 
 pub type LaunchStore = Arc<dyn RunStore>;
@@ -15,6 +15,8 @@ pub struct StorageServices {
     pub conversation_store: Option<Arc<dyn StateStore>>,
     pub memory_store: Option<Arc<dyn StateStore>>,
     pub slack_store: Option<Arc<dyn StateStore>>,
+    pub tables: Option<Arc<dyn StateStore>>,
+    pub artifacts: Option<Arc<dyn StateStore>>,
     /// Set only when the supplied runtime and Slack stores survive a restart.
     pub durable: bool,
 }
@@ -25,6 +27,8 @@ impl StorageServices {
             run_store: store.clone(),
             conversation_store: Some(store.clone()),
             memory_store: Some(store.clone()),
+            tables: Some(store.clone()),
+            artifacts: Some(store.clone()),
             slack_store: Some(store),
             durable,
         }
@@ -48,7 +52,7 @@ impl Default for StorageCapabilities {
 }
 
 impl StorageCapabilities {
-    fn apply(self, mut services: StorageServices) -> StorageServices {
+    pub(super) fn apply(self, mut services: StorageServices) -> StorageServices {
         if !self.conversations {
             services.conversation_store = None;
         }
@@ -139,35 +143,19 @@ impl StorageFields {
         Some(sqlite || postgres)
     }
 
-    pub(crate) fn open(
-        &self,
-        settings: &ResolvedSettings,
-        capabilities: StorageCapabilities,
-        offline: fn() -> Result<MemoryRunStore>,
-    ) -> Result<StorageServices> {
+    pub(super) fn binding<'a>(&self, settings: &'a ResolvedSettings) -> Result<StoreBinding<'a>> {
         if let Some(host) = settings.get(&self.postgres) {
-            let database = settings.require(&self.database)?;
-            let user = settings.require(&self.user)?;
-            let password = settings.require(&self.password)?;
-            let store = PostgresStore::connect_local_with_credentials(
+            return Ok(StoreBinding::Postgres {
                 host,
-                database,
-                user,
-                password.expose(),
-            )
-            .map_err(|_| Error("cannot initialize the configured PostgreSQL store".into()))?;
-            return Ok(capabilities.apply(StorageServices::shared(Arc::new(store), true)));
+                database: settings.require(&self.database)?,
+                user: settings.require(&self.user)?,
+                password: settings.require(&self.password)?.expose(),
+            });
         }
-        if let Some(path) = settings.get(&self.sqlite) {
-            if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent).map_err(|error| Error(error.to_string()))?;
-            }
-            return Ok(capabilities.apply(StorageServices::shared(
-                Arc::new(SqliteStore::open(path)?),
-                true,
-            )));
-        }
-        Ok(capabilities.apply(StorageServices::shared(Arc::new(offline()?), false)))
+        Ok(match settings.get(&self.sqlite) {
+            Some(path) => StoreBinding::Sqlite(path),
+            None => StoreBinding::Fixture,
+        })
     }
 }
 

@@ -18,6 +18,18 @@ pub(crate) fn project(models: &Models, approval: bool) -> Result<Project> {
 pub(crate) const ENABLE_QUALIFICATION_REPORT: bool = false;
 
 pub(super) fn declare(models: &Models, approval: bool, reporting: bool) -> Result<Project> {
+    declare_bound(models, approval, reporting, None)
+}
+
+pub(crate) fn declare_bound(
+    models: &Models,
+    approval: bool,
+    reporting: bool,
+    resources: Option<workflows::lead_qualification_report::Resources>,
+) -> Result<Project> {
+    if !reporting && resources.is_some() {
+        return Err(agent360_sdk::Error("report is not enabled".into()));
+    }
     let limits = defaults::agent_defaults()?;
     let mut routes = triggers::routes::load()?;
     let (web, web_surface) = channels::web();
@@ -107,7 +119,11 @@ pub(super) fn declare(models: &Models, approval: bool, reporting: bool) -> Resul
             notifications::slack::webhook(),
             project_source!("notifications/slack.rs"),
         )
-        .storage(STORAGE, project_source!("storage/primary.rs"))
+        .registered_storage(
+            STORAGE,
+            storage::primary::plan(reporting),
+            project_source!("storage/primary.rs"),
+        )
         .table(tables::leads::table(), project_source!("tables/leads.rs"))
         .table(
             tables::lead_qualifications::table(),
@@ -183,7 +199,10 @@ pub(super) fn declare(models: &Models, approval: bool, reporting: bool) -> Resul
     let source = project_source!("workflows/lead_qualification_report.rs");
     if reporting {
         project
-            .resource_workflow(workflows::lead_qualification_report::workflow, source)
+            .resource_workflow(
+                move |b| workflows::lead_qualification_report::bound_workflow(b, resources),
+                source,
+            )
             .build()
     } else {
         project
@@ -195,7 +214,7 @@ pub(super) fn declare(models: &Models, approval: bool, reporting: bool) -> Resul
                     json!({}),
                 )
                 .read_only(
-                    "Inactive offline workflow. Enable in project.rs and regenerate the index.",
+                    "Inactive report workflow. Enable in project.rs and regenerate the index.",
                 ),
             )
             .build()

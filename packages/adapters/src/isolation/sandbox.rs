@@ -135,3 +135,107 @@ impl Drop for JobHandle {
         let _ = docker(&["rm", "--force", &self.id]);
     }
 }
+
+impl Sandbox {
+    /// The only input and output are bounded pipes. Neither payload appears
+    /// in container metadata, process arguments, Docker logs or host files.
+    pub fn format_json(
+        &self,
+        run: &str,
+        grant: &Grant,
+        input: &str,
+        max_bytes: usize,
+        timeout_ms: u64,
+        authorized: impl Fn() -> bool,
+    ) -> Result<String> {
+        use std::io::{Read, Write};
+        grant.check(run, "sandbox")?;
+        if !authorized()
+            || input.len() > 65536
+            || !(1..=65536).contains(&max_bytes)
+            || !(1..=30000).contains(&timeout_ms)
+        {
+            return Err(denied());
+        }
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let id = docker(&[
+            "create",
+            "--pull=never",
+            "--interactive",
+            "--network=none",
+            "--cap-drop=ALL",
+            "--read-only",
+            "--security-opt=no-new-privileges",
+            "--user=65534:65534",
+            "--cpus=0.25",
+            "--memory=64m",
+            "--memory-swap=64m",
+            "--pids-limit=16",
+            "--log-driver=none",
+            "--no-healthcheck",
+            "--ipc=none",
+            "--entrypoint=/usr/local/bin/python3",
+            &self.0,
+            "-I",
+            "-B",
+            "-c",
+            "import sys,json;json.dump(json.load(sys.stdin),sys.stdout,sort_keys=True,indent=2,allow_nan=False)",
+        ])?;
+        if !is_id(&id) {
+            return Err(denied());
+        }
+        let job = JobHandle {
+            id,
+            deadline,
+            grant: grant.clone(),
+        };
+        let valid = || !grant.expired() && Instant::now() < deadline && authorized();
+        if !valid() {
+            return Err(denied());
+        }
+        let mut command = Command::new("docker")
+            .args(["start", "-ai", &job.id])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| denied())?;
+        let mut sink = command.stdin.take().ok_or_else(denied)?;
+        let source = command.stdout.take().ok_or_else(denied)?;
+        let bytes = input.as_bytes().to_vec();
+        let send = std::thread::spawn(move || sink.write_all(&bytes));
+        let read = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            source
+                .take(max_bytes as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+        });
+        let ok = loop {
+            if !valid() {
+                break false;
+            }
+            match command.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => break false,
+            }
+        };
+        if !ok {
+            let _ = command.kill();
+            let _ = command.wait();
+            return Err(denied());
+        }
+        send.join().map_err(|_| denied())?.map_err(|_| denied())?;
+        let output = read.join().map_err(|_| denied())?.map_err(|_| denied())?;
+        if output.len() > max_bytes || !valid() {
+            return Err(denied());
+        }
+        let text = String::from_utf8(output).map_err(|_| denied())?;
+        let parse = |s: &str| serde_json::from_str::<serde_json::Value>(s).map_err(|_| denied());
+        if parse(&text)? != parse(input)? {
+            return Err(denied());
+        }
+        Ok(text)
+    }
+}

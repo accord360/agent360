@@ -1,3 +1,8 @@
+import {
+  projects,
+  matchesProject,
+  type ProjectTarget,
+} from "./workspace.server";
 import { localSource } from "./checkout.server";
 import { projectComponents } from "./project-components.server";
 import { title, triggeredWorkflows } from "../triggeredWorkflows";
@@ -10,16 +15,26 @@ type Result = {
 };
 const sessions = new Map<
   string,
-  { token: string; expires: number; base: string; local: boolean }
+  {
+    token: string;
+    expires: number;
+    base: string;
+    local: boolean;
+    target?: ProjectTarget;
+  }
 >();
-function connections() {
+function connections(inventory?: ProjectTarget[]) {
   const base = process.env.AGENT360_SERVER || "http://127.0.0.1:3600";
   const configured = JSON.parse(
     process.env.AGENT360_STUDIO_CONNECTIONS || "{}",
   );
   const endpoints = new Map([["default", base]]);
   for (const [name, value] of Object.entries(configured)) {
-    if (name !== "default" && typeof value === "string" && name.trim())
+    if (
+      (inventory || name !== "default") &&
+      typeof value === "string" &&
+      name.trim()
+    )
       endpoints.set(name, value);
   }
   const trusted = new Map<string, string>();
@@ -33,6 +48,21 @@ function connections() {
         ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname))
     )
       trusted.set(name, u.origin);
+  }
+  if (inventory) {
+    const allowed = new Map<string, string>();
+    for (const { id } of inventory) {
+      const endpoint = trusted.get(id);
+      if (
+        !endpoint ||
+        !Object.hasOwn(configured, id) ||
+        !["127.0.0.1", "[::1]"].includes(new URL(endpoint).hostname) ||
+        [...allowed.values()].includes(endpoint)
+      )
+        throw Error("Invalid workspace server");
+      allowed.set(id, endpoint);
+    }
+    return allowed;
   }
   return trusted;
 }
@@ -51,19 +81,38 @@ export async function execute(
     if (session) sessions.delete(session);
     return { status: 200, json: "{}" };
   }
+  const current = sessions.get(session ?? "");
+  if (input.action !== "connect" && input.action !== "connections" && !current)
+    return { status: 401, error: "Connect with your Studio token." };
+  let inventory: ProjectTarget[] | undefined, authorized: Map<string, string>;
+  try {
+    inventory = await projects();
+    authorized = connections(inventory);
+  } catch {
+    if (session) sessions.delete(session);
+    return { status: 403, error: "Workspace unavailable." };
+  }
   if (input.action === "connections")
     return {
       status: 200,
       json: JSON.stringify(
-        [...connections()].map(([key, name]) => ({
-          key,
-          name:
-            (key === "default" && process.env.AGENT360_STUDIO_LABEL) ||
-            key + " · " + name,
-        })),
+        [...authorized].map(([key, name]) =>
+          inventory
+            ? {
+                key,
+                name: key + " · " + inventory.find((p) => p.id === key)!.root,
+                project: true,
+              }
+            : {
+                key,
+                name:
+                  (key === "default" && process.env.AGENT360_STUDIO_LABEL) ||
+                  key + " · " + name,
+              },
+        ),
       ),
     };
-  const current = sessions.get(session ?? "");
+
   const token =
     input.action === "connect"
       ? input.token
@@ -72,12 +121,29 @@ export async function execute(
     return { status: 401, error: "Connect with your Studio token." };
   const connecting = input.action === "connect";
   const base = connecting
-    ? connections().get(input.key ?? "default")
+    ? authorized.get(input.key ?? (inventory ? "" : "default"))
     : current?.base;
   if (!base) return { status: 403, error: "Unknown connection." };
-  const local = connecting
-    ? (input.key ?? "default") === "default"
-    : current?.local === true;
+  const target = inventory?.find(
+    (p) => p.id === (connecting ? input.key : current?.target?.id),
+  );
+  if (
+    (inventory && !target) ||
+    (!connecting &&
+      (JSON.stringify(current?.target) !== JSON.stringify(target) ||
+        (target && authorized.get(target.id) !== base)))
+  ) {
+    if (session) sessions.delete(session);
+    return {
+      status: 409,
+      error: "Project mapping changed. Reconnect to the workspace.",
+    };
+  }
+  const local = target
+    ? true
+    : connecting
+      ? (input.key ?? "default") === "default"
+      : current?.local === true;
   const url = new URL(base);
   if (
     url.protocol !== "https:" &&
@@ -130,9 +196,17 @@ export async function execute(
     let result: unknown;
     if (typeof input.action !== "string")
       return { status: 403, error: "Invalid action." };
+    if (target && !matchesProject(target, await call("application"))) {
+      if (session) sessions.delete(session);
+      return {
+        status: 409,
+        error:
+          "Project or build mismatch. Reconnect after verifying the target.",
+      };
+    }
     const localWriter = local && process.env.AGENT360_LOCAL_WRITER === "1";
     if (
-      localWriter &&
+      (localWriter || target) &&
       /^(save|restore-agent|publish|sync-.*|source-.*)$/.test(input.action)
     )
       throw new Response(null, { status: 403 });
@@ -168,7 +242,13 @@ export async function execute(
           return { status: 422, error: "Unsupported Studio API version." };
         if (session) sessions.delete(session);
         const id = crypto.randomUUID();
-        sessions.set(id, { token, base, local, expires: now + 3600000 });
+        sessions.set(id, {
+          token,
+          base,
+          local,
+          target,
+          expires: now + 3600000,
+        });
         return { status: 200, json: JSON.stringify(rights), session: id };
       }
       case "test-component":
@@ -250,6 +330,8 @@ export async function execute(
           break;
         }
         const app = await call("application");
+        if (target && !matchesProject(target, app))
+          throw new Response(null, { status: 409 });
         app.server = url.origin;
         const components: Item[] = [];
         const builtins: Item[] = [];
@@ -287,10 +369,11 @@ export async function execute(
             app,
             rights,
             components,
+            target,
           );
           break;
         }
-        if (rights.linked || localWriter) {
+        if (rights.linked || localWriter || target) {
           rights.publish = rights.edit = rights.preview = false;
           if (rights.linked && localWriter && session) {
             rights.checkout = await localSource(
@@ -300,6 +383,7 @@ export async function execute(
               app,
               rights,
               components,
+              target,
             ).catch(() => undefined);
           }
           rights.linked = true;
@@ -346,6 +430,7 @@ export async function execute(
                   components,
                   local,
                   rights.full_catalog === true,
+                  target,
                 )
               : undefined,
           prompts: components
@@ -382,7 +467,8 @@ export async function execute(
         for (const entry of detail.graph?.entries ?? [])
           if (entry.path === "/v1/webhooks/{trigger}")
             entry.url =
-              ((local && process.env.AGENT360_PUBLIC_API) || url.origin) +
+              ((local && !target && process.env.AGENT360_PUBLIC_API) ||
+                url.origin) +
               entry.path.replace("{trigger}", segment(entry.name));
 
         break;

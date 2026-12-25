@@ -240,7 +240,7 @@ pub struct ProjectTrigger {
 pub(super) enum Definition {
     ModelProcessor(ModelProcessor),
     ReplyPolicy(ReplyPolicy),
-    Storage(ProjectStorage),
+    Storage(ProjectStorage, Option<crate::StoragePlan>),
     Trigger(ProjectTrigger),
     Notification(NotificationRoute, messaging::NotificationWebhook),
     Agent(Box<ProjectAgent>),
@@ -328,12 +328,26 @@ impl ProjectBuilder {
     pub fn reply_policy(self, id: &str, policy: ReplyPolicy, source: ProjectSource) -> Self {
         self.add("policy", id, source, Definition::ReplyPolicy(policy))
     }
+    /// Register one portable policy and its deferred adapter factory.
+    pub fn registered_storage(
+        self,
+        requirements: ProjectStorage,
+        plan: crate::StoragePlan,
+        source: ProjectSource,
+    ) -> Self {
+        self.add(
+            "storage",
+            requirements.id,
+            source,
+            Definition::Storage(requirements, Some(plan)),
+        )
+    }
     pub fn storage(self, requirements: ProjectStorage, source: ProjectSource) -> Self {
         self.add(
             "storage",
             requirements.id,
             source,
-            Definition::Storage(requirements),
+            Definition::Storage(requirements, None),
         )
     }
     pub fn triggers(mut self, routes: impl IntoIterator<Item = ProjectTrigger>) -> Self {
@@ -563,7 +577,19 @@ fn validate_construction(declarations: &BTreeMap<String, Declaration>) -> Result
     let mut store = None;
     for (key, d) in declarations {
         let deps = match &d.value {
-            Definition::Storage(s) => {
+            Definition::Storage(s, plan) => {
+                if let Some(plan) = plan {
+                    plan.validate()?;
+                    let has = |role| plan.roles.iter().any(|(r, _)| *r == role);
+                    if plan.id != s.id
+                        || has(crate::StorageRole::Conversations) != s.capabilities.conversations
+                        || has(crate::StorageRole::Memory) != s.capabilities.memory
+                    {
+                        return Err(Error(
+                            "storage roles do not match declared capabilities".into(),
+                        ));
+                    }
+                }
                 if store.replace(s.id).is_some() {
                     return Err(Error("multiple primary stores".into()));
                 }
@@ -571,7 +597,7 @@ fn validate_construction(declarations: &BTreeMap<String, Declaration>) -> Result
             }
             Definition::Memory(m) => {
                 let target = format!("storage/{}", m.storage);
-                let Definition::Storage(s) = lookup(declarations, key, &target)? else {
+                let Definition::Storage(s, _) = lookup(declarations, key, &target)? else {
                     return Err(Error(format!("invalid store for {key}")));
                 };
                 m.validate(s.capabilities)?;
@@ -697,12 +723,18 @@ impl Project {
         };
         a
     }
+    pub fn storage_plan(&self) -> Option<crate::StoragePlan> {
+        self.declarations.values().find_map(|d| match d.value {
+            Definition::Storage(_, plan) => plan,
+            _ => None,
+        })
+    }
     pub fn storage_requirements(&self) -> Option<StorageCapabilities> {
         self.storage_component().map(|s| s.capabilities)
     }
     pub fn storage_component(&self) -> Option<ProjectStorage> {
         self.declarations.values().find_map(|d| match d.value {
-            Definition::Storage(s) => Some(s),
+            Definition::Storage(s, _) => Some(s),
             _ => None,
         })
     }
@@ -765,6 +797,22 @@ impl Project {
     pub fn launch_config(&self, store: LaunchStore) -> Result<LaunchConfig> {
         self.install(self.builder_for_host().run_store(store).into_config()?)
     }
+    /// Check the actual handles before installing any agent's memory policy.
+    pub fn bind_launch_storage(&self, host: &LaunchConfig) -> Result<LaunchConfig> {
+        let capabilities = StorageCapabilities {
+            conversations: host.conversation_store.is_some(),
+            memory: host.memory_store.is_some(),
+        };
+        for declaration in self.declarations.values() {
+            if let Definition::Memory(memory) = &declaration.value {
+                memory.validate(capabilities)?;
+            }
+        }
+        let mut staged = self.launch_config(host.store.clone())?;
+        staged.conversation_store = host.conversation_store.clone();
+        staged.memory_store = host.memory_store.clone();
+        Ok(staged)
+    }
     /// Prepare a fresh configuration for host-specific adapter and policy bindings.
     pub fn config<S: RunStore + StateStore + 'static>(
         &self,
@@ -777,6 +825,15 @@ impl Project {
         self.install(builder.into_config()?)
     }
     pub fn host(&self) -> Result<Host<Arc<MemoryRunStore>>> {
+        if self.storage_plan().is_some_and(|p| {
+            p.require_durable
+                || !p.adapters.contains(&crate::Adapter::Fixture)
+                || p.roles.iter().any(|(_, id)| *id != p.id)
+        }) {
+            return Err(Error(
+                "registered storage requires an explicit launch binding".into(),
+            ));
+        }
         let store = match self.storage_component() {
             Some(s) => s.build_offline()?,
             None => MemoryRunStore::default(),

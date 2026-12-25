@@ -253,7 +253,11 @@ fn inspect_sources_exposes_contracts_without_runtime_data() {
         let item = &entries[key];
         assert_eq!(item["version"], 1);
         assert_eq!(item["registered"], false);
-        assert!(item["read_only"].is_string() && item["writer"].is_null());
+        if key.starts_with("table/") {
+            assert_eq!(item["writer"], "rust")
+        } else {
+            assert!(item["read_only"].is_string() && item["writer"].is_null());
+        }
         assert!(item["schema"]["properties"].is_object());
     }
     assert_eq!(
@@ -269,4 +273,69 @@ fn inspect_sources_exposes_contracts_without_runtime_data() {
         false
     );
     assert!(entries["table/leads"]["schema"]["properties"]["id"].is_object());
+}
+
+#[test]
+fn monorepo_cli_checks_compiled_project_and_partitions_same_run_ids() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("gtm-projects-{}", std::process::id()));
+    let shared = root.join("shared.db");
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut manifest = "version=1\n".to_string();
+    let mut grants = Vec::new();
+    // Two independently scoped instances of the same SDK build are a harder
+    // isolation case than two binaries with distinct application names.
+    for id in ["gtm", "coding"] {
+        let dir = root.join(id);
+        fs::create_dir_all(dir.join("src/agent360_src")).unwrap();
+        for file in ["src/agent360_src/project.rs", "studio.bindings.json"] {
+            fs::copy(project.join(file), dir.join(file)).unwrap();
+        }
+        manifest +=
+            &format!("[[projects]]\nid='{id}'\nroot='{id}'\napplication='gtm-agents-demo'\n");
+        grants.push(serde_json::json!({"id":id,"root":id,"application":"gtm-agents-demo"}));
+    }
+    fs::write(root.join("agent360.workspace.toml"), manifest).unwrap();
+    let invoke = |id: Option<&str>, args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gtm-agents"));
+        cmd.env_clear()
+            .current_dir(&root)
+            .env("AGENT360_WORKSPACE_ROOT", &root)
+            .env(
+                "AGENT360_PROJECT_BINDINGS",
+                serde_json::to_string(&grants).unwrap(),
+            )
+            .env("AGENT360_EXAMPLE_DB", &shared);
+        if let Some(project) = id {
+            cmd.args(["--project", project]);
+        }
+        cmd.arg("start-cli").args(args).output().unwrap()
+    };
+    for selection in [None, Some("other")] {
+        assert!(!invoke(selection, &["list", "agents"]).status.success());
+        assert!(!shared.exists());
+    }
+    for id in ["gtm", "coding"] {
+        let input = format!("\"{id} marker\"");
+        let result = invoke(Some(id), &["workflow", "hr-flow", "same", &input]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    for id in ["coding", "gtm"] {
+        let result = invoke(Some(id), &["inspect", "same"]);
+        assert!(result.status.success());
+        let record: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(record["input"], format!("{id} marker"));
+    }
+    fs::write(root.join("coding/src/agent360_src/project.rs"), "drift").unwrap();
+    assert!(
+        !invoke(Some("coding"), &["inspect", "same"])
+            .status
+            .success()
+    );
+    assert!(invoke(Some("gtm"), &["inspect", "same"]).status.success());
+    fs::remove_dir_all(root).unwrap();
 }
