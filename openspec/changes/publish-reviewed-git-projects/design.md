@@ -42,7 +42,7 @@ Show each state separately in Studio. A linked project's Save creates a draft. R
 
 ### Connect an SDK project in each environment
 
-Use the [project connection flow](../connect-studio-project-sources/design.md) to select a local checkout or hosted repository. Source location is independent of the deployment environment. Use the verified project binding and capability checks for local edits or remote review. Require full review and release evidence for activation regardless of the provider.
+Use the [project connection flow](../archive/2026-12-26-connect-studio-project-sources/design.md) to select a local checkout or hosted repository. Source location is independent of the deployment environment. Use the verified project binding and capability checks for local edits or remote review. Require full review and release evidence for activation regardless of the provider.
 
 | Mode | Authoring path | Activation and failure behavior |
 | --- | --- | --- |

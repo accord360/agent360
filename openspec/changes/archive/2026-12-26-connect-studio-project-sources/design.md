@@ -2,11 +2,11 @@
 
 ## Context
 
-[Studio sessions](../../../apps/studio-web/tests/connections.test.ts) cover selecting a running server and isolating stale replies. [Project bindings](../../../apps/studio-web/src/api/project-bindings.server.ts) read a preconfigured file map. Neither establishes a portable repository connection. Reuse [workspace discovery](../archive/2026-12-25-scope-workspace-project-storage/design.md) to choose an SDK project from an authorized tree.
+[Studio sessions](../../../../apps/studio-web/tests/connections.test.ts) cover selecting a running server and isolating stale replies. [Project bindings](../../../../apps/studio-web/src/api/project-bindings.server.ts) read a preconfigured file map. Neither establishes a portable repository connection. Reuse [workspace discovery](../2026-12-25-scope-workspace-project-storage/design.md) to choose an SDK project from an authorized tree.
 
 ## Goals / Non-Goals
 
-Give customers one connection flow and one public extension point for their own Git services. Keep provider credentials and executable extensions on trusted hosts. The [local writer](../archive/2026-12-25-edit-studio-projects-locally/design.md) and [remote review service](../submit-studio-git-reviews/design.md) own mutations. Branch protection, CI and activation remain separate. No built-in cloud account is required for local or customer-operated repositories.
+Give customers one connection flow and one public extension point for their own Git services. Keep provider credentials and executable extensions on trusted hosts. The [local writer](../2026-12-25-edit-studio-projects-locally/design.md) and [remote review service](../../submit-studio-git-reviews/design.md) own mutations. Branch protection, CI and activation remain separate. No built-in cloud account is required for local or customer-operated repositories.
 
 ## Decisions
 
