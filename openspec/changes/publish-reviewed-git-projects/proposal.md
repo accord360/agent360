@@ -28,11 +28,11 @@ Trusted build and deployment services, startup policy, migration tools and integ
 
 ## Implementation order
 
-Start with the local GTM prompt round trip. Each row owns its own requirements, design and checklist. The last row is the original change, narrowed to rollout and end-to-end verification. The previous 42 task numbers are included for traceability. Three new checks in step 4 cover settings resolution, visibility and snapshot selection.
+The local GTM prompt round trip is complete. Continue with SDK component sources. Each row owns its own requirements, design and checklist. The last row is the original change, narrowed to rollout and end-to-end verification. The previous 42 task numbers are included for traceability. Three new checks in step 4 cover settings resolution, visibility and snapshot selection.
 
 | Order | Change | Depends on | Tasks | Previous task IDs |
 | --- | --- | --- | --- | --- |
-| 1 | [Local Studio edits](../edit-studio-projects-locally/proposal.md) · [Tasks](../edit-studio-projects-locally/tasks.md) | Start here | 10 | 1.1, 1.2, 1.3, 1.5, 2.2, 2.3, 2.4, 2.7, 2.5, 2.6 |
+| 1 | [Local Studio edits](../archive/2026-12-25-edit-studio-projects-locally/proposal.md) · [Tasks](../archive/2026-12-25-edit-studio-projects-locally/tasks.md) | Completed | 10 | 1.1, 1.2, 1.3, 1.5, 2.2, 2.3, 2.4, 2.7, 2.5, 2.6 |
 | 2 | [SDK component sources](../standardize-sdk-component-sources/proposal.md) · [Tasks](../standardize-sdk-component-sources/tasks.md) | 1 | 4 | 1.4, 2.1, 2.8, 2.9 |
 | 3 | [Workspace selection and storage](../scope-workspace-project-storage/proposal.md) · [Tasks](../scope-workspace-project-storage/tasks.md) | 2 | 5 | 1.6, 1.7, 2.10, 4.10, 6.5 |
 | 4 | [Settings from Git](../derive-settings-from-git/proposal.md) · [Tasks](../derive-settings-from-git/tasks.md) | 3 | 6 | 4.1, 4.7, 4.9 |

@@ -2,7 +2,7 @@
 
 ## Context
 
-The [development writer](../../../apps/studio-web/src/api/source-sync.server.ts) already supports selected mappings. [Source sync tests](../../../apps/studio-web/tests/source-sync.test.ts) cover local editing. Compose currently mounts only the read-only source map.
+The [development writer](../../../../apps/studio-web/src/api/source-sync.server.ts) already supports selected mappings. [Source sync tests](../../../../apps/studio-web/tests/source-sync.test.ts) cover local editing. Compose currently mounts only the read-only source map.
 
 ## Goals / Non-Goals
 

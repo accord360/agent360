@@ -23,4 +23,4 @@ None. Existing behavior remains available to unlinked applications.
 
 SDK registration, GTM layout, source bindings, Studio component discovery and typed writers.
 
-**Depends on** — [Local Studio edits](../edit-studio-projects-locally/proposal.md)
+**Depends on** — [Local Studio edits](../archive/2026-12-25-edit-studio-projects-locally/proposal.md)
