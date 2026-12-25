@@ -1,5 +1,10 @@
 //! The complete application registry and deployment configuration.
-use crate::{agents, connections, constants::*, demo, tools, workflows};
+use crate::{
+    agent360_src::{agents, tools, workflows},
+    connections,
+    constants::*,
+    demo,
+};
 use agent360_sdk::{
     ApplicationDefinition, Error, GenerationOptions, IdentityPolicy, LaunchConfig, Model,
     ModelProvider, Result, RuntimeSettings, SlackAgent, SlackFixture, StorageCapabilities,
@@ -15,6 +20,21 @@ const GEMINI_PROFILE: &str = "gemini-model";
 enum ModelMode {
     Fixture,
     Gemini,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentDefaults {
+    gtm: usize,
+    hr: usize,
+}
+fn agent_defaults() -> Result<AgentDefaults> {
+    let values: AgentDefaults = serde_json::from_str(include_str!("agent-defaults.json"))
+        .map_err(|_| Error("invalid agent defaults".into()))?;
+    if !(1..=8).contains(&values.gtm) || !(1..=8).contains(&values.hr) {
+        return Err(Error("agent call limits must be within 1..=8".into()));
+    }
+    Ok(values)
 }
 
 enum Models {
@@ -247,7 +267,7 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
         (GTM_MODEL.into(), gtm_provider.clone()),
         ("hr-model".into(), hr_provider.clone()),
     ];
-    let defaults = agents::defaults()?;
+    let defaults = agent_defaults()?;
     let calls: usize = if live { 4 } else { 8 };
     let gtm = agents::gtm::build(
         Model::shared(gtm_provider, gtm_model).options(model_options.clone()),
@@ -297,7 +317,7 @@ fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) 
         translate: Ok,
     });
     workflows::showcase::register(config);
-    crate::notifications::register(config, &previous, &v2)?;
+    workflows::notifications::register(config, &previous, &v2)?;
     config.retired_generation.extend(
         config
             .generation_only
@@ -605,6 +625,45 @@ mod tests {
             }
         }
         assert!(!json!(catalog).to_string().contains("private-"));
+        Ok(())
+    }
+
+    #[test]
+    fn studio_source_paths_resolve_for_registered_components() -> Result<()> {
+        let app =
+            Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
+        let catalog = app.snapshot(None)?.components;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let bindings: serde_json::Value =
+            serde_json::from_str(include_str!("../studio.bindings.json")).unwrap();
+        assert_eq!(bindings["project"], APPLICATION_KEY);
+        let files = bindings["components"].as_object().unwrap();
+        for (key, paths) in files {
+            if key == "configuration/defaults" {
+                assert_eq!(paths, &json!(["src/studio.json"]));
+                continue;
+            }
+            assert!(catalog.contains_key(key), "unknown source binding {key}");
+            let paths = paths.as_array().unwrap();
+            assert!(!paths.is_empty());
+            for path in paths {
+                let path = path.as_str().unwrap();
+                assert!(
+                    path.starts_with("src/agent360_src/") && root.join(path).is_file(),
+                    "{key} -> {path}"
+                );
+            }
+        }
+        for key in catalog.keys() {
+            if matches!(
+                key.split_once('/').map(|(kind, _)| kind),
+                Some(
+                    "agent" | "prompt" | "surface" | "tool" | "workflow" | "step" | "notification"
+                )
+            ) {
+                assert!(files.contains_key(key), "missing source binding {key}");
+            }
+        }
         Ok(())
     }
 

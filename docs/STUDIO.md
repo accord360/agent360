@@ -231,8 +231,10 @@ Keep existing graph constructors for branching. For sequences, chain
 WorkflowBuilder::then with typed steps. TypedStep::agent takes a stable step
 ID, registration and effect. Use review_if to retain approvals. MessageAgent
 binds an agent to channels and on_message registers the workflow. The GTM
-example separates agents, tools, workflows/steps and connections. Application
-composition owns registration and shared transports.
+[component tree](../apps/examples/gtm-agents/src/agent360_src/) groups
+agents, workflows, steps, tools and surfaces. The application host owns
+registration and shared transports. Studio resolves only paths in the
+project's explicit source map.
 
 ### Developer source access
 

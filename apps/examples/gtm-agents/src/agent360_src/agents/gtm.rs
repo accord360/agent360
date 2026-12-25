@@ -48,7 +48,7 @@ impl ModelProvider for GtmFixture {
     }
 }
 
-use agent360_sdk::ChatSurface;
+use crate::agent360_src::surfaces;
 use agent360_sdk::{AgentBuilder, MessageAgent, Model};
 
 pub(crate) fn build(
@@ -67,13 +67,13 @@ pub(crate) fn build(
     registration.agent_mut().policy.thread_scoped_history = true;
     registration.agent_mut().name = "GTM Bot".into();
     Ok(MessageAgent::new(registration)
-        .surface((crate::constants::WEB.into(), ChatSurface::Web))
-        .surface((crate::constants::SLACK.into(), ChatSurface::Slack)))
+        .surface(surfaces::web())
+        .surface(surfaces::slack()))
 }
 
 mod lead_intake {
     //! Conservative example-domain intake. Unknown wording is clarified, never defaulted.
-    use crate::{constants::QUALIFY_LEAD, tools::LeadInput};
+    use crate::{agent360_src::tools::LeadInput, constants::QUALIFY_LEAD};
     use agent360_sdk::{
         ContentBlock, ModelProvider, ModelRequest, ModelResponse, ProviderErrorKind, Role,
         ToolChoice,
@@ -865,8 +865,11 @@ mod lead_intake {
                     "Draft an intro email",
                 ] {
                     let mut r=request(&json!({"current":current,"history":[{"kind":"message","message":{"author_user":"user","content":earlier}}]}).to_string());
-                    r.tools
-                        .push(crate::tools::qualify_lead::register().1.definition());
+                    r.tools.push(
+                        crate::agent360_src::tools::qualify_lead::register()
+                            .1
+                            .definition(),
+                    );
                     let reply = provider.complete(&r).unwrap();
                     assert!(
                         matches!(&reply.content[0],ContentBlock::Text{text} if text.contains("outline"))
@@ -904,7 +907,7 @@ mod lead_intake {
         #[test]
         fn invented_arguments_never_reach_the_registered_qualification_tool() {
             let provider = GroundedGtmProvider(Arc::new(Invented));
-            let (_, tool) = crate::tools::qualify_lead::register();
+            let (_, tool) = crate::agent360_src::tools::qualify_lead::register();
             let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
             let report = agent360_sdk::execute_report_with_context(
                 &agent,
@@ -927,7 +930,7 @@ mod lead_intake {
 
         #[test]
         fn slack_form_uses_registered_tool_once_and_never_guesses_period() {
-            let (_, tool) = crate::tools::qualify_lead::register();
+            let (_, tool) = crate::agent360_src::tools::qualify_lead::register();
             let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
             let provider = GroundedGtmProvider(Arc::new(NoInference));
             let reply = "Northwind Labs\nSeats - 100\nBudget - 5000 USD";
@@ -991,7 +994,7 @@ mod lead_intake {
                 }
             }
             let provider = GroundedGtmProvider(Arc::new(Malformed));
-            let (_, tool) = crate::tools::qualify_lead::register();
+            let (_, tool) = crate::agent360_src::tools::qualify_lead::register();
             let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
             let report = agent360_sdk::execute_report_with_context(
                 &agent,
@@ -1019,7 +1022,7 @@ mod lead_intake {
                 }
             }
             let provider = GroundedGtmProvider(Arc::new(Ungrounded));
-            let (_, tool) = crate::tools::qualify_lead::register();
+            let (_, tool) = crate::agent360_src::tools::qualify_lead::register();
             let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
             let report = agent360_sdk::execute_report_with_context(
                 &agent,
@@ -1036,7 +1039,7 @@ mod lead_intake {
         #[test]
         fn complete_fixture_uses_supplied_values_instead_of_sample_defaults() {
             let provider = GroundedGtmProvider(Arc::new(super::super::GtmFixture));
-            let (_, tool) = crate::tools::qualify_lead::register();
+            let (_, tool) = crate::agent360_src::tools::qualify_lead::register();
             let agent = Agent::new("gtm", INSTRUCTIONS, "fixture/gtm");
             let report = agent360_sdk::execute_report_with_context(
                 &agent,
@@ -1058,8 +1061,8 @@ mod follow_up {
     //! Read-only continuations of a completed assessment. Match only the outer
     //! envelope selected by the host, never JSON embedded in a chat message.
     use crate::{
+        agent360_src::tools::LeadInput,
         constants::{GTM, QUALIFY_LEAD},
-        tools::LeadInput,
     };
     use agent360_sdk::Invocation;
     use serde_json::Value;

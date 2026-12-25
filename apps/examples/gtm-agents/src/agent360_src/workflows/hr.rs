@@ -1,3 +1,4 @@
+use crate::agent360_src::steps;
 use crate::constants::HR_FLOW;
 use agent360_sdk::{Error, Result};
 
@@ -16,7 +17,7 @@ pub(crate) fn build(agent: &MessageAgent<'_>) -> Result<Graph> {
     WorkflowBuilder::new(HR_FLOW)
         .version("3")
         .then(hr_flow::step(Effect::Pure))
-        .then(super::steps::generate_response(agent))
+        .then(steps::generate_response(agent))
         .then(agent360_sdk::messaging::reply("reply").text())
         .max_steps(8)
         .build()
@@ -26,7 +27,7 @@ pub(crate) fn generate(agent: &MessageAgent<'_>) -> Result<Graph> {
     WorkflowBuilder::new(HR_FLOW)
         .version("3-generation")
         .then(hr_flow::step(Effect::Pure))
-        .then(super::steps::generate_response(agent))
+        .then(steps::generate_response(agent))
         .max_steps(8)
         .build()
 }
@@ -35,7 +36,7 @@ pub(crate) fn previous(agent: &MessageAgent<'_>) -> Result<Graph> {
     WorkflowBuilder::new(HR_FLOW)
         .version("2")
         .then(hr_flow::step(Effect::Pure))
-        .then(super::steps::legacy_answer(agent))
+        .then(steps::legacy_answer(agent))
         .max_steps(8)
         .build()
 }

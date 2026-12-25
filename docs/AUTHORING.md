@@ -36,8 +36,8 @@ fn measure() -> Result<Graph> {
 Use `MessageAgent::new(registration).surface(binding)` to select inbound
 channels. Pass it and the graph to `ApplicationBuilder::on_message`. A host
 that receives a bootstrap configuration can use `agent.on_message(config, graph)?`.
-For a named agent call see [the shared answer step](../apps/examples/gtm-agents/src/workflows/steps/answer.rs)
-and [GTM approval](../apps/examples/gtm-agents/src/workflows/gtm.rs).
+For a named agent call see [the shared response step](../apps/examples/gtm-agents/src/agent360_src/steps/generate_response.rs)
+and [GTM approval](../apps/examples/gtm-agents/src/agent360_src/workflows/gtm.rs).
 The [SQLite compatibility test](../apps/examples/gtm-agents/src/application/compatibility.rs)
 reopens a pending approval created through the original registration API.
 
@@ -183,11 +183,14 @@ through Invocation; see [RUN_CONTROL.md](RUN_CONTROL.md).
 
 ## Central application configuration
 
-The GTM agents example's `application.rs` is the configuration index: tools,
-providers, annotated agents, policies, workflow topology and approvals,
-surfaces, triggers, triggered workflows, storage capabilities, runtime releases, identity,
-Slack connections, settings and launch defaults appear there. Component handlers
-and provider/delivery implementations remain in their modules. Stable shared
+The GTM example declares its components in
+[agent360_src/](../apps/examples/gtm-agents/src/agent360_src/).
+Each agent selects the surfaces it uses. Workflows own topology and approvals.
+Keep shared steps under steps and agent-specific helpers in the agent file.
+The [module index](../apps/examples/gtm-agents/src/agent360_src.rs) connects
+the Rust modules. The [host](../apps/examples/gtm-agents/src/application.rs)
+registers them with providers, storage, triggers, identity, Slack connections,
+runtime releases and launch defaults. Stable shared
 identifiers are grouped in `constants.rs`.
 
 `Application::launch(application::definition()?)` uses adapter-owned bootstrap exposed by SDK.
@@ -248,7 +251,7 @@ By default the collection receives an array of outputs. With
 approval denial and ambiguous effects requiring reconciliation still stop
 execution. Keep handler errors safe for downstream consumption.
 
-The [GTM batch example](../apps/examples/gtm-agents/src/workflows/pipeline.rs)
+The [GTM batch example](../apps/examples/gtm-agents/src/agent360_src/workflows/pipeline.rs)
 uses the existing follow-up workflow once per review. It has no external
 trigger or message delivery. Its 66-step budget allows up to 64 reviews.
 
