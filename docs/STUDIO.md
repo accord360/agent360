@@ -260,7 +260,112 @@ The map describes source locations without scanning or checking out code.
 Without a matching map the editors remain available. For local development
 `AGENT360_SOURCE_ROOT` is a fallback when `AGENT360_COMPONENT_ROOT` is unset.
 
-### Developer source access
+### Git-backed Studio in local Compose
+
+Use a **trusted primary Git checkout**. Both normal profiles keep source browsing
+read-only. They still support the existing catalog publication flow for unlinked
+applications. Linking is explicit. It disables catalog draft writes, publication
+and restores on the harness, even if the local writer later becomes unavailable.
+A local browser proposal is never a registered project. New Studio-managed
+source requires a server-selected repository, project, branch and reviewed map.
+No remote, push permissions or hosted service are needed.
+
+Run from the root of the checkout. Substitute the trusted owner and repository
+label for your checkout. Select the current branch explicitly. Use the same
+Compose project name and any existing network override for all commands.
+
+```sh
+export AGENT360_LOCAL_REPOSITORY=local/agent360
+export AGENT360_LOCAL_BRANCH="$(git branch --show-current)"
+export AGENT360_LOCAL_ROLE=prompt
+studio_compose() {
+  docker compose -f docker-compose.yaml -f docker-compose.studio-local.yaml --profile gtm-agents "$@"
+}
+studio_compose up -d --build --wait example-gtm-agents-studio-web
+```
+
+This uses the existing GTM stack and its environment (including Slack HTTP
+configuration). The same override works with `--profile full`. Starting the
+selected service brings up its dependencies. The ordinary full stack also
+includes the tunnel. Keep the existing Studio token private. A local-only
+writer has no public port, outbound network, runtime credentials or database
+connection. The server checks the numeric loopback origin, session and current
+harness grants per request. The private Unix socket is accessible only to the
+Studio gateway on its dedicated volume. The checkout's Git metadata and source
+map are mounted read-only. Only the example's source tree is mounted writable
+on the development writer. Use a checkout writable by the container user.
+Never mount an untrusted checkout or store sensitive material in source files.
+
+1. In [Components](http://127.0.0.1:3000/components), verify the repository,
+   project directory, branch, target, commit, environment and running release.
+   Build identifies the source inputs to a local build. The deployed commit
+   remains unknown until verified deployment provenance is available.
+2. Open **Agents → GTM → Instructions**. Compare the running prompt with the
+   checkout. Change the Markdown, select **Save draft**, and verify that Git
+   is unchanged. **Source** opens the same saved draft. A saved draft survives
+   refresh and writer restart. Unsaved edits remain in the browser.
+3. Select **Review changes**. Check all owners, files and changed lines against
+   the separate list of existing mapped Git changes. **Apply locally** uses a
+   single-use review valid for two minutes. It leaves the index and runtime
+   untouched. On conflict, refresh source, compare, save against the current
+   base and review again. Switching branches isolates the old draft.
+4. Inspect and test the checkout. Review the exact diff again before staging or
+   committing anything yourself. Studio never stages, commits or pushes.
+
+```sh
+git status --short
+git diff -- apps/examples/gtm-agents/src/agent360_src/agents/prompts/gtm.md
+git diff --cached
+studio_compose up -d --no-deps --build --wait example-gtm-agents-harness
+```
+
+Reload Studio. Compare the effective instructions, running generation and build
+with the checkout. Existing published overrides may still take precedence.
+Change the same file in your editor, rebuild, and reload. A saved draft from
+the previous base must show a comparison before another apply. For new mapped
+files check the untracked list too. To turn off writing while keeping the host
+linked, stop only `example-gtm-agents-writer`. The private state volume retains
+drafts. Reverting to the unlinked configuration restores catalog publishing.
+
+#### Grants and local boundaries
+
+The GTM demo has one authenticated Studio principal. The operator chooses the
+writer role through `AGENT360_LOCAL_ROLE`. Everyone sharing that token has the
+same local role. Only a local, full-catalog reader can use the binding.
+Writes additionally require the harness author grant and the selected branch.
+
+| Role | Inspect | Local apply | Submit branch / approve review / deploy |
+|---|---|---|---|
+| `prompt` (default) | Mapped prompt Markdown | Prompt only | None |
+| `author` | Authorized mapped files and all owners | Markdown, Rust, JSON | None |
+| `reviewer` | Authorized sources | None | None |
+| `operator` | Registered catalog | None | None |
+
+Review preview is a local comparison. Remote approval, submission and release
+grants are separate and unavailable in this writer. A different tenant, project,
+application, incomplete owner grants or unverified checkout cannot write.
+The writer stores vetted source drafts and temporary recovery data privately in
+its own SQLite volume. Shared review and audit metadata contain identifiers,
+hashes, outcomes and times only. The additive PostgreSQL schema does not make
+the runtime catalog a source editor. Recovery preserves a concurrently edited
+output and its backup for manual reconciliation when rollback is unsafe.
+Stop the writer before inspecting a conflicting checkout and its adjacent
+`.studio-*` backups. Do not commit temporary files.
+
+New SDK source trees can use `agent360_sdk::project::scaffold` and
+`agent360_sdk::project::validate`. Register components in Rust and supply the
+explicit map. The local GTM binding selects `apps/examples/gtm-agents` and
+requires the standard tree. A nonstandard project needs a reviewed host
+mapping or migration. The map is an authorization boundary. Only map public
+source files and declare every shared owner. Secret detection is defensive,
+and cannot prove arbitrary source safe.
+
+From `apps/studio-web` run `node --test tests/checkout.mts` with Node 24+,
+`bun test`, `bun run typecheck` and `bun run build`. Test the additive schema
+from the root with `psql -X -f apps/studio-web/tests/review-upgrade.sql` against
+a disposable PostgreSQL database. The test rolls back its fixture schema.
+
+### Unlinked developer source access
 
 Start a writable local API as above. In a private shell, export
 `AGENT360_DEVELOPER_TOKEN` with the same value as your authorized Studio token.

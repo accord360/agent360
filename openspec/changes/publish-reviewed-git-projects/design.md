@@ -4,6 +4,12 @@
 
 Today the application reconciles registered defaults with PostgreSQL and can retain published overrides. Draft publication advances a configuration generation independently of Git. The optional development writer uses studio.bindings.json to review local files and copy selected revisions to source. It requires a separate confirmation and rebuild. Production Studio excludes this writer. A release label and generation alone cannot identify compiled code.
 
+### Build on the existing SDK and Studio
+
+The [application catalog](../../../packages/application/src/catalog.rs) derives registered definitions, references and source defaults. The [PostgreSQL catalog](../../../packages/storage/src/catalog.rs) stores component versions, edges and configuration generations. Today reconciliation can preserve published overrides. The [release module](../../../packages/application/src/releases.rs) supplies host-verified artifact routing and run pins. Its definition references alone cannot establish repository provenance or provision a worker.
+
+In GTM, [studio.bindings.json](../../../apps/examples/gtm-agents/studio.bindings.json) maps registered keys to project files. [Components](../../../apps/studio-web/src/api/project-components.ts) groups agents, workflows, steps, tools and surfaces. Compose mounts the map read-only. The [development writer](../../../apps/studio-web/src/api/source-sync.server.ts) supports selected files and settings with separate confirmation. [Create new](../../../apps/studio-web/src/components/NewComponent.tsx) currently saves browser-local plans. [Managed Studio](../../../apps/studio-web/src/components/ManagedStudio.tsx) relies on a service contract with fixture coverage. These are starting points. Git review, verified builds and managed deployment remain implementation work.
+
 ## Goals / Non-Goals
 
 **Goals**
@@ -17,6 +23,8 @@ Today the application reconciles registered defaults with PostgreSQL and can ret
 - Pinning access rights or resolved secrets in a release. Current authorization, secret rotation and safety controls continue to apply.
 
 ## Decisions
+
+Use the contracts in the preceding changes. This final change owns verification of the integrated tree, migration and end-to-end activation. Git remains authoritative for project definitions. Operational records stay in the runtime stores. See the [implementation order](proposal.md#implementation-order).
 
 ### Separate source, review and activation
 
@@ -32,22 +40,18 @@ Today the application reconciles registered defaults with PostgreSQL and can ret
 
 Show each state separately in Studio. A linked project's Save creates a draft. Review shows affected components and file diffs. Apply locally and Submit for review are explicit choices appropriate to the host. Publish selects a verified integrated commit. Avoid automatic dual writes to Git and PostgreSQL because an interrupted push cannot participate in a database transaction.
 
-### Share one change planner
+### Connect an SDK project in each environment
 
-Resolve a server-owned binding from tenant, project and application to provider instance, immutable repository ID, subdirectory, protected ref, allowed paths and policy revision. Scope deployment permissions independently by environment. Browser requests carry logical component IDs, expected base and edits. Never accept an arbitrary filesystem root, repository URL or credentials from a draft.
+Use the [project connection flow](../connect-studio-project-sources/design.md) to select a local checkout or hosted repository. Source location is independent of the deployment environment. Use the verified project binding and capability checks for local edits or remote review. Require full review and release evidence for activation regardless of the provider.
 
-Extend the existing binding format with typed ownership and edit permissions. Use Markdown for prompts, deterministic JSON for portable settings and Rust for topology and executable handlers. Preserve unrelated formatting, prior edits and line endings. Require developer rights for Rust or policy changes. For shared files enumerate every owner before showing content. Unmapped or ambiguous changes remain drafts with an actionable explanation. Explicitly map new files and show them in review. Never silently save a runtime-only substitute.
+| Mode | Authoring path | Activation and failure behavior |
+| --- | --- | --- |
+| Local SDK checkout | Start Studio against a registered project. Resolve the binding from the trusted host. Preview a diff against current files. Apply via the opt-in development writer. | Rebuild and refresh explicitly. Label dirty builds as local. A missing writer leaves a read-only source view. |
+| Local Docker Compose | Keep the current read-only binding mount by default. Offer a separate opt-in, authenticated, loopback-only development writer scoped to the selected checkout. | Use the same plan and conflict checks. No writable repository mount in the production web image, Docker socket or public writer endpoint. |
+| Self-hosted | Customer-operated repository adapter, build worker, database, credentials and artifact storage. | Operate independently of Agent360-hosted services. Require verified checks and explicit activation for each configured environment. |
+| Agent360 Platform | Bind each tenant installation to its authorized repository and project path. A scoped service proposes changes and reconciles reviewed commits. | Use isolated builds and tenant-scoped metadata. Promote a verified release separately per environment. Keep customer runtime payloads and credentials outside the control plane. |
 
-Use a common planner for both writers. Bind an expiring plan to actor, scope, base object ID, draft version, mapping revision, affected file hashes and destination. Recheck all inputs at confirmation. Compare base, current and proposed versions, preserve unrelated changes and require new confirmation for a changed plan. Return a conflict with safe metadata and retain the draft. No silent overwrite or automatic merge of competing edits.
-
-- Local development uses an opted-in, loopback-only checkout. Validate real paths, worktree identity, HEAD, index and target contents. Stage replacements in temporary files, journal recovery and restore only unchanged writer-owned outputs after interruption. Leave the Git index untouched. Show new untracked files in Studio's diff. Developers commit, push and pull through Git.
-- Self-hosted and managed deployments use a server-side Git adapter with equivalent operations. Read the pinned tree, create a scoped branch and commit only planned paths using an expected-head check. Open a pull or merge request against the protected destination. Record an idempotency key and reconcile branch, commit and review IDs on retries. A partial failure remains pending and cannot activate. Never push to the protected ref or run project hooks in the writer. Keep the production browser bundle free of local filesystem access.
-
-### Enforce trust at each boundary
-
-Check grants on preview, confirmation, branch updates, review, publish, inspection and rollback. Partition temporary workspaces, caches, audit and request keys by tenant and binding. Recheck provider grants on every mutation. Use short-lived server credentials scoped to the authorized installation. A missing capability disables the operation. Validate webhook authenticity, deduplicate deliveries and fetch authoritative provider state independently.
-
-Allow only declared public fields and vetted source paths. Resolve secret references at execution. Exclude environment files, credential-bearing URLs, generated artifacts, runtime data, symlinks and submodule escapes. Inspect content before persistence, remote submission or rendering. Block suspected secrets and unsupported content without recording values. Suppress request bodies, raw Git errors, patches and build logs in telemetry. Audit actor, action, scope, object IDs, policy decision, timestamp and outcome. Content scanning cannot prove arbitrary text is safe, so require trusted source authors and review alongside path and type restrictions.
+Studio distinguishes the checkout or remote branch tip, the draft base, reviewed commit, built candidate and active release. Refresh after a developer rebuild or a verified repository event. A newer Git tip alone never changes the live catalog. Show when a source change is awaiting build, when a new release is ready and which revision a run used. On conflicting edits preserve the draft and present base, current and proposed values subject to access controls.
 
 ### Verify the integrated tree
 
@@ -55,17 +59,13 @@ An independent authorized reviewer and required checks must cover the proposed c
 
 A trusted build service binds the repository ID, project path, object format and full commit ID to the exact artifact digest, build identity and canonical non-secret configuration digest. Use an external verified manifest to avoid embedding an artifact's own digest in its bytes. Store an immutable release ID and configuration revision referencing that manifest and snapshot. Ref names, tags and user-supplied labels are display hints only. Keep builds and manifests immutable and retain all artifacts needed for pending runs and eligible rollback targets.
 
-### Admit and recover by release
+### Authorize activation against the verified settings
 
-Prepare the candidate separately. Verify the manifest, actual artifact, scoped configuration, storage compatibility and readiness before switching the environment pointer with an expected predecessor check. Record activation and audit together. A failed rollout leaves the old release available. Workers verify their release against the admission decision, including for queues, schedules and webhooks. An advanced branch is pending work. An artifact or configuration mismatch removes the affected worker from admission.
+Consume the [settings snapshot](../derive-settings-from-git/design.md) and [run identity](../pin-run-release-identity/design.md) contracts. Validate the build, its complete catalog, eligible storage bindings and worker readiness before calling the guarded activation operation. Store the new active release, its snapshot reference and the audit decision atomically. Leave the previous release serving on failure. An approval or merge event alone never activates a deployment.
 
-Atomically capture the release and configuration revision at root admission. Propagate that identity through calls, fan-out, approvals, retries and recovery. Route continuations to compatible retained workers or block with an explicit reason. A deliberate rerun on a newer release creates a separate linked root. Expose the immutable tuple through authorized API, CLI and Studio views. Correlate traces using scoped release and run IDs without high-cardinality metric labels.
+In a linked project, publication in the existing Studio configuration contract means activation of a verified release. Restore creates a reviewed source change for a permanent revision. Emergency rollback is an authorized activation of a retained release. Unlinked projects retain the existing direct publication and local sync paths.
 
-For local builds record the original HEAD and dirty state of relevant staged, unstaged and untracked inputs at build time. Include workspace dependencies and lockfiles. Record the actual binary digest and effective configuration revision at launch. Mark missing, inconsistent or unverifiable evidence unknown and explicitly distinguish a later checkout change. Store no dirty patch or local absolute path. Dirty and unknown builds are local-only and cannot be promoted.
-
-### Roll back by activation
-
-Validate retained release eligibility, current authorization, configuration availability and schema compatibility. Create a new audited activation of the old artifact and snapshot under the same concurrency guard. Preserve Git and historical execution records. A permanent source reversal follows a reviewed revert through the normal pipeline. Never undo migrations or replay external effects as a side effect of rollback.
+Use the GTM fixture with a portable call limit of four. Edit the source through Studio to request eight. Confirm that saving, merging and indexing leave the active value at four. Deploy and admit a new run using eight, then resume a previous approval at four. Roll back and verify new admissions use four while existing runs retain their own snapshots. Verify the database contains only the public configuration and secret references, with live state stored separately.
 
 ## Risks / Trade-offs
 

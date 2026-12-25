@@ -1,0 +1,323 @@
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { readManifest } from "../src/api/project-bindings.server.ts";
+import type { Checkout, SourceFile } from "../src/api/checkout.ts";
+
+export type Role = "prompt" | "author" | "reviewer" | "operator";
+export type Binding = {
+  root: string;
+  directory: string;
+  repository: string;
+  project: string;
+  application: string;
+  target: string;
+  policy: string;
+  role: Role;
+  legacy?: boolean;
+  // Only host-approved auxiliary files can supplement a project's manifest.
+  additional?: Record<string, string[]>;
+};
+export type Caller = {
+  actor: string;
+  session: string;
+  tenant: string;
+  environment: string;
+  project: string;
+  application: string;
+  generation: number;
+  author: boolean;
+  keys: string[];
+};
+export class Rejected extends Error {
+  status: number;
+  constructor(status: number) {
+    super("Local source request denied");
+    this.status = status;
+  }
+}
+export function check(ok: unknown, status = 403): asserts ok {
+  if (!ok) throw new Rejected(status);
+}
+export function hash(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+export function safe(text: unknown): asserts text is string {
+  check(
+    typeof text === "string" &&
+      Buffer.byteLength(text) <= 262144 &&
+      !/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffd]|\r(?!\n)|-----BEGIN .*PRIVATE KEY|(?:secret|password|passwd|credential|api[_-]?key|token|cookie|authorization|conversation_history|runtime_payload|run_payload|messages|transcript)["']?\s*(?::\s*&?str\s*)?[:=]\s*\S|bearer\s+[a-z0-9._-]{8,}|[a-z][\w+.-]*:\/\/[^\s/]*@|(?:sk-[\w-]{16,}|AIza[\w-]{30,}|xox[baprs]-[\w-]+|gh[pousr]_[\w]{20,}|github_pat_\w+|AKIA[A-Z0-9]{16})/i.test(
+        text,
+      ),
+  );
+}
+export function select(bindings: Binding[], c: Caller) {
+  check(
+    c.tenant === "local" &&
+      c.environment === "development" &&
+      c.actor &&
+      c.session,
+  );
+  const found = bindings.filter(
+    (b) => b.application === c.application && b.project === c.project,
+  );
+  check(found.length === 1);
+  const b = found[0];
+  check(
+    /^[\w.-]+\/[\w.-]+$/.test(b.repository) &&
+      /^[\w./-]+$/.test(b.target) &&
+      !b.target.includes("..") &&
+      b.policy,
+  );
+  check(
+    b.directory === "." ||
+      b.directory.split("/").every((p) => /^[\w-][\w.-]*$/.test(p)),
+  );
+  safe(b.repository);
+  safe(b.target);
+  check(b.root.startsWith("/") && realpathSync.native(b.root) === b.root);
+  const base = resolve(b.root, b.directory);
+  for (const dir of [base, resolve(b.root, ".git"), resolve(base, "src")]) {
+    check(realpathSync.native(dir) === dir && lstatSync(dir).isDirectory());
+  }
+  if (!b.legacy) {
+    for (const group of [
+      "agents/prompts",
+      "steps",
+      "workflows",
+      "tools",
+      "surfaces",
+    ]) {
+      const p = resolve(base, "src/agent360_src", group);
+      check(realpathSync.native(p) === p && lstatSync(p).isDirectory());
+    }
+  }
+  return b;
+}
+
+export function grants(role: Role, author: boolean) {
+  return {
+    read: role !== "operator",
+    prompt: author && (role === "prompt" || role === "author"),
+    code: author && role === "author",
+    submit: false,
+    review: false,
+    deploy: false,
+  };
+}
+function git(root: string, ...args: string[]) {
+  return execFileSync(
+    "git",
+    [
+      "--no-optional-locks",
+      "-c",
+      "safe.directory=" + root,
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "core.untrackedCache=false",
+      "--literal-pathspecs",
+      ...args,
+    ],
+    {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 4194304,
+      timeout: 4000,
+      env: {
+        PATH: process.env.PATH,
+        HOME: "/nonexistent",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ALLOW_PROTOCOL: "",
+        GIT_NO_LAZY_FETCH: "1",
+      },
+    },
+  );
+}
+export function approved(file: string) {
+  check(
+    (/^src\/(?:[\w-]+\/)*[\w-]+\.(?:rs|json|md)$/.test(file) ||
+      file === "studio.bindings.json") &&
+      !/(?:secret|credential|password|passwd|token|private|api[_-]?key|(?:^|[._/-])(?:env|keys?|auth|id_rsa|pem|keystore|target|generated|runtime|transcripts?|logs?|sessions?|runs?|history|payloads?|credentials)(?:[._/-]|$))/i.test(
+        file,
+      ),
+  );
+}
+export function read(base: string, file: string): string | null {
+  approved(file);
+  const path = resolve(base, file);
+  check(realpathSync.native(dirname(path)) === dirname(path));
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return null;
+  check(
+    stat.isFile() &&
+      stat.nlink === 1 &&
+      stat.size <= 262144 &&
+      realpathSync.native(path) === path,
+  );
+  const text = readFileSync(path, "utf8");
+  safe(text);
+  return text;
+}
+export function inspect(b: Binding, c: Caller) {
+  const { root, directory, repository, target } = b,
+    base = resolve(root, directory);
+  const rights = grants(b.role, c.author);
+  check(rights.read && (c.author || b.role === "reviewer"));
+  const prefix = directory === "." ? "" : directory + "/";
+  const run = (...args: string[]) => git(root, ...args);
+  check(run("rev-parse", "--show-toplevel").trim() === root);
+  // A repository configured to run external clean filters is outside this writer's trust model.
+  check(
+    !run("config", "--local", "--name-only", "--list")
+      .split("\n")
+      .some((k) =>
+        /^(filter\.|include|core\.worktree|core\.attributesfile)/i.test(k),
+      ),
+  );
+  const commit = run("rev-parse", "--verify", "HEAD^{commit}").trim();
+  const head = run("rev-parse", "--abbrev-ref", "HEAD").trim();
+  const branch = head === "HEAD" ? null : head;
+  check(
+    /^[a-f0-9]{40,64}$/.test(commit) && (!branch || /^[\w./-]+$/.test(branch)),
+  );
+  if (branch) safe(branch);
+  const index = run("ls-files", "--stage", "-z");
+  const manifest = readManifest(base, b.application);
+  const mapText = read(base, "studio.bindings.json");
+  check(mapText);
+  const owners = new Map<string, string[]>();
+  for (const [key, files] of [
+    ...manifest,
+    ...Object.entries(b.additional ?? {}),
+  ]) {
+    for (const file of files) {
+      approved(file);
+      check(
+        b.legacy ||
+          file.startsWith("src/agent360_src/") ||
+          [
+            "src/agent360_src.rs",
+            "src/application.rs",
+            "src/studio.json",
+            "studio.bindings.json",
+          ].includes(file) ||
+          !!b.additional?.[key]?.includes(file),
+      );
+      const list = owners.get(file) ?? [];
+      if (!list.includes(key)) list.push(key);
+      owners.set(file, list);
+    }
+  }
+  const available = new Set(c.keys);
+  available.add("configuration/defaults");
+  const mapped = new Map<string, string[]>();
+  const paths: Checkout["paths"] = Object.create(null);
+  for (const [file, keys] of owners) {
+    if (!keys.every((k) => available.has(k))) continue;
+    if (file.endsWith(".md") && !isPrompt(file, keys)) continue;
+    if (keys.some((k) => k.startsWith("prompt/")) && !isPrompt(file, keys))
+      continue;
+    if (b.role === "prompt" && !isPrompt(file, keys)) continue;
+    mapped.set(prefix + file, keys);
+    for (const key of keys) (paths[key] ??= []).push(prefix + file);
+  }
+  // Validate the entire declaration before narrowing disclosure by principal.
+  const declared = new Set(
+    [...owners.keys(), "studio.bindings.json"].map((f) => prefix + f),
+  );
+  for (const row of index.split("\0")) {
+    const [mode, path] = row.split("\t");
+    if (!path) continue;
+    if (mode.startsWith("160000 "))
+      check(![...declared].some((f) => f.startsWith(path + "/")));
+    if (declared.has(path))
+      check(/^100(?:644|755) [a-f0-9]+ 0$/.test(mode), 409);
+  }
+  const changes: Checkout["changes"] = [];
+  const raw = run(
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--no-renames",
+    "--untracked-files=all",
+    "--ignore-submodules=all",
+    "--",
+    prefix + "src",
+    prefix + "studio.bindings.json",
+  );
+  for (const row of raw.split("\0")) {
+    const path = row.slice(3);
+    if (!mapped.has(path) && path !== prefix + "studio.bindings.json") continue;
+    for (const [i, code] of [...row.slice(0, 2)].entries()) {
+      if (code === " " || (i === 1 && code === "?")) continue;
+      changes.push({
+        path,
+        state: code === "?" ? "untracked" : i ? "unstaged" : "staged",
+        kind:
+          code === "D"
+            ? "removed"
+            : code === "A" || code === "?"
+              ? "added"
+              : "modified",
+      });
+    }
+  }
+  const stamp = [root, base, root + "/.git"].map((path) => {
+    const s = lstatSync(path);
+    return [s.dev, s.ino];
+  });
+  const identity = hash([
+    b,
+    stamp,
+    branch,
+    commit,
+    mapText,
+    c.generation,
+    c.author,
+    Object.keys(paths).sort(),
+  ]);
+  const context: Checkout = {
+    repository,
+    directory,
+    branch,
+    target,
+    commit,
+    identity,
+    changes,
+    paths,
+    writable: rights.prompt && branch === target,
+  };
+  const files = (key: string): SourceFile[] => {
+    check(Object.hasOwn(paths, key));
+    check(paths[key].length <= 16);
+    return paths[key].map((path) => {
+      const keys = mapped.get(path)!;
+      const file = path.slice(prefix.length);
+      check(rights.code || isPrompt(file, keys) || b.role === "reviewer");
+      for (
+        let dir = dirname(resolve(root, path));
+        dir !== root;
+        dir = dirname(dir)
+      ) {
+        check(!lstatSync(dir + "/.git", { throwIfNoEntry: false }));
+      }
+      return {
+        id: hash([path, keys]),
+        path,
+        owners: keys,
+        text: read(base, file),
+      };
+    });
+  };
+  return { context, files, stamp: hash([identity, index, changes]), prefix };
+}
+export function isPrompt(file: string, owners: string[]) {
+  return file.endsWith(".md") && owners.every((k) => k.startsWith("prompt/"));
+}

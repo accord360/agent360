@@ -27,6 +27,7 @@ pub use agent360_macros::{agent, agent_registration, step, tool, typed_tool, wor
 
 pub mod authoring;
 pub mod messaging;
+pub mod project;
 
 pub use agent360_adapters::incoming::{api, cli};
 

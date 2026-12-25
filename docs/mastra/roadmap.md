@@ -89,10 +89,10 @@ Join the first column to the family field in the CSV files. Each link points to 
 
 ## Existing change boundaries
 
-- [Workflow controls](../../openspec/changes/add-workflow-control-builtins/proposal.md) owns conditional, switch, iterator and collect semantics. Worker coordination consumes their persisted decisions.
-- [SDK notifications](../../openspec/changes/bind-notification-webhook-to-sdk/proposal.md) owns webhook registration. Channels reuse its authorized delivery boundary.
-- [Local Compose](../../openspec/changes/compose-studio-and-retire-examples/proposal.md) owns local startup. The operator change concerns application commands and editor behavior.
-- [Harness diagnostics](../../openspec/changes/diagnose-harness-runs/proposal.md) owns telemetry collection and run triage. Evaluations read authorized evidence and preserve uncertainty when it is missing.
+- [Workflow controls](../../openspec/changes/archive/2026-12-25-add-workflow-control-builtins/proposal.md) owns conditional, switch, iterator and collect semantics. Worker coordination consumes their persisted decisions.
+- [SDK notifications](../../openspec/changes/archive/2026-12-25-bind-notification-webhook-to-sdk/proposal.md) owns webhook registration. Channels reuse its authorized delivery boundary.
+- [Local Compose](../../openspec/changes/archive/2026-12-25-compose-studio-and-retire-examples/proposal.md) owns local startup. The operator change concerns application commands and editor behavior.
+- [Harness diagnostics](../../openspec/changes/archive/2026-12-25-diagnose-harness-runs/proposal.md) owns telemetry collection and run triage. Evaluations read authorized evidence and preserve uncertainty when it is missing.
 - [Reviewed Git projects](../../openspec/changes/publish-reviewed-git-projects/proposal.md) owns source review, provenance and activation. Deployment promotion consumes that identity across environments.
 
 ## Evidence still needed

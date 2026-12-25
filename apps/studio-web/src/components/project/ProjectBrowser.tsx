@@ -9,6 +9,7 @@ import {
 import { KindIcon } from "../Collection";
 import { useSession } from "../Studio";
 import "./ProjectBrowser.css";
+import { Repository } from "../source/LocalEditor";
 
 const editors = {
   agent: "/agents",
@@ -205,6 +206,7 @@ export function ProjectBrowser() {
         )}
       </div>
       {error && <p role="alert">{error}</p>}
+      <Repository rights={catalog.rights} app={catalog.app} />
       <ProjectList project={catalog.project} kind={kind} search={search} />
     </div>
   );

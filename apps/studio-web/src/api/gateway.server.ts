@@ -1,3 +1,4 @@
+import { localSource } from "./checkout.server";
 import { projectComponents } from "./project-components.server";
 import { title, triggeredWorkflows } from "../triggeredWorkflows";
 import type { Command, Item } from "./index";
@@ -56,7 +57,8 @@ export async function execute(
       json: JSON.stringify(
         [...connections()].map(([key, name]) => ({
           key,
-          name: (key === "default" && process.env.AGENT360_STUDIO_LABEL) ||
+          name:
+            (key === "default" && process.env.AGENT360_STUDIO_LABEL) ||
             key + " · " + name,
         })),
       ),
@@ -83,7 +85,7 @@ export async function execute(
   )
     return { status: 403, error: "Remote connections require HTTPS." };
   async function call(path: string, body?: unknown, cursor?: number) {
-    const start=performance.now();
+    const start = performance.now();
     const response = await fetch(url.origin + "/v1/admin/" + path, {
       method: body ? "POST" : "GET",
       redirect: "error",
@@ -100,9 +102,15 @@ export async function execute(
       ),
     });
     if (local && process.env.AGENT360_GATEWAY_LOGS === "1") {
-      const id=response.headers.get("x-agent360-trace-id") ?? "";
-      console.info(JSON.stringify({operation:"agent360.studio.gateway",status:response.status,
-        duration_ms:Math.round(performance.now()-start),trace_id:/^[a-f0-9]{32}$/.test(id)?id:undefined}));
+      const id = response.headers.get("x-agent360-trace-id") ?? "";
+      console.info(
+        JSON.stringify({
+          operation: "agent360.studio.gateway",
+          status: response.status,
+          duration_ms: Math.round(performance.now() - start),
+          trace_id: /^[a-f0-9]{32}$/.test(id) ? id : undefined,
+        }),
+      );
     }
     if (!response.ok) throw response;
     if (cursor !== undefined) {
@@ -120,7 +128,15 @@ export async function execute(
   }
   try {
     let result: unknown;
-    if (!local && /^(sync|source)-/.test(input.action))
+    if (typeof input.action !== "string")
+      return { status: 403, error: "Invalid action." };
+    const localWriter = local && process.env.AGENT360_LOCAL_WRITER === "1";
+    if (
+      localWriter &&
+      /^(save|restore-agent|publish|sync-.*|source-.*)$/.test(input.action)
+    )
+      throw new Response(null, { status: 403 });
+    if (!local && /^(sync|source|git)-/.test(input.action))
       return {
         status: 403,
         error: "Source access requires the local development connection.",
@@ -136,7 +152,8 @@ export async function execute(
         "sync-apply",
       ].includes(input.action)
     ) {
-      if (!local || (await call("capabilities")).managed)
+      const grants = await call("capabilities");
+      if (!local || grants.managed || grants.linked)
         throw new Response(null, { status: 403 });
       const { sync } = await import("./source-sync.server");
       return {
@@ -210,8 +227,19 @@ export async function execute(
         result = await call(input.key!, input.config);
         break;
       }
+      case "git-open":
+      case "git-save":
+      case "git-review":
+      case "git-apply":
+      case "git-discard":
+      case "git-status":
       case "catalog": {
         const rights = await call("capabilities");
+        if (
+          input.action !== "catalog" &&
+          (!localWriter || !rights.linked || rights.managed)
+        )
+          throw new Response(null, { status: 403 });
         if (
           rights.version === "v1" &&
           rights.managed &&
@@ -243,6 +271,39 @@ export async function execute(
           if (components.length >= page.total || !page.components.length) break;
         }
         rights.source_sync = false;
+        delete rights.checkout;
+        if (input.action !== "catalog") {
+          if (
+            !session ||
+            !current ||
+            sessions.get(session) !== current ||
+            current.expires <= Date.now()
+          )
+            throw new Response(null, { status: 401 });
+          result = await localSource(
+            input,
+            session,
+            url,
+            app,
+            rights,
+            components,
+          );
+          break;
+        }
+        if (rights.linked || localWriter) {
+          rights.publish = rights.edit = rights.preview = false;
+          if (rights.linked && localWriter && session) {
+            rights.checkout = await localSource(
+              { action: "git-status" },
+              session,
+              url,
+              app,
+              rights,
+              components,
+            ).catch(() => undefined);
+          }
+          rights.linked = true;
+        }
         if (
           import.meta.env.DEV &&
           local &&
@@ -321,7 +382,8 @@ export async function execute(
         for (const entry of detail.graph?.entries ?? [])
           if (entry.path === "/v1/webhooks/{trigger}")
             entry.url =
-              (local && process.env.AGENT360_PUBLIC_API || url.origin) + entry.path.replace("{trigger}", segment(entry.name));
+              ((local && process.env.AGENT360_PUBLIC_API) || url.origin) +
+              entry.path.replace("{trigger}", segment(entry.name));
 
         break;
       }
@@ -379,6 +441,18 @@ export async function execute(
           error: "Step rejected this input. Check its type and value.",
         };
     }
+    if (
+      typeof input.action === "string" &&
+      input.action.startsWith("git-") &&
+      status !== 401
+    )
+      return {
+        status,
+        error:
+          status === 409
+            ? "The checkout, draft or review changed. Refresh source and compare again. Your saved draft is retained."
+            : "Source unavailable. Check the project, mapped files, permissions and sensitive content.",
+      };
     if (status === 409 && /^(sync|source)-/.test(input.action))
       return {
         status,
