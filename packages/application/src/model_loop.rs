@@ -1,4 +1,5 @@
 //! Agent360-owned bounded model/tool loop; no persistence or recovery claims.
+use crate::{TurnFinishReason, TurnInput, TurnLimits, TurnOutcome};
 use agent360_core::{
     ContentBlock, Error, Executor, Message, ModelProvider, ModelRequest, Result, Role, Tool,
 };
@@ -51,6 +52,19 @@ pub struct AgentLoop<'a> {
     tools: &'a [&'a dyn Tool],
 }
 impl<'a> AgentLoop<'a> {
+    pub fn turn(&self, input: TurnInput, limits: TurnLimits) -> TurnOutcome {
+        let invocation = agent360_core::Invocation {
+            control: Some(input.control),
+            ..Default::default()
+        };
+        run_turn(
+            self,
+            &input.text,
+            &invocation,
+            limits,
+            input.output_schema.as_ref(),
+        )
+    }
     pub fn new(
         agent: &'a Agent,
         provider: &'a dyn ModelProvider,
@@ -124,10 +138,51 @@ pub fn execute_report_with_context(
     input: &str,
     invocation: &agent360_core::Invocation,
 ) -> agent360_core::ExecutionReport {
-    use agent360_core::{AgentPhase, AgentProgress, telemetry};
+    let outcome = run_turn(
+        &AgentLoop::new(agent, provider, tools),
+        input,
+        invocation,
+        TurnLimits::default(),
+        None,
+    );
+    agent360_core::ExecutionReport {
+        result: outcome.result,
+        tools: outcome.tools,
+    }
+}
+
+fn run_turn(
+    binding: &AgentLoop<'_>,
+    input: &str,
+    invocation: &agent360_core::Invocation,
+    limits: TurnLimits,
+    output_schema: Option<&serde_json::Value>,
+) -> TurnOutcome {
+    use agent360_core::{AgentPhase, AgentProgress, StopReason, telemetry};
+    let AgentLoop {
+        agent,
+        provider,
+        tools,
+    } = *binding;
+    let limits = agent.policy.execution.limits.intersect(limits);
+    let mut scoped = invocation.clone();
+    scoped.deadline_unix_ms = [
+        limits.deadline_unix_ms,
+        invocation.deadline_unix_ms,
+        invocation.control.as_ref().and_then(|c| c.deadline_unix_ms),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    if let Some(deadline) = scoped.deadline_unix_ms {
+        scoped
+            .control
+            .get_or_insert_with(Default::default)
+            .deadline_unix_ms = Some(deadline);
+    }
+    let invocation = &scoped;
     let configured;
-    let filtered;
-    let (agent, tools) = if let Some(settings) = &invocation.model_override {
+    let agent = if let Some(settings) = &invocation.model_override {
         let mut resolved = agent.clone();
         resolved.instructions.clone_from(&settings.text);
         resolved.model.clone_from(&settings.model);
@@ -139,14 +194,9 @@ pub fn execute_report_with_context(
         }
         resolved.max_model_calls = settings.calls.min(agent.max_model_calls);
         configured = resolved;
-        filtered = tools
-            .iter()
-            .copied()
-            .filter(|t| !settings.disabled.contains(&t.definition().name))
-            .collect::<Vec<_>>();
-        (&configured, filtered.as_slice())
+        &configured
     } else {
-        (agent, tools)
+        agent
     };
     let context = invocation.trace.as_ref();
     let emit = |phase, tool: Option<&str>| {
@@ -164,33 +214,57 @@ pub fn execute_report_with_context(
         .unwrap_or_else(|| telemetry::Operation::start(telemetry::AGENT));
     let _context = execution.enter_context();
     let mut history = vec![];
+    let mut model_calls = 0;
+    let mut model_finish_reason = None;
+    let mut finish_reason = TurnFinishReason::Failed;
+    let mut remaining = limits.max_calls.unwrap_or(usize::MAX);
+    let mut remaining_tools = limits.max_tool_calls.unwrap_or(usize::MAX);
     let result = (|| {
-        let definitions: Vec<_> = tools.iter().map(|tool| tool.definition()).collect();
-        for (index, definition) in definitions.iter().enumerate() {
-            if definitions[..index]
-                .iter()
-                .any(|other| other.name == definition.name)
-            {
-                return Err(Error(format!("duplicate tool: {}", definition.name)));
-            }
-        }
+        invocation.check_control()?;
+        let processors = &agent.policy.execution.processors;
+        let process_text = |stage, text: String| -> Result<String> {
+            let mut value = serde_json::Value::String(text);
+            processors.process(stage, &agent.model, None, &mut value, invocation)?;
+            let serde_json::Value::String(text) = value else {
+                return Err(Error("invalid processor frame".into()));
+            };
+            Ok(text)
+        };
+        let input = process_text(crate::Stage::Input, input.to_owned())?;
+        let mut instructions = agent.instructions.clone();
+        let validator = if let Some(schema) = output_schema {
+            let validator = crate::agent_schema::compile("output", schema)?;
+            instructions.push_str(&format!("\nReturn only a JSON value matching this output schema, without code fences: {schema}"));
+            Some(validator)
+        } else {
+            None
+        };
+        let instructions = process_text(crate::Stage::Context, instructions)?;
+        let mut registry = crate::ToolRegistry::new(agent, tools, invocation)?;
         let mut request = ModelRequest::new(
             &agent.model,
             vec![
-                Message::text(Role::System, &agent.instructions),
+                Message::text(Role::System, instructions),
                 Message::text(Role::User, input),
             ],
         );
-        request.tools = definitions;
-        request.control = invocation.control.clone().or_else(|| {
-            invocation
-                .deadline_unix_ms
-                .map(|deadline| agent360_core::ExecutionControl::new(Some(deadline)))
-        });
+        request.tools = registry.definitions();
+        request.control = invocation.control.clone();
         request.options = (*agent.model_options).clone();
-        let mut seen_ids = std::collections::BTreeSet::new();
-        for turn in 0..agent.max_model_calls {
+        let models = agent
+            .max_model_calls
+            .min(limits.max_model_calls.unwrap_or(usize::MAX));
+        for turn in 0..models {
             invocation.check_control()?;
+            if remaining == 0 {
+                break;
+            }
+            // Apply the model gate to the effective user message before each request.
+            if !processors.is_empty()
+                && let ContentBlock::Text { text } = &mut request.messages[1].content[0]
+            {
+                *text = process_text(crate::Stage::Model, std::mem::take(text))?;
+            }
             emit(
                 if turn == 0 {
                     AgentPhase::ModelStarted
@@ -199,9 +273,13 @@ pub fn execute_report_with_context(
                 },
                 None,
             );
-            let response = {
+            invocation.check_control()?;
+            remaining -= 1;
+            model_calls += 1;
+            let mut response = {
                 telemetry::observe_model(telemetry::MODEL, |_| {
-                    let result = provider.complete(&request)?;
+                    let result = provider.complete_checked(&request)?;
+                    model_finish_reason = Some(result.finish_reason);
                     invocation.check_control()?;
                     result.validate(provider.descriptor().id)?;
                     Ok(result)
@@ -215,44 +293,57 @@ pub fn execute_report_with_context(
                         id,
                         name,
                         arguments,
-                    } => Some((id.clone(), name.clone(), arguments.clone())),
+                    } => Some(crate::ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                    }),
                     _ => None,
                 })
                 .collect();
             if calls.is_empty() {
-                let text = response.final_text()?;
-                execution.success();
+                let text = process_text(crate::Stage::Output, response.final_text()?)?;
+                if let Some(validator) = &validator
+                    && !serde_json::from_str(&text).is_ok_and(|value| validator.is_valid(&value))
+                {
+                    finish_reason = TurnFinishReason::InvalidOutput;
+                    return Err(Error("agent output does not match schema".into()));
+                }
                 return Ok(text);
             }
-            // Validate the full batch before performing the first effect.
-            let mut indices = Vec::new();
-            for (id, name, arguments) in &calls {
-                let mut check = execution.child(telemetry::TOOL_VALIDATE);
-                if !seen_ids.insert(id.clone()) {
-                    check.reason(telemetry::Reason::ToolDuplicate);
-                    return Err(Error("duplicate tool call ID".into()));
-                }
-                let index = request
-                    .tools
-                    .iter()
-                    .position(|t| t.name == *name)
-                    .ok_or_else(|| {
-                        check.reason(telemetry::Reason::ToolUnknown);
-                        Error(format!("unknown tool: {name}"))
-                    })?;
-                tools[index]
-                    .validate_input(arguments)
-                    .inspect_err(|_| check.reason(telemetry::Reason::ToolInvalid))?;
-                check.success();
-                indices.push(index);
+            // Reserve the entire batch before the first effect.
+            if calls.len() > remaining.min(remaining_tools) {
+                finish_reason = TurnFinishReason::BudgetExhausted;
+                execution.reason(telemetry::Reason::CallLimit);
+                return Err(Error("tool batch exceeds turn call budget".into()));
+            }
+            remaining -= calls.len();
+            remaining_tools -= calls.len();
+            let checked = registry.authorize_batch(calls)?;
+            // Carry only approved, processed arguments into subsequent model requests.
+            let arguments = response.content.iter_mut().filter_map(|block| match block {
+                ContentBlock::ToolCall { arguments, .. } => Some(arguments),
+                _ => None,
+            });
+            for (args, call) in arguments.zip(&checked) {
+                args.clone_from(&call.request().call.arguments);
             }
             request.messages.push(response.assistant_message());
-            for ((id, name, arguments), index) in calls.into_iter().zip(indices) {
+            for call in checked {
+                let name = &call.request().call.name;
                 invocation.check_control()?;
-                emit(AgentPhase::ToolStarted, Some(&name));
+                emit(AgentPhase::ToolStarted, Some(name));
+                invocation.check_control()?;
                 let mut signal = execution.child(telemetry::TOOL);
                 let _scope = signal.enter_context();
-                let result = tools[index].invoke_with_context(arguments.clone(), invocation);
+                let receipt = crate::ToolRegistry::invoke(call)
+                    .inspect_err(|_| signal.reason(telemetry::Reason::Forbidden))?;
+                let crate::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } = receipt.request.call;
+                let result = receipt.result;
                 if result.is_err() {
                     signal.reason(telemetry::Reason::ToolFailed);
                 }
@@ -279,39 +370,43 @@ pub fn execute_report_with_context(
                     .push(Message::tool_result(id, name, output));
             }
         }
+        finish_reason = TurnFinishReason::BudgetExhausted;
         execution.reason(telemetry::Reason::CallLimit);
-        Err(Error("model call limit reached".into()))
+        Err(Error(
+            if remaining == 0 {
+                "turn call limit reached"
+            } else {
+                "model call limit reached"
+            }
+            .into(),
+        ))
     })();
     let result = match invocation.check_control() {
         Err(error) => Err(error),
         Ok(()) => result,
     };
-    emit(
-        if matches!(
-            result
-                .as_ref()
-                .err()
-                .and_then(agent360_core::StopReason::from_error),
-            Some(agent360_core::StopReason::Cancelled)
-        ) {
+    let phase = match result.as_ref().err().and_then(StopReason::from_error) {
+        Some(StopReason::Cancelled) => {
+            finish_reason = TurnFinishReason::Cancelled;
             AgentPhase::Cancelled
-        } else if matches!(
-            result
-                .as_ref()
-                .err()
-                .and_then(agent360_core::StopReason::from_error),
-            Some(agent360_core::StopReason::DeadlineExceeded)
-        ) {
+        }
+        Some(StopReason::DeadlineExceeded) => {
+            finish_reason = TurnFinishReason::DeadlineExceeded;
             AgentPhase::DeadlineExceeded
-        } else if result.is_ok() {
+        }
+        None if result.is_ok() => {
+            execution.success();
+            finish_reason = TurnFinishReason::Completed;
             AgentPhase::Completed
-        } else {
-            AgentPhase::Failed
-        },
-        None,
-    );
-    agent360_core::ExecutionReport {
+        }
+        None => AgentPhase::Failed,
+    };
+    emit(phase, None);
+    TurnOutcome {
         result,
         tools: history,
+        model_calls,
+        model_finish_reason,
+        finish_reason,
     }
 }

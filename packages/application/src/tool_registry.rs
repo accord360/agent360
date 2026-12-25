@@ -1,0 +1,201 @@
+//! One registry per turn. Only complete, authorized batches can mint single-use calls.
+use crate::{
+    Agent, Error, Invocation, Result, Tool, ToolCall, ToolDefinition, ToolReceipt, ToolRequest,
+};
+use agent360_core::{
+    ToolChoice,
+    telemetry::{self, Reason},
+};
+use std::collections::BTreeSet;
+
+struct Entry<'a> {
+    definition: ToolDefinition,
+    tool: &'a dyn Tool,
+    input: jsonschema::Validator,
+    output: Option<jsonschema::Validator>,
+}
+
+/// A caller cannot construct, clone, edit or rebind a checked call.
+pub struct AuthorizedCall<'a> {
+    request: ToolRequest,
+    entry: &'a Entry<'a>,
+    agent: &'a Agent,
+    context: &'a Invocation,
+}
+impl AuthorizedCall<'_> {
+    pub fn request(&self) -> &ToolRequest {
+        &self.request
+    }
+}
+
+pub struct ToolRegistry<'a> {
+    entries: Vec<Entry<'a>>,
+    agent: &'a Agent,
+    context: &'a Invocation,
+    turn_id: String,
+    seen: BTreeSet<String>,
+}
+
+impl<'a> ToolRegistry<'a> {
+    pub fn new(agent: &'a Agent, tools: &[&'a dyn Tool], context: &'a Invocation) -> Result<Self> {
+        let mut entries = Vec::new();
+        let mut names = BTreeSet::new();
+        for &tool in tools {
+            let definition = tool.definition();
+            let name = &definition.name;
+            if name.trim().is_empty() || !names.insert(name.clone()) {
+                return Err(Error("blank or duplicate tool name".into()));
+            }
+            if !agent.policy.execution.tools.allows(name)
+                || context
+                    .model_override
+                    .as_ref()
+                    .is_some_and(|s| s.disabled.contains(name))
+                || match &agent.model_options.tool_choice {
+                    ToolChoice::None => true,
+                    ToolChoice::Named(selected) => name != selected,
+                    _ => false,
+                }
+            {
+                continue;
+            }
+            // Schemas are registered by trusted code. The dependency has network and file resolution disabled.
+            let compile = |schema: &serde_json::Value| {
+                jsonschema::validator_for(schema).map_err(|_| Error("invalid tool schema".into()))
+            };
+            entries.push(Entry {
+                input: compile(&definition.input_schema)?,
+                output: tool.output_schema().as_ref().map(compile).transpose()?,
+                definition,
+                tool,
+            });
+        }
+        Ok(Self {
+            entries,
+            agent,
+            context,
+            turn_id: telemetry::TraceContext::fresh().trace_id,
+            seen: BTreeSet::new(),
+        })
+    }
+
+    pub fn definitions(&self) -> Vec<ToolDefinition> {
+        self.entries.iter().map(|e| e.definition.clone()).collect()
+    }
+
+    pub fn authorize_batch(&mut self, calls: Vec<ToolCall>) -> Result<Vec<AuthorizedCall<'_>>> {
+        let mut checked = Vec::with_capacity(calls.len());
+        let mut ids = BTreeSet::new();
+        let context = self.context;
+        let policy = &self.agent.policy.execution.tools;
+        for mut call in calls {
+            context.check_control()?;
+            let mut signal = telemetry::Operation::start(telemetry::TOOL_VALIDATE);
+            if call.id.trim().is_empty()
+                || self.seen.contains(&call.id)
+                || !ids.insert(call.id.clone())
+            {
+                signal.reason(Reason::ToolDuplicate);
+                return Err(Error("blank or duplicate tool call ID".into()));
+            }
+            let Some(entry) = self.entries.iter().find(|e| e.definition.name == call.name) else {
+                signal.reason(Reason::ToolUnknown);
+                return Err(Error("tool unavailable".into()));
+            };
+            self.agent.policy.execution.processors.process(
+                crate::Stage::Tool,
+                &self.agent.model,
+                Some(&call.name),
+                &mut call.arguments,
+                context,
+            )?;
+            if !call.arguments.is_object()
+                || !entry.input.is_valid(&call.arguments)
+                || entry.tool.validate_input(&call.arguments).is_err()
+            {
+                signal.reason(Reason::ToolInvalid);
+                return Err(Error("invalid tool input".into()));
+            }
+            let request = ToolRequest {
+                application: context.application.clone(),
+                caller: context.caller.clone(),
+                conversation: context.conversation.clone(),
+                agent: self.agent.name.clone(),
+                run_id: context.run_id.clone(),
+                step_id: context.step_id.clone(),
+                attempt: context.attempt,
+                generation: context.config_generation,
+                turn_id: self.turn_id.clone(),
+                call,
+            };
+            if !policy.permits(&request) {
+                signal.reason(Reason::Forbidden);
+                return Err(Error("tool approval required".into()));
+            }
+            signal.success();
+            checked.push(AuthorizedCall {
+                request,
+                entry,
+                context,
+                agent: self.agent,
+            });
+        }
+        context.check_control()?;
+        self.seen.extend(ids);
+        Ok(checked)
+    }
+
+    /// Recheck the live approval at the effect boundary, then consume the call.
+    pub fn invoke(call: AuthorizedCall<'_>) -> Result<ToolReceipt> {
+        let AuthorizedCall {
+            request,
+            entry,
+            context,
+            agent,
+        } = call;
+        let policy = &agent.policy.execution.tools;
+        context.check_control()?;
+        if !policy.permits(&request) {
+            return Err(Error("tool approval required".into()));
+        }
+        context.check_control()?;
+        let result = entry
+            .tool
+            .invoke_with_context(request.call.arguments.clone(), context)
+            .map_err(|error| {
+                if !agent.policy.execution.processors.is_empty()
+                    && agent360_core::StopReason::from_error(&error).is_none()
+                {
+                    Error("tool execution failed".into())
+                } else {
+                    error
+                }
+            })
+            .and_then(|mut value| {
+                let validate = |v: &serde_json::Value| {
+                    if entry
+                        .output
+                        .as_ref()
+                        .is_some_and(|schema| !schema.is_valid(v))
+                    {
+                        return Err(Error("invalid tool output".into()));
+                    }
+                    Ok(())
+                };
+                validate(&value)?;
+                let processors = &agent.policy.execution.processors;
+                if !processors.is_empty() {
+                    processors.process(
+                        crate::Stage::ToolResult,
+                        &agent.model,
+                        Some(&request.call.name),
+                        &mut value,
+                        context,
+                    )?;
+                    validate(&value)?;
+                }
+                Ok(value)
+            });
+        Ok(ToolReceipt { request, result })
+    }
+}

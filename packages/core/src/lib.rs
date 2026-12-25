@@ -18,10 +18,14 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 mod progress;
 pub use progress::*;
+mod turn;
+pub use turn::*;
 mod control;
 pub use control::*;
 mod model;
 pub use model::*;
+mod stream;
+pub use stream::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
@@ -88,6 +92,10 @@ pub trait RunStore: Send + Sync {
     fn save(&self, expected_sequence: u64, run: RunRecord) -> Result<()>;
 }
 
+mod processor;
+pub use processor::*;
+mod tool_policy;
+pub use tool_policy::*;
 mod tools;
 pub use tools::TypedTool;
 
@@ -100,6 +108,13 @@ pub use tools::TypedTool;
 pub trait Executor: Send + Sync {
     fn tool_definitions(&self) -> Vec<ToolDefinition> {
         Vec::new()
+    }
+    /// Output schemas are optional for legacy and custom executors.
+    fn tool_contracts(&self) -> Vec<(ToolDefinition, Option<Value>)> {
+        self.tool_definitions()
+            .into_iter()
+            .map(|definition| (definition, None))
+            .collect()
     }
     fn execute_report(&self, input: &str, context: &Invocation) -> ExecutionReport {
         ExecutionReport {
@@ -121,3 +136,9 @@ mod delivery;
 pub use delivery::*;
 
 pub mod catalog;
+
+mod authorization;
+pub use authorization::{AccessRequest, Authorizer, Grant, Operation};
+
+mod capabilities;
+pub use capabilities::*;

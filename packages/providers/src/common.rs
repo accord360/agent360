@@ -98,3 +98,38 @@ pub(crate) fn response(
     response.validate(provider)?;
     Ok(response)
 }
+
+/// Protocol fixtures exercise these exact bindings. These are adapter tests,
+/// independent of the credentials, availability or behavior of any live service.
+pub(crate) fn capabilities(descriptor: ProviderDescriptor, model: &str) -> ModelCapabilities {
+    let adapter = descriptor.id;
+    let mut caps = ModelCapabilities::declared(descriptor, env!("CARGO_PKG_VERSION"), model);
+    caps.reasoning = crate::reasoning::capabilities(adapter, model);
+    caps.image_input = ModelSupport::Unsupported;
+    caps.streaming = ModelSupport::Unsupported;
+    caps.structured_output = ModelSupport::Unsupported;
+    let tested_model = match adapter {
+        "openai" => "o3",
+        "anthropic" => "claude-sonnet-4-5",
+        "gemini" => "gemini-2.5-flash",
+        "bedrock" => "openai.gpt-oss-120b-1:0",
+        "echo" => "fixture/echo",
+        _ => return caps,
+    };
+    if model == tested_model {
+        let tested = |operation| {
+            ModelSupport::Tested(ModelEvidence {
+                adapter,
+                version: "0.1.0",
+                model: tested_model,
+                operation,
+                suite: "protocol::negotiated_text_and_tool_roundtrips",
+                environment: EvidenceEnvironment::Offline,
+                passed: true,
+            })
+        };
+        caps.text = tested(ModelOperation::Text);
+        caps.tool_calls = tested(ModelOperation::ToolCalls);
+    }
+    caps
+}

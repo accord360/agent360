@@ -76,6 +76,8 @@ impl AgentRegistration<'_> {
 }
 pub struct ApplicationConfig<'a, S> {
     pub store: S,
+    /// Additional restrictions on verified caller operations. Existing ownership checks still apply.
+    pub authorizer: Option<Arc<dyn crate::Authorizer>>,
     pub runtime: RuntimeSettings,
     pub agents: Vec<AgentRegistration<'a>>,
     pub workflows: Vec<(String, Graph)>,
@@ -104,6 +106,7 @@ impl<'a, S> ApplicationConfig<'a, S> {
     pub fn new(store: S) -> Self {
         Self {
             store,
+            authorizer: None,
             runtime: RuntimeSettings::default(),
             agents: vec![],
             workflows: vec![],
@@ -149,6 +152,9 @@ impl<'a, S> ApplicationConfig<'a, S> {
 }
 struct Boxed<'a>(Box<dyn Executor + 'a>);
 impl Executor for Boxed<'_> {
+    fn tool_contracts(&self) -> Vec<(agent360_core::ToolDefinition, Option<serde_json::Value>)> {
+        self.0.tool_contracts()
+    }
     fn tool_definitions(&self) -> Vec<agent360_core::ToolDefinition> {
         self.0.tool_definitions()
     }
@@ -177,8 +183,12 @@ impl<'a, S: RunStore> Application<'a, S> {
         config: ApplicationConfig<'a, S>,
         workspace: crate::Workspace,
     ) -> Result<Self> {
+        if let Some(error) = config.validate_manifest().into_iter().next() {
+            return Err(error);
+        }
         let mut app = Self::new(config.store);
         app.workspace = workspace;
+        app.authorizer = config.authorizer;
         app.configure(config.runtime)?;
         for agent in config.agents {
             match agent {
@@ -297,7 +307,19 @@ impl<'a, S: RunStore> Application<'a, S> {
         Ok(())
     }
     pub fn register_tool(&mut self, key: impl Into<String>, tool: Arc<dyn Tool>) -> Result<()> {
-        insert(&mut self.tools, key.into(), tool)
+        let key = key.into();
+        if self.tools.contains_key(&key) {
+            return Err(Error("blank or duplicate registration key".into()));
+        }
+        self.install_tools([(
+            key.clone(),
+            crate::registry::ToolContract {
+                input: tool.definition().input_schema,
+                output: tool.output_schema(),
+            },
+        )])?;
+        self.tools.insert(key, tool);
+        Ok(())
     }
     pub fn register_provider(
         &mut self,
@@ -629,8 +651,35 @@ impl<'a, S: RunStore> Application<'a, S> {
             context,
         )
     }
+    /// Recheck the original decision before continuing on behalf of a reviewer.
+    pub fn resume_decision(
+        &self,
+        id: &str,
+        step: &str,
+        caller: &crate::VerifiedCaller,
+    ) -> Result<GraphRun> {
+        let run = self.graph_run(id)?;
+        let approval = run
+            .steps
+            .get(step)
+            .and_then(|s| s.approval.as_ref())
+            .filter(|a| a.reviewer == caller.id() && a.decision.is_some())
+            .ok_or_else(|| Error("approval unavailable".into()))?;
+        if approval.decided_by.as_deref() != Some(self.ensure_user(caller)?.user_id.as_str()) {
+            return Err(Error("approval unavailable".into()));
+        }
+        self.continue_workflow(id, Some(caller))
+    }
+
     /// Resume accepted trusted work and then any waiting parent graph using stored context.
     pub fn resume_workflow(&self, id: &str) -> Result<GraphRun> {
+        self.continue_workflow(id, None)
+    }
+    fn continue_workflow(
+        &self,
+        id: &str,
+        reviewer: Option<&crate::VerifiedCaller>,
+    ) -> Result<GraphRun> {
         let mut current = id.to_owned();
         for _ in 0..crate::constants::MAX_DELEGATION_DEPTH {
             let run = self.graph_run(&current)?;
@@ -638,6 +687,9 @@ impl<'a, S: RunStore> Application<'a, S> {
             let mut context = run.context;
             if context.workflow_stack.last() == Some(&run.workflow) {
                 context.workflow_stack.pop();
+            }
+            if let Some(caller) = reviewer {
+                self.authorize(caller, crate::Operation::ResumeRun(current.clone()))?;
             }
             let resumed = self.run_workflow(&run.workflow, &run.id, run.input, context)?;
             if matches!(
@@ -713,6 +765,13 @@ impl<'a, S: RunStore> Application<'a, S> {
                 "operator is not authorized to reconcile effects".into(),
             ));
         }
+        self.authorize(
+            operator,
+            crate::Operation::ReconcileEffect {
+                run: id.into(),
+                step: step.into(),
+            },
+        )?;
         let user = self.ensure_user(operator)?;
         let run = self.graph_run(id)?;
         if self
@@ -761,6 +820,16 @@ impl<'a, S: RunStore> Application<'a, S> {
             .store()
             .state_store()
             .ok_or_else(|| Error("state capability unavailable".into()))?;
+        self.authorize(
+            verified_reviewer,
+            crate::Operation::Decide {
+                run: id.into(),
+                step: step.into(),
+                allow,
+            },
+        )?;
+        // A saved decision makes the run eligible for background recovery.
+        self.authorize(verified_reviewer, crate::Operation::ResumeRun(id.into()))?;
         let user = self.ensure_user(verified_reviewer)?;
         agent360_runtime::graph::decide_as(
             store,
@@ -931,7 +1000,7 @@ impl<S: RunStore> StepHost for Application<'_, S> {
                     options: Default::default(),
                     extensions: Value::Null,
                 };
-                let response = self.providers[provider].complete(&request)?;
+                let response = self.providers[provider].complete_checked(&request)?;
                 response.validate(self.providers[provider].descriptor().id)?;
                 serde_json::to_value(response).map_err(|e| Error(e.to_string()))?
             }

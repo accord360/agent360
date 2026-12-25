@@ -144,6 +144,9 @@ pub struct GenerationOptions {
     pub top_p: Option<f64>,
     pub stop_sequences: Vec<String>,
     pub tool_choice: ToolChoice,
+    /// Optional strict requirements, evaluated locally and never forwarded to vendors.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub required_operations: Vec<crate::ModelOperation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -483,13 +486,65 @@ impl From<Error> for ProviderError {
 }
 pub type ModelResult<T> = std::result::Result<T, ProviderError>;
 
-/// One synchronous seam for every provider. Streaming/async/cancellation deferred.
+/// Providers support blocking completion and optional native deltas.
 pub trait ModelProvider: Send + Sync {
+    /// Implement alongside per-model streaming evidence. Synchronous adapters default to none.
+    fn streaming(&self) -> Option<&dyn crate::StreamingModel> {
+        None
+    }
     fn descriptor(&self) -> ProviderDescriptor {
         ProviderDescriptor::default()
     }
     fn reasoning_capabilities(&self, _: &str) -> ReasoningCapabilities {
         ReasoningCapabilities::default()
+    }
+    fn capabilities(&self, model: &str) -> crate::ModelCapabilities {
+        let mut caps = crate::ModelCapabilities::declared(self.descriptor(), "unversioned", model);
+        caps.reasoning = self.reasoning_capabilities(model);
+        caps
+    }
+    fn preflight(&self, request: &ModelRequest) -> ModelResult<()> {
+        let caps = self.capabilities(&request.model);
+        if caps.adapter != self.descriptor().id || caps.model != request.model {
+            return Err(ProviderError::new(
+                self.descriptor().id,
+                ProviderErrorKind::InvalidConfiguration,
+            ));
+        }
+        caps.require(&request.options.required_operations)?;
+        // Existing custom providers may use the legacy default descriptor. Preserve
+        // ordinary calls unless the adapter explicitly rules out the operation.
+        if caps.text == crate::ModelSupport::Unsupported {
+            return Err(
+                ProviderError::new(caps.adapter, ProviderErrorKind::UnsupportedFeature)
+                    .with_parameter("text"),
+            );
+        }
+        if caps.tool_calls == crate::ModelSupport::Unsupported
+            && (!request.tools.is_empty()
+                || request
+                    .messages
+                    .iter()
+                    .flat_map(|m| &m.content)
+                    .any(|b| !matches!(b, ContentBlock::Text { .. })))
+        {
+            return Err(
+                ProviderError::new(caps.adapter, ProviderErrorKind::UnsupportedFeature)
+                    .with_parameter("tool_calls"),
+            );
+        }
+        Ok(())
+    }
+    fn complete_checked(&self, request: &ModelRequest) -> ModelResult<ModelResponse> {
+        if request
+            .options
+            .required_operations
+            .contains(&crate::ModelOperation::Streaming)
+        {
+            return crate::stream_checked(self, request, |_| {});
+        }
+        self.preflight(request)?;
+        self.complete(request)
     }
     fn complete(&self, request: &ModelRequest) -> ModelResult<ModelResponse>;
 }

@@ -83,6 +83,7 @@ impl<S: RunStore> Application<'_, S> {
     }
     /// Root owner/operator authorization, also used by adapter inspection surfaces.
     pub fn inspect_run(&self, id: &str, caller: &VerifiedCaller) -> Result<GraphRun> {
+        self.authorize(caller, crate::Operation::InspectRun(id.into()))?;
         let run = self.graph_run(id)?;
         let root = self.graph_run(run.context.control_root.as_deref().unwrap_or(id))?;
         if root.context.caller != caller.id() && !self.settings.operators.contains(caller.id()) {
@@ -434,6 +435,13 @@ impl<S: RunStore> Application<'_, S> {
         if run.context.parent_run.as_deref() != Some(parent) || run.status != RunStatus::Failed {
             return Err(Error("only a linked failed child can be retried".into()));
         }
+        self.authorize(
+            caller,
+            crate::Operation::RetryChild {
+                parent: parent.into(),
+                child: child.into(),
+            },
+        )?;
         self.check_delivery_retry(child)?;
         let scope = self.retry_scope();
         let saved = self.state()?.load(&scope, child)?;
@@ -546,6 +554,7 @@ impl<S: RunStore> Application<'_, S> {
         outcome: DeliveryOutcome,
         operator: &VerifiedCaller,
     ) -> Result<()> {
+        self.authorize(operator, crate::Operation::ReconcileDelivery(key.into()))?;
         if !self.settings.operators.contains(operator.id()) {
             return Err(Error("operator required".into()));
         }

@@ -436,10 +436,14 @@ impl ModelProvider for GroundedGtmProvider {
     fn descriptor(&self) -> agent360_sdk::ProviderDescriptor {
         self.0.descriptor()
     }
+    fn capabilities(&self, model: &str) -> agent360_sdk::ModelCapabilities {
+        self.0.capabilities(model)
+    }
     fn reasoning_capabilities(&self, model: &str) -> agent360_sdk::ReasoningCapabilities {
         self.0.reasoning_capabilities(model)
     }
     fn complete(&self, request: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
+        self.preflight(request)?;
         let intake = Intake::from_request(request);
         if intake.qualifying && intake.lead().is_none() {
             policy_fallback(DiagnosticReason::QualificationMissing);

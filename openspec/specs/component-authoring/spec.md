@@ -124,3 +124,10 @@ The SDK and runtime SHALL support a For Each transition over a list or bounded i
 #### Scenario: Collect item outcomes
 - **WHEN** the author chooses to collect errors
 - **THEN** the join receives ordered success or error outcomes, retaining cancellation, graph budgets and effect reconciliation protections
+
+### Requirement: Schema consistency
+The system SHALL derive identical schemas for equivalent builder and macro declarations.
+
+#### Scenario: Two components declare the same canonical key
+- **WHEN** two components declare the same canonical key
+- **THEN** registration fails before the host serves any component

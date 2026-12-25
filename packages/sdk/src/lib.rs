@@ -1,12 +1,14 @@
 //! Public Agent360 SDK for application definitions, orchestration and startup.
 pub use agent360_application::*;
 pub use agent360_core::{
-    AgentPhase, AgentProgress, ComponentCall, ContentBlock, Continuation, ExecutionControl,
-    FinishReason, GenerationOptions, Message, ModelRequest, ModelResponse, ModelResult,
-    ProgressSink, ProviderDescriptor, ProviderError, ProviderErrorKind, ReasoningCapabilities,
-    ReasoningEffort, Role, RunStatus, RunStore, StateStore, StopReason, Thinking, ThinkingLevel,
-    TokenUsage, ToolChoice, unix_time_ms,
+    AgentPhase, AgentProgress, ComponentCall, ContentBlock, Continuation, EvidenceEnvironment,
+    ExecutionControl, FinishReason, GenerationOptions, Message, ModelCapabilities, ModelEvidence,
+    ModelOperation, ModelRequest, ModelResponse, ModelResult, ModelSupport, ProgressSink,
+    ProviderDescriptor, ProviderError, ProviderErrorKind, ReasoningCapabilities, ReasoningEffort,
+    Role, RunStatus, RunStore, StateStore, StopReason, Thinking, ThinkingLevel, TokenUsage,
+    ToolChoice, unix_time_ms,
 };
+pub use agent360_core::{DeltaStream, ModelDelta, StreamingModel, stream_checked};
 pub use schemars as schema;
 
 pub use agent360_adapters::bootstrap;
@@ -40,7 +42,7 @@ mod builder;
 mod host;
 mod sequence;
 pub use builder::{AgentBuilder, BuiltAgent, Model};
-pub use host::{ApplicationBuilder, Chat, Host, RunHandle, WorkflowBuilder};
+pub use host::{ApplicationBuilder, BusyPolicy, Chat, Host, RunHandle, Session, WorkflowBuilder};
 pub use sequence::{Sequence, TypedStep};
 #[doc(hidden)]
 pub use serde as __serde;
@@ -49,9 +51,14 @@ pub use serde as __serde;
 pub mod prelude {
     pub use crate::builder::{Anthropic, Bedrock, Gemini, OpenAI};
     pub use crate::{
-        AgentBuilder, ApplicationBuilder, ForEach, LongTermMemory, Model, Result, VerifiedCaller,
-        WorkflowBuilder, step, tool, workflow,
+        AgentBuilder, ApplicationBuilder, DiscoveryScope, ForEach, LongTermMemory, Model,
+        RegistryKind, Result, VerifiedCaller, WorkflowBuilder, step, tool, workflow,
     };
+    pub use crate::{
+        BusyPolicy, ModelOperation, Session, TurnFinishReason, TurnInput, TurnLimits, TurnOutcome,
+    };
+    pub use crate::{Frame, Processor, ProcessorDecision, Processors, Stage};
+    pub use crate::{ToolApproval, ToolCall, ToolPolicy, ToolReceipt, ToolRegistry, ToolRequest};
     pub use agent360_providers::EchoProvider;
 }
 

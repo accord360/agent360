@@ -16,9 +16,10 @@ pub use transport::{ApiKey, TransportConfig};
 
 use agent360_core::Error;
 pub use agent360_core::{
-    ContentBlock, FinishReason, GenerationOptions, Message, ModelProvider, ModelRequest,
-    ModelResponse, ModelResult, ProviderDescriptor, ProviderError, ProviderErrorKind, Role,
-    TokenUsage, ToolChoice, ToolDefinition,
+    ContentBlock, EvidenceEnvironment, FinishReason, GenerationOptions, Message, ModelCapabilities,
+    ModelEvidence, ModelOperation, ModelProvider, ModelRequest, ModelResponse, ModelResult,
+    ModelSupport, ProviderDescriptor, ProviderError, ProviderErrorKind, Role, TokenUsage,
+    ToolChoice, ToolDefinition,
 };
 
 pub struct EchoProvider;
@@ -32,9 +33,15 @@ impl ModelProvider for EchoProvider {
         }
     }
 
+    fn capabilities(&self, model: &str) -> ModelCapabilities {
+        common::capabilities(self.descriptor(), model)
+    }
     fn complete(&self, request: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
+        self.preflight(request)?;
         request.validate("echo")?;
-        if request.options != Default::default()
+        let mut options = request.options.clone();
+        options.required_operations.clear();
+        if options != Default::default()
             || (!request.extensions.is_null() && request.extensions != serde_json::json!({}))
         {
             return Err(agent360_core::ProviderError::new(

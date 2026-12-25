@@ -41,7 +41,11 @@ impl ModelProvider for AnthropicProvider {
     fn reasoning_capabilities(&self, model: &str) -> ReasoningCapabilities {
         reasoning::capabilities("anthropic", model)
     }
+    fn capabilities(&self, model: &str) -> ModelCapabilities {
+        crate::common::capabilities(self.descriptor(), model)
+    }
     fn complete(&self, r: &ModelRequest) -> ModelResult<ModelResponse> {
+        self.preflight(r)?;
         let p = "anthropic";
         validate(r, p)?;
         let mut system = vec![];

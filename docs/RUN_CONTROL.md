@@ -8,6 +8,49 @@ cancellation never rolls them back. Cancelled graphs are terminal on replay and
 recovery. `GraphRun.stop_reason` distinguishes `cancelled` from
 `deadline_exceeded`; both use run status `cancelled` and omit a final success answer.
 
+## Revocable caller grants
+
+Run `cargo run --locked -p agent360-sdk --example grants` for a
+[local example](../packages/sdk/examples/grants.rs). Configure
+`ApplicationBuilder::authorizer` or set `ApplicationConfig.authorizer` to a
+shared policy before creating a host. Authenticate the principal before
+constructing a `VerifiedCaller`. Do not trust identifiers supplied in the
+message body. Hosts without a policy keep their existing ownership, role,
+routing and approval checks. Installing a policy adds restrictions to those
+checks. It cannot turn a non-owner into an operator.
+
+The host calls `Authorizer::check(&AccessRequest)` for a fresh decision.
+Return `None` on denial or error. A grant must match the full application
+namespace, verified subject and operation including all resource identifiers.
+Expiry is an exclusive absolute Unix timestamp in milliseconds. Keep the
+policy fast and local. It executes synchronously on each protected operation,
+including per-frame checks. To revoke, change the policy state that subsequent
+checks consult. No token or grant is persisted by Agent360.
+
+| Boundary | Required operations |
+| --- | --- |
+| Chat and event admission | Dispatch for the resolved trigger, target, surface and thread |
+| Live chat stream | SubscribeChat for agent, surface and thread, plus Dispatch for admission |
+| Run reads and cancellation | InspectRun or CancelRun on the requested run |
+| Run replay and Studio history | SubscribeRun for every event including the final result. Studio also requires InspectRun and existing trace access |
+| Child retry | InspectRun on parent and RetryChild for the parent and child |
+| Approval | Decide for run, step and decision plus ResumeRun before the decision becomes recoverable |
+| Reviewer continuation | ResumeRun at each continuation including parent graphs, with the recorded reviewer identity checked first |
+| Reconciliation and interactive replies | ReconcileEffect, ReconcileDelivery or MessageAction on the respective resource |
+
+SDK, CLI and Slack reviewer paths use `resume_decision`. The host checks
+subscription grants before emitting buffered payloads. Losing permission
+ends that subscription. It cannot recall bytes already sent or undo accepted
+work. Connect changes in external identity or session state to the authorizer
+if those changes should cut off open streams. The original HTTP credential
+is checked on connection.
+
+The host owns trusted direct execution, `graph_run`, worker recovery via
+`resume_workflow` and `resume_pending`, and application configuration.
+Keep those internal. Revoking an observer does not stop accepted work or
+cancel automatic recovery. Studio editing and discovery use separate Studio
+grants. This policy is scoped to caller-facing execution controls.
+
 ## Configure deadlines
 
 `RuntimeSettings.run_timeout_ms` defaults to `Some(120_000)`. Set `None` to disable

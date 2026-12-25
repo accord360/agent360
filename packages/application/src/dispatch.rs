@@ -53,6 +53,19 @@ pub struct IncomingEvent {
     pub conversation: Option<String>,
     pub payload: Value,
 }
+impl IncomingEvent {
+    pub fn dispatch_operation(&self) -> crate::Operation {
+        self.operation_for(&self.target)
+    }
+    fn operation_for(&self, target: &Option<String>) -> crate::Operation {
+        crate::Operation::Dispatch {
+            trigger: self.trigger.clone(),
+            target: target.clone(),
+            surface: self.surface.clone(),
+            thread: self.thread.clone(),
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversationMessage {
     pub id: String,
@@ -139,8 +152,15 @@ pub struct LongTermMemory {
     pub retrieve_limit: usize,
     pub write_after_reply: bool,
 }
+#[derive(Debug, Clone, Default)]
+pub struct LoopPolicy {
+    pub limits: crate::TurnLimits,
+    pub tools: crate::ToolPolicy,
+    pub processors: crate::Processors,
+}
 #[derive(Debug, Clone)]
 pub struct AgentPolicy {
+    pub execution: Box<LoopPolicy>,
     pub surfaces: BTreeSet<String>,
     /// Additional approved model IDs compatible with this provider and its options.
     pub studio_models: BTreeSet<String>,
@@ -162,6 +182,7 @@ impl AgentPolicy {
 impl Default for AgentPolicy {
     fn default() -> Self {
         Self {
+            execution: Default::default(),
             surfaces: BTreeSet::new(),
             studio_models: BTreeSet::new(),
             optional_surfaces: BTreeSet::new(),
@@ -603,6 +624,11 @@ impl<S: RunStore> Application<'_, S> {
             .ok_or_else(|| Error("trigger not found".into()))?;
         let mut target = event.target.clone();
         let mut conversation = None;
+        let authorize_target =
+            |target: &Option<String>| self.authorize(caller, event.operation_for(target));
+        if target.is_some() || !matches!(trigger, Trigger::UserMessage) {
+            authorize_target(&target)?;
+        }
         if matches!(trigger, Trigger::UserMessage) {
             let surface = event
                 .surface
@@ -684,6 +710,7 @@ impl<S: RunStore> Application<'_, S> {
             if target.is_none() {
                 self.check_binding(&c.default_target, surface)?;
                 target = Some(c.default_target);
+                authorize_target(&target)?;
             }
             let policy = target
                 .as_ref()
@@ -941,6 +968,57 @@ impl<S: RunStore> Application<'_, S> {
         event: &IncomingEvent,
         caller: &VerifiedCaller,
     ) -> Result<Option<agent360_runtime::graph::GraphRun>> {
+        Ok(self.stored_delivery(event, caller)?.map(|(_, run)| run))
+    }
+
+    /// Recover only an already admitted chat identity, without starting or resuming work.
+    pub fn accepted_chat_run(
+        &self,
+        event: &IncomingEvent,
+        caller: &VerifiedCaller,
+    ) -> Result<Option<String>> {
+        self.authorize(caller, event.dispatch_operation())?;
+        let (Some(target), Some(surface), Some(thread)) =
+            (&event.target, &event.surface, &event.thread)
+        else {
+            return Err(Error("addressed chat event required".into()));
+        };
+        if !self.has_chat_triggered_workflow(target, surface, &event.trigger) {
+            return Err(Error("chat route unavailable".into()));
+        }
+        self.check_binding(target, surface)?;
+        let Some((receipt, run)) = self.stored_delivery(event, caller)? else {
+            return Ok(None);
+        };
+        let mapping = self
+            .conversations
+            .as_deref()
+            .ok_or_else(|| Error("conversation storage not configured".into()))?
+            .load(
+                constants::SURFACE_MAPPING_SCOPE,
+                &state_key(&[&self.settings.application, caller.id(), surface, thread]),
+            )?;
+        let current = mapping.as_ref().and_then(|m| m.value.as_str());
+        if current.is_none()
+            || current != receipt.conversation.as_deref()
+            || event
+                .conversation
+                .as_ref()
+                .is_some_and(|id| Some(id.as_str()) != current)
+            || receipt.payload != event.payload
+        {
+            return Err(Error(
+                "duplicate event changed payload or conversation".into(),
+            ));
+        }
+        Ok(Some(run.id))
+    }
+
+    fn stored_delivery(
+        &self,
+        event: &IncomingEvent,
+        caller: &VerifiedCaller,
+    ) -> Result<Option<(Receipt, GraphRun)>> {
         let store = self
             .runtime
             .store()
@@ -967,6 +1045,7 @@ impl<S: RunStore> Application<'_, S> {
             )?
             .map(|state| serde_json::from_value(state.value).map_err(|e| Error(e.to_string())))
             .transpose()
+            .map(|run| run.map(|r| (receipt, r)))
     }
     pub fn trigger(&self, key: &str) -> Result<&Trigger> {
         self.triggers
@@ -1315,7 +1394,7 @@ impl<S: RunStore> Application<'_, S> {
                 } else {
                     let mut model_signal = execution.child(telemetry::MODEL);
                     let _model_scope = model_signal.enter_context();
-                    let response=self.providers.get(provider).ok_or_else(||Error("router provider missing".into()))?.complete(&ModelRequest{control:context.control.clone(),
+                    let response=self.providers.get(provider).ok_or_else(||Error("router provider missing".into()))?.complete_checked(&ModelRequest{control:context.control.clone(),
                         model:model.clone(),messages:vec![Message::text(Role::System,format!("{}\nSelect one allowed agent and selected context as JSON: {:?}", component.agent.as_ref().map(|agent| agent.instructions.as_str()).unwrap_or(""), policy.allowed_subagents)),Message::text(Role::User,selected)],tools:vec![],options: Default::default(), extensions:Value::Null})?;
                     let text = response
                         .final_text()

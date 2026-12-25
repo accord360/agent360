@@ -19,6 +19,164 @@ Use [named tools](AUTHORING.md), [model bindings](PROVIDERS.md) and
 | Custom execution | BuiltAgent::into_options or registration | #[agent], AgentRegistration, custom executor |
 | Deployment | Application::launch with an application definition | Explicit HTTP router and CLI adapter |
 
+## Bounded turns
+
+Run `cargo run --locked -p agent360-sdk --example turns` for an
+[offline comparison](../packages/sdk/examples/turns.rs) with `prompt` and `chat`.
+
+```rust
+let limits = TurnLimits { max_calls: Some(2), ..Default::default() };
+let outcome = agent.turn(TurnInput::new("hello"), limits).await?;
+if outcome.finish_reason == TurnFinishReason::BudgetExhausted {
+    // Inspect outcome.model_calls and outcome.tools.len() before deciding what to do.
+}
+```
+
+Use `BuiltAgent::turn` on Tokio or `AgentLoop::turn` synchronously. The SDK
+returns an outer error for scheduling or an incompatible strategy. The outcome
+carries a text result or execution error, the last returned model finish reason
+(if any), logical provider attempts and attempted tool exchanges. Treat those
+exchanges as private. `prompt` returns just the result. Routing and workflow
+strategies require a host.
+
+- Set per-agent defaults with `AgentBuilder::turn_limits`. The default loop
+  also enforces these in hosted chats. Each turn takes the stricter value of
+  each configured and requested limit. Omitted fields add no restriction.
+  The existing model cap (eight by default) and stricter published cap still apply.
+- `max_calls` charges one unit per model attempt including preflight and one per
+  tool invocation. `max_model_calls` and `max_tool_calls` cap each separately.
+  Zero prohibits the corresponding work. A batch must fit in full. With two total
+  calls a model can request one tool, which runs, then the turn reports
+  `BudgetExhausted` with model finish `ToolCalls`. With three, the model can
+  finish. Earlier effects remain in place. Avoid blind retries.
+- The earliest absolute `deadline_unix_ms` wins across the turn, invocation
+  and `TurnInput::with_control`. Cancellation and deadlines are cooperative.
+  A blocking provider or tool may run to completion before control is checked.
+  Limits cover a single default loop. Nested runs and transport retries have
+  separate accounting.
+- `TurnInput::with_output_schema` compiles the local bounded JSON Schema subset
+  before inference, adds a prompt instruction and checks final text locally.
+  An invalid schema fails before inference. A nonconforming response returns
+  `InvalidOutput` with no successful text. This requires no native provider
+  structured-output support.
+
+## Authorized tool receipts
+
+Run `cargo run --locked -p agent360-sdk --example receipts` to compare a
+[registry invocation](../packages/sdk/examples/receipts.rs) with a turn.
+
+The default loop creates one `ToolRegistry` per turn. Attached tools are the
+upper bound. `AgentBuilder::tool_policy(ToolPolicy::default().only(["lookup"]))`,
+Studio exclusions and model tool choice can narrow the advertised set.
+Use `require_approval(name)` with `approvals(lookup)` to protect a tool. Without
+a lookup, a protected tool fails closed. Configure the same policy on
+`AgentPolicy::execution.tools` for a low-level agent.
+
+The trusted lookup returns the previously approved `ToolRequest` and an
+absolute expiry in milliseconds. Match the application, caller, conversation,
+agent, run, step, attempt, generation, unique turn, call ID, name and exact
+JSON arguments. Never construct a grant from unreviewed model data. The
+lookup runs during batch admission and again just before each invocation.
+Keep it fast and free of effects. This synchronous contract supports host
+decisions within a turn. Use workflow review for durable human approvals.
+
+Each batch must pass ID uniqueness, allowlist, registered JSON Schema,
+typed validation and approval checks before the first effect. An opaque
+`AuthorizedCall` is consumed once. A `ToolReceipt` contains the private request
+and its result. Declared output schemas are checked before reuse. Legacy tools
+without an output schema return arbitrary JSON. Failure stops remaining calls
+and cannot undo earlier effects. Direct `Tool::invoke` remains a trusted
+low-level operation outside the agent loop.
+
+## Ordered processors
+
+Use `AgentBuilder::processor` to register a trusted synchronous `Processor`
+or closure. The [offline example](../packages/sdk/examples/processors.rs)
+runs with `cargo run --locked -p agent360-sdk --example processors`.
+Processors see a read-only `Frame` with the effective model, optional tool
+name and private JSON value. Each stage runs them in registration order.
+
+| Stage | Frame value | Timing |
+| --- | --- | --- |
+| Input | User text, including selected history for hosted loops | Once at loop entry |
+| Context | Effective system instructions | Before the model request is built |
+| Model | Current processed user text | Before each provider attempt |
+| Tool | One complete argument object | For the full batch before any invocation |
+| ToolResult | Validated JSON result | Before history or model reuse |
+| Output | Final response text | Before final schema validation |
+
+Return `ProcessorDecision::Allow`, `Deny`, or `Redact` with JSON pointers.
+The empty pointer masks a whole text frame. For a tool object, use a path
+such as `/contact/email`. The engine replaces each selected value with
+`[REDACTED]` in place. Later processors see only the modified frame. A
+missing pointer, an empty list or a denial stops processing. Changes must
+still pass schemas and match the approval. Masked tool data stays masked in
+the next model request and in conversation tool history. A result denial
+cannot roll back an effect.
+
+Policy telemetry contains outcomes and reason codes. Keep raw frames out
+of custom logs. This operates inside the default loop. It does not rewrite
+earlier user messages, workflow inputs or receipts stored before loop entry.
+An independent occurrence of a secret in a different frame needs its own
+rule. Apply ingestion policy before dispatch for data that must never persist.
+
+## Concurrent SDK sessions
+
+```rust
+let session = host.session("helper", caller.clone(), "thread")?
+    .busy_policy(BusyPolicy::Queue);
+let id = session.submit("hello", "request-1").await?;
+let run = host.run_handle(id, caller).inspect()?;
+```
+
+The host supplies a verified caller. Sessions bind that caller, agent and
+thread at creation. `Session` and `Chat` share the same implementation.
+Within one host, all local agents sharing a caller and thread serialize sends.
+Different callers or threads proceed independently. The default FIFO queue
+orders requests by lock acquisition attempts. Dropping a queued future removes
+its place. Dropping a started request leaves its blocking worker in control of
+the thread until dispatch returns. Dispatch rechecks current authorization
+after waiting. Already started work has its own cancellation controls.
+
+Choose `BusyPolicy::Reject` to avoid waiting behind another send. A new
+request on a busy thread returns `session busy`. An exact retry can recover
+a stored run ID even during execution. Until the run is recorded, retry the
+same key after contention clears. Inspect run status separately from acceptance.
+An ordinary submission waits for dispatch to return.
+
+Choose a nonblank, opaque request ID before sending. Keep the same text and
+ID on retries. The receipt includes application, caller, local trigger,
+agent, surface, thread and request ID. Changed text or a changed conversation
+conflicts. `Chat::send` and `prompt` generate fresh IDs. To retain receipts
+across restarts, configure shared persistent run and conversation storage.
+The FIFO queue lives in memory within one SDK host. Independent hosts,
+direct application dispatch and external adapters do not join that queue.
+Use caller-side backpressure or reject mode to limit waiting requests.
+
+## Scoped registration discovery
+
+Run `cargo run --locked -p agent360-sdk --example registry` for an offline
+[host example](../packages/sdk/examples/registry.rs). A trusted host derives
+`DiscoveryScope::Only(&keys)` from verified application grants. An empty set
+shows nothing. Reserve `All` for full readers. Use a fresh view per request.
+The detached view cannot revoke a copy already returned and confers no execution
+rights. Existing direct application access and local CLI inventory remain trusted.
+
+`Host::registry` and `Application::registry` return exact, case-sensitive
+`kind/id` keys in lexical order through descriptor kind and ID. Resolve a single
+key with `registry.resolve("agent/sales")`. Agents, executors and workflows
+share the existing executable namespace. Tool keys are separate. All entries
+carry the application release. Workflow versions use the graph revision, others
+use the release. This describes registered code independently of editable Studio
+generations. Only tool entries include structural schema projections, with
+optional output. Raw instructions, settings, annotations and defaults are omitted.
+
+Studio-authenticated `GET /v1/admin/registry` returns a `components` array.
+Append `?key=agent%2Fsales` to return one `component`. The server derives
+visibility from Studio component grants. Unknown and hidden keys both return
+the same 404. This endpoint has no chat-token access or request-supplied grants.
+The list is unpaginated and intended for application-sized registries.
+
 ## Terminal and HTTP compatibility
 
 Prefix CLI operations with `gtm-agents start-cli` in the GTM example.

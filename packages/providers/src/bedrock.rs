@@ -42,6 +42,9 @@ impl ModelProvider for BedrockProvider {
     fn descriptor(&self) -> ProviderDescriptor {
         self.0.descriptor()
     }
+    fn capabilities(&self, model: &str) -> agent360_core::ModelCapabilities {
+        self.0.capabilities(model)
+    }
     fn complete(&self, request: &ModelRequest) -> ModelResult<ModelResponse> {
         self.0.complete(request)
     }
