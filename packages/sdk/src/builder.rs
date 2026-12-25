@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::Arc};
 /// An owned provider binding. Clones share the client, not the per-agent options.
 #[derive(Clone)]
 pub struct Model {
-    provider: Arc<dyn ModelProvider>,
+    pub(crate) provider: Arc<dyn ModelProvider>,
     id: String,
     options: GenerationOptions,
 }
@@ -201,7 +201,7 @@ impl AgentBuilder {
 #[derive(Clone)]
 pub struct BuiltAgent {
     pub(crate) agent: Agent,
-    provider: Arc<dyn ModelProvider>,
+    pub(crate) provider: Arc<dyn ModelProvider>,
     tools: Vec<Arc<dyn Tool>>,
 }
 impl BuiltAgent {

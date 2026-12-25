@@ -232,8 +232,8 @@ WorkflowBuilder::then with typed steps. TypedStep::agent takes a stable step
 ID, registration and effect. Use review_if to retain approvals. MessageAgent
 binds an agent to channels and on_message registers the workflow. The GTM
 [component tree](../apps/examples/gtm-agents/src/agent360_src/) groups
-agents, workflows, steps, tools and surfaces. The application host owns
-registration and shared transports. Studio resolves only paths in the
+agents, workflows, steps, tools, surfaces and project-specific resources.
+The host assembles these components and supplies shared transports. Studio resolves only paths in the
 project's explicit source map.
 
 ### Browse project components
@@ -242,23 +242,102 @@ Open [Components](http://127.0.0.1:3000/components) under Workspace in GTM
 Studio. Search by name, file, workflow or attached agent. Select a group
 to see all entries and bookmark the filtered URL. Open agents, workflows,
 steps and tools in their editors. Under Surfaces, select an attached agent
-to open its Surfaces tab. The browser itself is read-only.
+to open its Surfaces tab. **Review source** opens an authorized checkout or
+explains why writing is unavailable.
 
 Both GTM Compose profiles mount only the project's binding map read-only
 at `AGENT360_COMPONENT_ROOT/studio.bindings.json`. The Studio server accepts
 the default loopback connection in the local development workspace with
 read access. It matches the application name and intersects catalog keys
-with declared Rust files under `src/agent360_src`. Only full-catalog readers
-see relative paths. Source contents and prompts stay out of the browser.
+with the project registry. Only full-catalog readers see source metadata.
+The catalog contains file references and public schemas. Reading file contents
+requires separate checkout access.
 Inline steps use their workflow file. Shared definitions appear once per
 origin and version with links to their registrations. Editor counts can
 also include SDK components without a project binding.
 
-For a new component, register it in the harness and add its key and
-relative file to the binding map. Refresh Studio after updating the project.
+For a new GTM component, register its typed export in
+[project.rs](../apps/examples/gtm-agents/src/agent360_src/project.rs), regenerate
+the binding map, then rebuild the harness and refresh Studio.
 The map describes source locations without scanning or checking out code.
 Without a matching map the editors remain available. For local development
 `AGENT360_SOURCE_ROOT` is a fallback when `AGENT360_COMPONENT_ROOT` is unset.
+
+### Component ownership and editing
+
+For a full-catalog local connection, the compiled harness manifest supplies
+the browser even if a Docker bind mount cannot be read as a regular file.
+Legacy discovery still checks the mounted map. The independent checkout
+writer verifies the actual index, files, permissions and review before edits.
+
+Studio and `inspect-sources` use the same `section` field. **Authored components**
+groups active definitions including the named storage and memory policies.
+**Settings and relationships** shows prompts, assignments and routes.
+**System and development** includes loaders, fixtures and recovery records.
+Select a section and kind, then search for a source path. Opening a source
+and returning preserves the filters. Shared steps show their workflow uses.
+Only the authorized checkout determines whether a file can be edited.
+
+
+New [typed SDK projects](AUTHORING.md#generate-and-check-source-ownership)
+generate their version 2 map from the validated project. The optional
+`references` field connects catalog entries to declared resources such as
+named models and reusable steps. Hashes live in the compiled evidence,
+outside the serialized map. Studio continues to read legacy version 1 paths
+and the [generated GTM version 2 map](../apps/examples/gtm-agents/studio.bindings.json).
+Run the [GTM generation and verification commands](../apps/examples/gtm-agents/README.md#migration-and-verification)
+in a trusted checkout. The compiled manifest expands the JSON trigger registry
+into individual trigger and route owners.
+
+For an existing version 2 integration, give each executable key
+one primary file in `components`, and declare its `writers` entry. Use
+`resources` for additional project definitions with a positive version, public
+schema, references and optional writer. For example, a `skill/research`
+resource could own `src/agent360_src/skills/research.json`. Omit the writer
+and give a `read_only` reason when no safe transformation exists. Use `system`
+for host-managed references without source files. Never include credentials,
+resolved connection values or real payloads in a schema, sample or mapped file.
+
+[GTM's build](../apps/examples/gtm-agents/build.rs) hashes the tree and index.
+Its [host](../apps/examples/gtm-agents/src/application.rs) verifies those hashes and
+supplies `RuntimeSettings.project_sources`. The assembled application exports
+`Application::source_manifest()` and validates coverage before catalog writes.
+Step schemas use the portable settings file. Every shared owner must be
+authorized. The compiled index and checkout must match for local editing.
+A changed registration needs a new build. Existing version 1 projects can
+still use their original map.
+
+With the **author** role, use **Components → Review source** for code and
+portable JSON. **Agents → Tools**, **Surfaces**, **Settings** and **Versions**
+link to the same review process. A version restore prepares settings and
+instructions for a previous compatible generation. Unsupported changes,
+including a memory implementation change, require a code review. Changes to
+store roles need separate migration review. Raw deletion of mapped definitions
+is disabled. A prompt-only role retains only its Markdown access.
+
+Use **Components → Create new, rename or retire a trigger** to review a
+standalone webhook or six-field UTC schedule. Select an existing workflow.
+A compatible browser plan can be imported explicitly. Supported imports use
+inherited webhook authentication at `/v1/webhooks/<id>` or UTC cron with
+numeric or wildcard fields. Import never activates a trigger. The writer
+reviews the definition, `triggers/trigger-sources.json` and
+`triggers/routes.json` together. Retired IDs remain reserved. Rebuild and
+refresh after a registration change. Other component lifecycles remain
+developer-managed in Rust. A source review grants no execution permission.
+
+From the root, run `cargo test --locked -p agent360-gtm-agents review_compiled_sources_in_studio -- --ignored`
+with Node 24 and Git to compare the compiled catalog and writer in disposable
+repositories. The review test does not use the running harness.
+
+To check a generated SDK project with the real writer, follow the
+[starter instructions](AUTHORING.md#start-a-typed-sdk-project) using the
+suggested sibling directory. From `apps/studio-web` run the following.
+
+```sh
+starter="$(cd ../../../agent360-starter && pwd -P)"
+cargo run --quiet --locked --manifest-path "$starter/Cargo.toml" -- check |
+  AGENT360_TEST_STARTER="$starter" AGENT360_TEST_SOURCES=stdin node tests/registered-sources.mts
+```
 
 ### Git-backed Studio in local Compose
 
@@ -353,8 +432,8 @@ Stop the writer before inspecting a conflicting checkout and its adjacent
 `.studio-*` backups. Do not commit temporary files.
 
 New SDK source trees can use `agent360_sdk::project::scaffold` and
-`agent360_sdk::project::validate`. Register components in Rust and supply the
-explicit map. The local GTM binding selects `apps/examples/gtm-agents` and
+`agent360_sdk::project::validate`. Register components in Rust, then generate
+and check the map in a trusted build. The local GTM binding selects `apps/examples/gtm-agents` and
 requires the standard tree. A nonstandard project needs a reviewed host
 mapping or migration. The map is an authorization boundary. Only map public
 source files and declare every shared owner. Secret detection is defensive,
@@ -397,7 +476,8 @@ common credential patterns. Pattern checks cannot identify every secret.
 * **Sync to code** compares active component settings or a reviewed draft
   with source defaults. Prompts map to Markdown. Projects that register
   `configuration/defaults` must supply a formatted JSON object and load it
-  into `RuntimeSettings.source_defaults` as GTM does with `src/studio.json`.
+  into `RuntimeSettings.source_defaults` as GTM does with
+  `src/agent360_src/settings/studio.json`.
   It stores component-level overrides for agent settings, schemas, selected
   models, surface and tool bindings and versioned step schemas. Keep the
   provider and allowed models compatible with the target environment.
@@ -406,7 +486,7 @@ common credential patterns. Pattern checks cannot identify every secret.
   Existing published overrides remain subject to catalog reconciliation.
   Studio never executes, commits or deploys edited code.
 * Workflow topology, approvals and handler logic are registered in code.
-  Browser-only webhook and cron drafts have no source or publication action.
+  Browser plans stay local until explicitly imported in a linked checkout.
 
 ## Traces and export
 

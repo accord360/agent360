@@ -51,8 +51,9 @@ surfaces, allowed delegates, memory selection and DefaultLoop, Router or Workflo
 strategy. Owned `Arc` providers/tools can be shared; borrowed registration remains
 available. Workflow code and credentials are not loaded from database records.
 
-The [GTM host](../apps/examples/gtm-agents/src/application.rs) owns explicit
-registration, provider selection, storage, identity and launch settings.
+The [GTM project](../apps/examples/gtm-agents/src/agent360_src/project.rs)
+owns active registrations. The [host](../apps/examples/gtm-agents/src/application.rs)
+binds providers, storage, identity, launch settings and recovery plans.
 Its [component tree](../apps/examples/gtm-agents/src/agent360_src/) groups
 agents, workflows, steps, tools and surfaces. Each agent selects its prompt
 and channels. Each workflow owns its topology and review policy.

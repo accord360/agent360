@@ -72,6 +72,7 @@ export function label(id: string) {
 type Props = {
   catalog: Item[];
   allowed: boolean;
+  createTrigger?: () => void;
   title: string;
   icon: LucideIcon;
   items: Item[];
@@ -84,6 +85,7 @@ type Props = {
 export function Collection({
   catalog,
   allowed,
+  createTrigger,
   title,
   icon: Icon,
   items,
@@ -243,6 +245,11 @@ export function Collection({
             <LayoutGrid size={17} />
           </RegistryButton>
         </div>
+        {createTrigger && (
+          <RegistryButton onClick={createTrigger}>
+            Create new trigger
+          </RegistryButton>
+        )}
         {allowed && (
           <NewComponent
             title={title}

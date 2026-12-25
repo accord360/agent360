@@ -74,6 +74,7 @@ export type Detail = {
   component: Component;
 };
 export type App = {
+  sources?: import("./checkout").Sources;
   build?: string | null;
   server?: string;
   application: string;

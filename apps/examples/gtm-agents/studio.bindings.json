@@ -1,12 +1,72 @@
 {
-  "version": 1,
+  "version": 2,
   "project": "gtm-agents-demo",
   "components": {
+    "agent-tool/[\"gtm\",\"qualify_lead\"]": [
+      "src/agent360_src/settings/studio.json"
+    ],
     "agent/gtm": [
       "src/agent360_src/agents/gtm.rs"
     ],
     "agent/hr": [
       "src/agent360_src/agents/hr.rs"
+    ],
+    "application/gtm-agents-demo": [
+      "src/agent360_src/project.rs"
+    ],
+    "binding/[\"gtm\",\"slack\"]": [
+      "src/agent360_src/settings/studio.json"
+    ],
+    "binding/[\"gtm\",\"web\"]": [
+      "src/agent360_src/settings/studio.json"
+    ],
+    "binding/[\"hr\",\"web\"]": [
+      "src/agent360_src/settings/studio.json"
+    ],
+    "configuration/defaults": [
+      "src/agent360_src/settings/studio.json"
+    ],
+    "continuation/verified-follow-up": [
+      "src/agent360_src/processors/verified_follow_up.rs"
+    ],
+    "fixtures/inputs": [
+      "src/agent360_src/settings/inputs.rs"
+    ],
+    "fixtures/models": [
+      "src/agent360_src/models/offline.rs"
+    ],
+    "memory-policy/gtm-memory": [
+      "src/agent360_src/memory/gtm_memory.rs"
+    ],
+    "memory-policy/hr-memory": [
+      "src/agent360_src/memory/hr_memory.rs"
+    ],
+    "memory/gtm": [
+      "src/agent360_src/agents/gtm.rs"
+    ],
+    "memory/hr": [
+      "src/agent360_src/agents/hr.rs"
+    ],
+    "model-choice/gtm-model": [
+      "src/agent360_src/models/gemini_flash.rs"
+    ],
+    "model-choice/hr-model": [
+      "src/agent360_src/models/gemini_flash.rs"
+    ],
+    "model/gtm": [
+      "src/agent360_src/settings/studio.json"
+    ],
+    "model/hr": [
+      "src/agent360_src/settings/studio.json"
+    ],
+    "notification/slack-notifications": [
+      "src/agent360_src/notifications/slack.rs"
+    ],
+    "policy/replies": [
+      "src/agent360_src/channels/replies.rs"
+    ],
+    "processor/lead-qualification": [
+      "src/agent360_src/processors/lead_qualification.rs"
     ],
     "prompt/gtm": [
       "src/agent360_src/agents/prompts/gtm.md"
@@ -14,134 +74,709 @@
     "prompt/hr": [
       "src/agent360_src/agents/prompts/hr.md"
     ],
-    "workflow/gtm-flow": [
-      "src/agent360_src/workflows/gtm.rs"
+    "provider/gtm-model": [
+      "src/agent360_src/models/gemini_flash.rs"
     ],
-    "workflow/hr-flow": [
-      "src/agent360_src/workflows/hr.rs"
+    "provider/hr-model": [
+      "src/agent360_src/models/gemini_flash.rs"
     ],
-    "tool/qualify_lead": [
-      "src/agent360_src/tools/qualify_lead.rs"
+    "recovery/legacy": [
+      "src/agent360_src/steps/legacy.rs"
     ],
-    "configuration/defaults": [
-      "src/studio.json"
+    "registration/graph": [
+      "src/agent360_src/steps/graph.rs"
     ],
-    "workflow/demo-follow-up": [
-      "src/agent360_src/workflows/pipeline.rs"
+    "registration/lead-qualification-report": [
+      "src/agent360_src/workflows/lead_qualification_report.rs"
+    ],
+    "registration/loader": [
+      "src/agent360_src/triggers/routes.rs"
+    ],
+    "registration/routes": [
+      "src/agent360_src/triggers/routes.json"
+    ],
+    "registration/triggers": [
+      "src/agent360_src/triggers/trigger-sources.json"
+    ],
+    "route/[\"user-message\",\"gtm\"]": [
+      "src/agent360_src/agents/gtm.rs"
+    ],
+    "route/[\"user-message\",\"hr\"]": [
+      "src/agent360_src/agents/hr.rs"
+    ],
+    "sandbox/report-builder": [
+      "src/agent360_src/sandboxes/report_builder.rs"
+    ],
+    "settings/limits": [
+      "src/agent360_src/settings/agent-defaults.json"
+    ],
+    "settings/loader": [
+      "src/agent360_src/settings/defaults.rs"
+    ],
+    "step-definition/generate-response": [
+      "src/agent360_src/steps/generate_response.rs"
+    ],
+    "step-definition/internal-draft": [
+      "src/agent360_src/steps/internal_draft.rs"
+    ],
+    "step/[\"batch-follow-up\",\"collect-plans\"]": [
+      "src/agent360_src/workflows/batch_follow_up.rs"
+    ],
+    "step/[\"batch-follow-up\",\"plan-review\"]": [
+      "src/agent360_src/workflows/batch_follow_up.rs"
+    ],
+    "step/[\"batch-follow-up\",\"reviews\"]": [
+      "src/agent360_src/workflows/batch_follow_up.rs"
+    ],
+    "step/[\"capacity-plan\",\"estimate-day\"]": [
+      "src/agent360_src/workflows/capacity_plan.rs"
+    ],
+    "step/[\"capacity-plan\",\"planning-window\"]": [
+      "src/agent360_src/workflows/capacity_plan.rs"
+    ],
+    "step/[\"capacity-plan\",\"total-capacity\"]": [
+      "src/agent360_src/workflows/capacity_plan.rs"
     ],
     "step/[\"demo-follow-up\",\"assemble\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
+      "src/agent360_src/workflows/demo_follow_up.rs"
     ],
     "step/[\"demo-follow-up\",\"demo-agenda\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
+      "src/agent360_src/workflows/demo_follow_up.rs"
     ],
     "step/[\"demo-follow-up\",\"discovery-questions\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
+      "src/agent360_src/workflows/demo_follow_up.rs"
     ],
     "step/[\"demo-follow-up\",\"internal-draft\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
+      "src/agent360_src/steps/internal_draft.rs"
     ],
     "step/[\"demo-follow-up\",\"sales-context\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
+      "src/agent360_src/workflows/demo_follow_up.rs"
     ],
-    "workflow/lead-intake": [
-      "src/agent360_src/workflows/pipeline.rs"
+    "step/[\"discount-review\",\"approve-discount\"]": [
+      "src/agent360_src/workflows/discount_review.rs"
     ],
-    "step/[\"lead-intake\",\"demo-plan\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
+    "step/[\"discount-review\",\"check-policy\"]": [
+      "src/agent360_src/workflows/discount_review.rs"
     ],
-    "step/[\"lead-intake\",\"internal-draft\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
-    ],
-    "step/[\"lead-intake\",\"nurture\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
-    ],
-    "step/[\"lead-intake\",\"prepare-brief\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
-    ],
-    "step/[\"lead-intake\",\"qualify-lead\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
-    ],
-    "step/[\"lead-intake\",\"sales-review\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
+    "step/[\"discount-review\",\"standard-discount\"]": [
+      "src/agent360_src/workflows/discount_review.rs"
     ],
     "step/[\"gtm-flow\",\"generate-response\"]": [
       "src/agent360_src/steps/generate_response.rs"
     ],
     "step/[\"gtm-flow\",\"gtm-flow\"]": [
-      "src/agent360_src/workflows/gtm.rs"
+      "src/agent360_src/workflows/gtm_flow.rs"
+    ],
+    "step/[\"gtm-flow\",\"reply\"]": [
+      "src/agent360_src/workflows/gtm_flow.rs"
     ],
     "step/[\"hr-flow\",\"generate-response\"]": [
       "src/agent360_src/steps/generate_response.rs"
     ],
     "step/[\"hr-flow\",\"hr-flow\"]": [
-      "src/agent360_src/workflows/hr.rs"
-    ],
-    "workflow/batch-follow-up": [
-      "src/agent360_src/workflows/pipeline.rs"
-    ],
-    "step/[\"batch-follow-up\",\"reviews\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
-    ],
-    "step/[\"batch-follow-up\",\"plan-review\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
-    ],
-    "step/[\"batch-follow-up\",\"collect-plans\"]": [
-      "src/agent360_src/workflows/pipeline.rs"
-    ],
-    "workflow/capacity-plan": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "step/[\"capacity-plan\",\"planning-window\"]": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "step/[\"capacity-plan\",\"estimate-day\"]": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "step/[\"capacity-plan\",\"total-capacity\"]": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "workflow/lead-audit": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "step/[\"lead-audit\",\"check-batch\"]": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "step/[\"lead-audit\",\"validate-lead\"]": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "step/[\"lead-audit\",\"quality-report\"]": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "workflow/discount-review": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "step/[\"discount-review\",\"check-policy\"]": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "step/[\"discount-review\",\"approve-discount\"]": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "step/[\"discount-review\",\"standard-discount\"]": [
-      "src/agent360_src/workflows/showcase.rs"
-    ],
-    "surface/web": [
-      "src/agent360_src/surfaces/web.rs"
-    ],
-    "surface/slack": [
-      "src/agent360_src/surfaces/slack.rs"
-    ],
-    "notification/slack-notifications": [
-      "src/agent360_src/workflows/notifications.rs"
-    ],
-    "trigger/notification-test": [
-      "src/agent360_src/workflows/notifications.rs"
-    ],
-    "step/[\"gtm-flow\",\"reply\"]": [
-      "src/agent360_src/workflows/gtm.rs"
+      "src/agent360_src/workflows/hr_flow.rs"
     ],
     "step/[\"hr-flow\",\"reply\"]": [
-      "src/agent360_src/workflows/hr.rs"
+      "src/agent360_src/workflows/hr_flow.rs"
+    ],
+    "step/[\"lead-audit\",\"check-batch\"]": [
+      "src/agent360_src/workflows/lead_audit.rs"
+    ],
+    "step/[\"lead-audit\",\"quality-report\"]": [
+      "src/agent360_src/workflows/lead_audit.rs"
+    ],
+    "step/[\"lead-audit\",\"validate-lead\"]": [
+      "src/agent360_src/workflows/lead_audit.rs"
+    ],
+    "step/[\"lead-intake\",\"demo-plan\"]": [
+      "src/agent360_src/workflows/lead_intake.rs"
+    ],
+    "step/[\"lead-intake\",\"internal-draft\"]": [
+      "src/agent360_src/steps/internal_draft.rs"
+    ],
+    "step/[\"lead-intake\",\"nurture\"]": [
+      "src/agent360_src/workflows/lead_intake.rs"
+    ],
+    "step/[\"lead-intake\",\"prepare-brief\"]": [
+      "src/agent360_src/workflows/lead_intake.rs"
+    ],
+    "step/[\"lead-intake\",\"qualify-lead\"]": [
+      "src/agent360_src/workflows/lead_intake.rs"
+    ],
+    "step/[\"lead-intake\",\"sales-review\"]": [
+      "src/agent360_src/workflows/lead_intake.rs"
+    ],
+    "storage/primary": [
+      "src/agent360_src/storage/primary.rs"
+    ],
+    "surface/slack": [
+      "src/agent360_src/channels/slack.rs"
+    ],
+    "surface/web": [
+      "src/agent360_src/channels/web.rs"
+    ],
+    "table/lead_qualifications": [
+      "src/agent360_src/tables/lead_qualifications.rs"
+    ],
+    "table/leads": [
+      "src/agent360_src/tables/leads.rs"
+    ],
+    "tool/qualify_lead": [
+      "src/agent360_src/tools/qualify_lead.rs"
+    ],
+    "trigger-definition/daily-capacity": [
+      "src/agent360_src/triggers/daily_capacity.rs"
+    ],
+    "trigger-definition/discount-request": [
+      "src/agent360_src/triggers/discount_request.rs"
+    ],
+    "trigger-definition/gtm-webhook": [
+      "src/agent360_src/triggers/gtm_webhook.rs"
+    ],
+    "trigger-definition/lead-import": [
+      "src/agent360_src/triggers/lead_import.rs"
+    ],
+    "trigger/notification-test": [
+      "src/agent360_src/notifications/slack.rs"
+    ],
+    "workflow/batch-follow-up": [
+      "src/agent360_src/workflows/batch_follow_up.rs"
+    ],
+    "workflow/capacity-plan": [
+      "src/agent360_src/workflows/capacity_plan.rs"
+    ],
+    "workflow/demo-follow-up": [
+      "src/agent360_src/workflows/demo_follow_up.rs"
+    ],
+    "workflow/discount-review": [
+      "src/agent360_src/workflows/discount_review.rs"
+    ],
+    "workflow/gtm-flow": [
+      "src/agent360_src/workflows/gtm_flow.rs"
+    ],
+    "workflow/hr-flow": [
+      "src/agent360_src/workflows/hr_flow.rs"
+    ],
+    "workflow/lead-audit": [
+      "src/agent360_src/workflows/lead_audit.rs"
+    ],
+    "workflow/lead-intake": [
+      "src/agent360_src/workflows/lead_intake.rs"
+    ],
+    "workspace/lead-reports": [
+      "src/agent360_src/workspaces/lead_reports.rs"
+    ]
+  },
+  "resources": {
+    "configuration/defaults": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": "settings",
+      "read_only": null
+    },
+    "continuation/verified-follow-up": {
+      "version": 1,
+      "references": [
+        "tool/qualify_lead"
+      ],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "fixtures/inputs": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": "rust",
+      "read_only": null
+    },
+    "fixtures/models": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Offline provider implementations"
+    },
+    "memory-policy/gtm-memory": {
+      "version": 1,
+      "references": [
+        "storage/primary"
+      ],
+      "schema": {
+        "properties": {
+          "history": {
+            "const": 8
+          },
+          "max_entries": {
+            "const": null
+          },
+          "retention_seconds": {
+            "const": null
+          },
+          "retrieve_limit": {
+            "const": null
+          },
+          "semantic_limit": {
+            "const": null
+          },
+          "thread_scoped": {
+            "const": true
+          },
+          "working_retention_seconds": {
+            "const": null
+          },
+          "write_after_reply": {
+            "const": false
+          }
+        },
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "memory-policy/hr-memory": {
+      "version": 1,
+      "references": [
+        "storage/primary"
+      ],
+      "schema": {
+        "properties": {
+          "history": {
+            "const": 8
+          },
+          "max_entries": {
+            "const": null
+          },
+          "retention_seconds": {
+            "const": null
+          },
+          "retrieve_limit": {
+            "const": null
+          },
+          "semantic_limit": {
+            "const": null
+          },
+          "thread_scoped": {
+            "const": false
+          },
+          "working_retention_seconds": {
+            "const": null
+          },
+          "write_after_reply": {
+            "const": false
+          }
+        },
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "model-choice/gtm-model": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "model-choice/hr-model": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "policy/replies": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "processor/lead-qualification": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "recovery/legacy": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Retained for prior release recovery"
+    },
+    "registration/graph": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": "rust",
+      "read_only": null
+    },
+    "registration/lead-qualification-report": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Inactive offline workflow. Enable in project.rs and regenerate the index."
+    },
+    "registration/loader": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": "rust",
+      "read_only": null
+    },
+    "registration/routes": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": "trigger",
+      "read_only": null
+    },
+    "registration/triggers": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": "trigger",
+      "read_only": null
+    },
+    "sandbox/report-builder": {
+      "version": 1,
+      "references": [
+        "workspace/lead-reports"
+      ],
+      "schema": {
+        "properties": {
+          "network": {
+            "const": false
+          },
+          "renderer": {
+            "const": "json-pretty-v1"
+          },
+          "timeout_ms": {
+            "const": 1000
+          }
+        },
+        "type": "object"
+      },
+      "writer": null,
+      "read_only": "Sandbox capabilities require security review"
+    },
+    "settings/limits": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "properties": {
+          "gtm": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "hr": {
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "writer": "json",
+      "read_only": null
+    },
+    "settings/loader": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": "rust",
+      "read_only": null
+    },
+    "step-definition/generate-response": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "step-definition/internal-draft": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "storage/primary": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "properties": {
+          "conversations": {
+            "const": true
+          },
+          "memory": {
+            "const": true
+          }
+        },
+        "type": "object"
+      },
+      "writer": null,
+      "read_only": "Storage changes require a migration review"
+    },
+    "table/lead_qualifications": {
+      "version": 1,
+      "references": [
+        "table/leads"
+      ],
+      "schema": {
+        "properties": {
+          "estimated_monthly_usd": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lead_id": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "qualified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "lead_id",
+          "operation_id",
+          "qualified",
+          "estimated_monthly_usd"
+        ],
+        "type": "object"
+      },
+      "writer": null,
+      "read_only": "Table schema changes require migration review"
+    },
+    "table/leads": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "$defs": {
+          "LeadInput": {
+            "additionalProperties": false,
+            "properties": {
+              "company": {
+                "type": "string"
+              },
+              "monthly_budget_usd": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "seats": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "company",
+              "seats",
+              "monthly_budget_usd"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/$defs/LeadInput"
+          }
+        },
+        "required": [
+          "id",
+          "input"
+        ],
+        "type": "object"
+      },
+      "writer": null,
+      "read_only": "Table schema changes require migration review"
+    },
+    "trigger-definition/daily-capacity": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "trigger-definition/discount-request": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "trigger-definition/gtm-webhook": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "trigger-definition/lead-import": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "workspace/lead-reports": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "properties": {
+          "input": {
+            "const": "input.json"
+          },
+          "max_input_bytes": {
+            "const": 512
+          },
+          "max_output_bytes": {
+            "const": 1024
+          },
+          "output": {
+            "const": "report.json"
+          },
+          "ttl_ms": {
+            "const": 900000
+          }
+        },
+        "type": "object"
+      },
+      "writer": null,
+      "read_only": "Workspace limits require adapter review"
+    }
+  },
+  "system": {
+    "delivery/slack-notifications": "Resolved by the notification transport",
+    "trigger/user-message": "SDK message entry point"
+  },
+  "writers": {
+    "agent-tool/[\"gtm\",\"qualify_lead\"]": "settings",
+    "agent/gtm": "rust",
+    "agent/hr": "rust",
+    "application/gtm-agents-demo": "rust",
+    "binding/[\"gtm\",\"slack\"]": "settings",
+    "binding/[\"gtm\",\"web\"]": "settings",
+    "binding/[\"hr\",\"web\"]": "settings",
+    "memory/gtm": "rust",
+    "memory/hr": "rust",
+    "model/gtm": "settings",
+    "model/hr": "settings",
+    "notification/slack-notifications": "rust",
+    "prompt/gtm": "markdown",
+    "prompt/hr": "markdown",
+    "provider/gtm-model": "rust",
+    "provider/hr-model": "rust",
+    "route/[\"user-message\",\"gtm\"]": "rust",
+    "route/[\"user-message\",\"hr\"]": "rust",
+    "step/[\"batch-follow-up\",\"collect-plans\"]": "rust",
+    "step/[\"batch-follow-up\",\"plan-review\"]": "rust",
+    "step/[\"batch-follow-up\",\"reviews\"]": "rust",
+    "step/[\"capacity-plan\",\"estimate-day\"]": "rust",
+    "step/[\"capacity-plan\",\"planning-window\"]": "rust",
+    "step/[\"capacity-plan\",\"total-capacity\"]": "rust",
+    "step/[\"demo-follow-up\",\"assemble\"]": "rust",
+    "step/[\"demo-follow-up\",\"demo-agenda\"]": "rust",
+    "step/[\"demo-follow-up\",\"discovery-questions\"]": "rust",
+    "step/[\"demo-follow-up\",\"internal-draft\"]": "rust",
+    "step/[\"demo-follow-up\",\"sales-context\"]": "rust",
+    "step/[\"discount-review\",\"approve-discount\"]": "rust",
+    "step/[\"discount-review\",\"check-policy\"]": "rust",
+    "step/[\"discount-review\",\"standard-discount\"]": "rust",
+    "step/[\"gtm-flow\",\"generate-response\"]": "rust",
+    "step/[\"gtm-flow\",\"gtm-flow\"]": "rust",
+    "step/[\"gtm-flow\",\"reply\"]": "rust",
+    "step/[\"hr-flow\",\"generate-response\"]": "rust",
+    "step/[\"hr-flow\",\"hr-flow\"]": "rust",
+    "step/[\"hr-flow\",\"reply\"]": "rust",
+    "step/[\"lead-audit\",\"check-batch\"]": "rust",
+    "step/[\"lead-audit\",\"quality-report\"]": "rust",
+    "step/[\"lead-audit\",\"validate-lead\"]": "rust",
+    "step/[\"lead-intake\",\"demo-plan\"]": "rust",
+    "step/[\"lead-intake\",\"internal-draft\"]": "rust",
+    "step/[\"lead-intake\",\"nurture\"]": "rust",
+    "step/[\"lead-intake\",\"prepare-brief\"]": "rust",
+    "step/[\"lead-intake\",\"qualify-lead\"]": "rust",
+    "step/[\"lead-intake\",\"sales-review\"]": "rust",
+    "surface/slack": "rust",
+    "surface/web": "rust",
+    "tool/qualify_lead": "rust",
+    "trigger/notification-test": "rust",
+    "workflow/batch-follow-up": "rust",
+    "workflow/capacity-plan": "rust",
+    "workflow/demo-follow-up": "rust",
+    "workflow/discount-review": "rust",
+    "workflow/gtm-flow": "rust",
+    "workflow/hr-flow": "rust",
+    "workflow/lead-audit": "rust",
+    "workflow/lead-intake": "rust"
+  },
+  "references": {
+    "agent/gtm": [
+      "processor/lead-qualification",
+      "continuation/verified-follow-up",
+      "policy/replies",
+      "settings/limits",
+      "memory-policy/gtm-memory"
+    ],
+    "agent/hr": [
+      "settings/limits",
+      "memory-policy/hr-memory"
+    ],
+    "memory/gtm": [
+      "memory-policy/gtm-memory"
+    ],
+    "memory/hr": [
+      "memory-policy/hr-memory"
+    ],
+    "model/gtm": [
+      "model-choice/gtm-model"
+    ],
+    "model/hr": [
+      "model-choice/hr-model"
+    ],
+    "step/[\"demo-follow-up\",\"internal-draft\"]": [
+      "step-definition/internal-draft"
+    ],
+    "step/[\"gtm-flow\",\"generate-response\"]": [
+      "step-definition/generate-response"
+    ],
+    "step/[\"hr-flow\",\"generate-response\"]": [
+      "step-definition/generate-response"
+    ],
+    "step/[\"lead-intake\",\"internal-draft\"]": [
+      "step-definition/internal-draft"
     ]
   }
 }

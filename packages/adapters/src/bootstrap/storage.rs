@@ -143,6 +143,7 @@ impl StorageFields {
         &self,
         settings: &ResolvedSettings,
         capabilities: StorageCapabilities,
+        offline: fn() -> Result<MemoryRunStore>,
     ) -> Result<StorageServices> {
         if let Some(host) = settings.get(&self.postgres) {
             let database = settings.require(&self.database)?;
@@ -166,10 +167,7 @@ impl StorageFields {
                 true,
             )));
         }
-        Ok(capabilities.apply(StorageServices::shared(
-            Arc::new(MemoryRunStore::default()),
-            false,
-        )))
+        Ok(capabilities.apply(StorageServices::shared(Arc::new(offline()?), false)))
     }
 }
 

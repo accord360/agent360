@@ -23,11 +23,19 @@ pub use bootstrap::{
 };
 
 extern crate self as agent360_sdk;
-pub use agent360_macros::{agent, agent_registration, step, tool, typed_tool, workflow};
+pub use agent360_macros::{
+    agent, agent_registration, project_source, step, tool, typed_tool, workflow,
+};
 
 pub mod authoring;
 pub mod messaging;
 pub mod project;
+pub use project::{
+    ModelProcessor, Project, ProjectAgent, ProjectBindings, ProjectBuilder, ProjectMemory,
+    ProjectResource, ProjectSource, ProjectStorage, ProjectTable, ProjectTrigger, ReplyPolicy,
+    ReportArtifact, RuntimeWorkspace, SandboxHandle, SandboxPolicy, TableHandle, TableRow,
+    WorkspaceHandle,
+};
 
 pub use agent360_adapters::incoming::{api, cli};
 
@@ -53,13 +61,16 @@ pub use serde as __serde;
 pub mod prelude {
     pub use crate::builder::{Anthropic, Bedrock, Gemini, OpenAI};
     pub use crate::{
-        AgentBuilder, ApplicationBuilder, DiscoveryScope, ForEach, LongTermMemory, Model,
-        RegistryKind, Result, VerifiedCaller, WorkflowBuilder, step, tool, workflow,
+        AgentBuilder, ApplicationBuilder, DiscoveryScope, ForEach, LongTermMemory, Model, Project,
+        ProjectAgent, ProjectBindings, ProjectBuilder, ProjectResource, ProjectSource,
+        ProjectTable, RegistryKind, Result, RuntimeWorkspace, SandboxPolicy, VerifiedCaller,
+        WorkflowBuilder, project_source, step, tool, workflow,
     };
     pub use crate::{
         BusyPolicy, ModelOperation, Session, TurnFinishReason, TurnInput, TurnLimits, TurnOutcome,
     };
     pub use crate::{Frame, Processor, ProcessorDecision, Processors, Stage};
+    pub use crate::{ProjectMemory, ProjectStorage};
     pub use crate::{ToolApproval, ToolCall, ToolPolicy, ToolReceipt, ToolRegistry, ToolRequest};
     pub use agent360_providers::EchoProvider;
 }

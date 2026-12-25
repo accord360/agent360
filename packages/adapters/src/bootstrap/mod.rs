@@ -88,6 +88,7 @@ pub struct ApplicationDefinition {
     identity: IdentityPolicy,
     environment_prefix: String,
     storage_capabilities: StorageCapabilities,
+    offline_storage: fn() -> Result<agent360_storage::MemoryRunStore>,
     listen: SocketAddr,
     supplied_storage: Option<StorageServices>,
 }
@@ -112,6 +113,7 @@ impl ApplicationDefinition {
             identity: IdentityPolicy::new(),
             environment_prefix: "AGENT360_".into(),
             storage_capabilities: StorageCapabilities::default(),
+            offline_storage: || Ok(Default::default()),
             listen: DEFAULT_LISTEN,
             supplied_storage: None,
         }
@@ -131,6 +133,14 @@ impl ApplicationDefinition {
 
     pub fn with_environment_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.environment_prefix = prefix.into();
+        self
+    }
+
+    pub fn with_offline_storage(
+        mut self,
+        factory: fn() -> Result<agent360_storage::MemoryRunStore>,
+    ) -> Self {
+        self.offline_storage = factory;
         self
     }
 
@@ -489,9 +499,11 @@ impl Launcher {
             .transpose()?;
         let services = match &self.definition.supplied_storage {
             Some(services) => services.clone(),
-            None => self
-                .storage
-                .open(&settings, self.definition.storage_capabilities)?,
+            None => self.storage.open(
+                &settings,
+                self.definition.storage_capabilities,
+                self.definition.offline_storage,
+            )?,
         };
         let app = self.build(&services, &settings)?;
         startup.success();

@@ -416,6 +416,25 @@ pub fn agent_registration(input: TokenStream) -> TokenStream {
     .into()
 }
 
+/// Attach the exact source compiled by Cargo, relative to src/agent360_src.
+#[proc_macro]
+pub fn project_source(input: TokenStream) -> TokenStream {
+    let file = parse_macro_input!(input as syn::LitStr);
+    let path = format!("src/agent360_src/{}", file.value());
+    if !file
+        .value()
+        .split('/')
+        .all(|p| !p.is_empty() && p != "." && p != ".." && !p.contains('\\'))
+    {
+        return syn::Error::new(file.span(), "expected a relative component path")
+            .into_compile_error()
+            .into();
+    }
+    quote! {
+        ::agent360_sdk::ProjectSource::new(#path, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", #path)))
+    }.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,475 @@
+//! Typed declarations and strictly in-memory fixtures for project data and offline jobs.
+use super::registry::{Declaration, Definition};
+use crate::{
+    Error, Graph, Invocation, JsonSchema, ProjectBuilder, ProjectResource, ProjectSource, Result,
+    isolation::{Artifact, Grant, Workspace},
+    unix_time_ms,
+};
+use serde_json::{Value, json};
+use std::{any::TypeId, collections::BTreeSet, marker::PhantomData, time::Instant};
+
+/// A project-owned row contract. Only the structural schema is exported.
+pub struct ProjectTable<T> {
+    id: String,
+    parent: Option<(String, TypeId)>,
+    row: PhantomData<fn() -> T>,
+}
+impl<T> ProjectTable<T> {
+    pub fn new(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            parent: None,
+            row: PhantomData,
+        }
+    }
+    pub fn belongs_to<P: 'static>(mut self, parent: &str) -> Self {
+        self.parent = Some((format!("table/{parent}"), TypeId::of::<P>()));
+        self
+    }
+}
+
+/// Fixed virtual mounts. The fixture has no host filesystem or remote mount option.
+#[derive(Clone, Copy)]
+pub struct RuntimeWorkspace {
+    pub id: &'static str,
+    pub max_input_bytes: usize,
+    pub max_output_bytes: usize,
+    pub ttl_ms: u64,
+}
+
+/// Only the built-in JSON formatter is supported by the offline adapter.
+#[derive(Clone, Copy)]
+pub struct SandboxPolicy {
+    pub id: &'static str,
+    pub workspace: &'static str,
+    pub renderer: &'static str,
+    pub timeout_ms: u64,
+    pub network: bool,
+}
+
+pub(super) enum Binding {
+    Table(TypeId, Option<(String, TypeId)>),
+    Workspace(RuntimeWorkspace),
+    Sandbox(SandboxPolicy),
+}
+
+pub(super) type Factory = fn(&mut ProjectBindings<'_>) -> Result<Graph>;
+
+impl ProjectBuilder {
+    pub fn table<T: JsonSchema + 'static>(
+        self,
+        table: ProjectTable<T>,
+        source: ProjectSource,
+    ) -> Self {
+        let mut r =
+            ProjectResource::new("table", &table.id, source, json!(schemars::schema_for!(T)))
+                .read_only("Table schema changes require migration review");
+        if let Some((key, _)) = &table.parent {
+            r.references.push(key.clone());
+        }
+        r.binding = Some(Binding::Table(TypeId::of::<T>(), table.parent));
+        self.resource(r)
+    }
+    pub fn workspace(self, ws: RuntimeWorkspace, source: ProjectSource) -> Self {
+        let mut r = ProjectResource::new("workspace", ws.id, source, json!({}))
+            .read_only("Workspace limits require adapter review");
+        r.schema = json!({"type":"object","properties":{
+            "input":{"const":"input.json"},"output":{"const":"report.json"},
+            "max_input_bytes":{"const":ws.max_input_bytes},"max_output_bytes":{"const":ws.max_output_bytes},
+            "ttl_ms":{"const":ws.ttl_ms}}});
+        r.binding = Some(Binding::Workspace(ws));
+        self.resource(r)
+    }
+    pub fn sandbox(self, policy: SandboxPolicy, source: ProjectSource) -> Self {
+        let mut r = ProjectResource::new("sandbox", policy.id, source, json!({}))
+            .requires("workspace", policy.workspace)
+            .read_only("Sandbox capabilities require security review");
+        r.schema = json!({"type":"object","properties":{
+            "renderer":{"const":policy.renderer},"network":{"const":policy.network},
+            "timeout_ms":{"const":policy.timeout_ms}}});
+        r.binding = Some(Binding::Sandbox(policy));
+        self.resource(r)
+    }
+
+    /// Resolve typed handles during validation, recording exactly the resources requested.
+    pub fn resource_workflow(mut self, factory: Factory, source: ProjectSource) -> Self {
+        self.factories.push((factory, source));
+        self
+    }
+}
+
+/// Scoped to one build. An untyped extension with the same name cannot issue a handle.
+pub struct ProjectBindings<'a> {
+    project: &'a str,
+    definitions: &'a [(String, Declaration)],
+    used: BTreeSet<String>,
+}
+impl<'a> ProjectBindings<'a> {
+    pub(super) fn new(project: &'a str, definitions: &'a [(String, Declaration)]) -> Self {
+        Self {
+            project,
+            definitions,
+            used: BTreeSet::new(),
+        }
+    }
+    pub(super) fn references(self) -> Vec<String> {
+        self.used.into_iter().collect()
+    }
+
+    fn lookup(&self, key: &str) -> Result<&Binding> {
+        self.definitions
+            .iter()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, d)| match &d.value {
+                Definition::Resource(r) => r.binding.as_ref(),
+                _ => None,
+            })
+            .ok_or_else(|| Error(format!("missing typed resource {key}")))
+    }
+    pub(super) fn validate(&self) -> Result<()> {
+        for (key, d) in self.definitions {
+            let Definition::Resource(r) = &d.value else {
+                continue;
+            };
+            let Some(binding) = &r.binding else { continue };
+            let valid = match binding {
+                Binding::Table(_, parent) => {
+                    let compatible = match parent {
+                        Some((target, ty)) => {
+                            target != key
+                                && matches!(self.lookup(target)?, Binding::Table(t,_) if t==ty)
+                        }
+                        None => true,
+                    };
+                    compatible && r.schema["type"] == "object" && r.schema["properties"].is_object()
+                }
+                Binding::Workspace(w) => {
+                    (1..=65536).contains(&w.max_input_bytes)
+                        && (1..=65536).contains(&w.max_output_bytes)
+                        && (1..=86_400_000).contains(&w.ttl_ms)
+                }
+                Binding::Sandbox(s) => {
+                    !s.network
+                        && s.renderer == "json-pretty-v1"
+                        && (1..=30_000).contains(&s.timeout_ms)
+                        && matches!(self.lookup(&format!("workspace/{}",s.workspace))?, Binding::Workspace(w) if s.timeout_ms<=w.ttl_ms)
+                }
+            };
+            if !valid {
+                return Err(Error(format!("unsupported or incompatible resource {key}")));
+            }
+        }
+        Ok(())
+    }
+    pub fn table<T: 'static>(&mut self, id: &str) -> Result<TableHandle<T>> {
+        let key = format!("table/{id}");
+        if !matches!(self.lookup(&key)?,Binding::Table(ty,_) if *ty==TypeId::of::<T>()) {
+            return Err(Error(format!("incompatible row type for {key}")));
+        }
+        self.used.insert(key);
+        Ok(TableHandle {
+            project: self.project.into(),
+            id: id.into(),
+            row: PhantomData,
+        })
+    }
+    pub fn workspace(&mut self, id: &str) -> Result<WorkspaceHandle> {
+        let key = format!("workspace/{id}");
+        let Binding::Workspace(ws) = *self.lookup(&key)? else {
+            return Err(denied());
+        };
+        self.used.insert(key);
+        Ok(WorkspaceHandle {
+            project: self.project.into(),
+            limits: ws,
+        })
+    }
+    pub fn sandbox(&mut self, id: &str, workspace: &WorkspaceHandle) -> Result<SandboxHandle> {
+        let key = format!("sandbox/{id}");
+        let Binding::Sandbox(policy) = *self.lookup(&key)? else {
+            return Err(denied());
+        };
+        if workspace.project != self.project || policy.workspace != workspace.limits.id {
+            return Err(Error(format!("incompatible workspace for {key}")));
+        }
+        let checked = self.workspace(policy.workspace)?;
+        self.used.insert(key);
+        Ok(SandboxHandle {
+            workspace: checked,
+            policy,
+        })
+    }
+}
+
+fn denied() -> Error {
+    Error("offline resource unavailable or access denied".into())
+}
+fn opaque_id() -> String {
+    agent360_core::telemetry::TraceContext::fresh().trace_id
+}
+
+#[derive(PartialEq, Eq)]
+struct Owner {
+    application: String,
+    caller: String,
+    user: Option<String>,
+}
+impl Owner {
+    fn check(project: &str, ctx: &Invocation) -> Result<Self> {
+        ctx.check_control()?;
+        if ctx.application != project
+            || ctx.caller.trim().is_empty()
+            || ctx.user_id.as_ref().is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(denied());
+        }
+        Ok(Self {
+            application: project.into(),
+            caller: ctx.caller.clone(),
+            user: ctx.user_id.clone(),
+        })
+    }
+}
+
+/// Stage a scoped record. The caller commits related rows together in its operation store.
+pub struct TableHandle<T> {
+    project: String,
+    id: String,
+    row: PhantomData<fn() -> T>,
+}
+pub struct TableRow<T> {
+    owner: Owner,
+    table: String,
+    value: T,
+}
+impl<T> TableHandle<T> {
+    /// Allocate an opaque row identity without deriving it from business data.
+    pub fn new_id(&self, ctx: &Invocation) -> Result<String> {
+        Owner::check(&self.project, ctx)?;
+        Ok(opaque_id())
+    }
+    pub fn row(&self, ctx: &Invocation, value: T) -> Result<TableRow<T>> {
+        Ok(TableRow {
+            owner: Owner::check(&self.project, ctx)?,
+            table: self.id.clone(),
+            value,
+        })
+    }
+    pub fn read<'a>(&self, ctx: &Invocation, row: &'a TableRow<T>) -> Result<&'a T> {
+        if row.table != self.id || Owner::check(&self.project, ctx)? != row.owner {
+            return Err(denied());
+        }
+        Ok(&row.value)
+    }
+}
+
+pub struct WorkspaceHandle {
+    project: String,
+    limits: RuntimeWorkspace,
+}
+pub struct SandboxHandle {
+    workspace: WorkspaceHandle,
+    policy: SandboxPolicy,
+}
+pub struct ReportArtifact {
+    id: String,
+    owner: Owner,
+    output: Workspace,
+    grant: Grant,
+}
+impl ReportArtifact {
+    pub fn reference(&self, ctx: &Invocation) -> Result<&str> {
+        self.read(ctx)?;
+        Ok(&self.id)
+    }
+    pub fn read(&self, ctx: &Invocation) -> Result<&str> {
+        if Owner::check(&self.owner.application, ctx)? != self.owner {
+            return Err(denied());
+        }
+        self.output.open(&self.grant, "report.json")
+    }
+}
+
+// Deliberately closed renderer. It receives only the contents of the single input mount.
+fn render_json(input: &str) -> Result<String> {
+    let facts: Value = serde_json::from_str(input).map_err(|_| denied())?;
+    serde_json::to_string_pretty(&facts).map_err(|_| denied())
+}
+impl SandboxHandle {
+    /// In-memory contract fixture. No child process, host paths, environment or network.
+    pub fn render(&self, ctx: &Invocation, facts: &Value) -> Result<ReportArtifact> {
+        let owner = Owner::check(&self.workspace.project, ctx)?;
+        let limits = self.workspace.limits;
+        let start = Instant::now();
+        let id = opaque_id();
+        let grant = Grant::issue(&id, unix_time_ms() + limits.ttl_ms, &["read"])?;
+        let input = serde_json::to_string(facts).map_err(|_| denied())?;
+        if input.len() > limits.max_input_bytes {
+            return Err(denied());
+        }
+        let mount = Workspace::mount(
+            &id,
+            false,
+            [("input.json".into(), Artifact::File(input))].into(),
+        )?;
+        let report = render_json(mount.open(&grant, "input.json")?)?;
+        if report.len() > limits.max_output_bytes
+            || start.elapsed().as_millis() >= u128::from(self.policy.timeout_ms)
+        {
+            return Err(denied());
+        }
+        let output = Workspace::mount(
+            &id,
+            false,
+            [("report.json".into(), Artifact::File(report))].into(),
+        )?;
+        let artifact = ReportArtifact {
+            id,
+            owner,
+            output,
+            grant,
+        };
+        artifact.reference(ctx)?;
+        Ok(artifact)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Project;
+    const ROOT: ProjectSource = ProjectSource::new("src/agent360_src/project.rs", "fixture");
+    const FILE: ProjectSource = ProjectSource::new("src/agent360_src/tables/rows.rs", "fixture");
+    const WS: RuntimeWorkspace = RuntimeWorkspace {
+        id: "reports",
+        max_input_bytes: 64,
+        max_output_bytes: 32,
+        ttl_ms: 60000,
+    };
+    const POLICY: SandboxPolicy = SandboxPolicy {
+        id: "renderer",
+        workspace: "reports",
+        renderer: "json-pretty-v1",
+        network: false,
+        timeout_ms: 1000,
+    };
+
+    #[derive(JsonSchema)]
+    struct Row {
+        value: u32,
+    }
+    fn base() -> ProjectBuilder {
+        Project::builder("demo", ROOT)
+    }
+    #[test]
+    fn reject_unbound_or_unsafe_offline_resources() {
+        for policy in [
+            SandboxPolicy {
+                network: true,
+                ..POLICY
+            },
+            SandboxPolicy {
+                renderer: "shell",
+                ..POLICY
+            },
+            SandboxPolicy {
+                timeout_ms: 0,
+                ..POLICY
+            },
+            SandboxPolicy {
+                workspace: "missing",
+                ..POLICY
+            },
+        ] {
+            assert!(
+                base()
+                    .workspace(WS, FILE)
+                    .sandbox(policy, FILE)
+                    .build()
+                    .is_err()
+            );
+        }
+        assert!(
+            base()
+                .workspace(
+                    RuntimeWorkspace {
+                        max_output_bytes: 0,
+                        ..WS
+                    },
+                    FILE
+                )
+                .build()
+                .is_err()
+        );
+        assert!(
+            base()
+                .table(
+                    ProjectTable::<Row>::new("rows").belongs_to::<String>("parents"),
+                    FILE
+                )
+                .table(ProjectTable::<Row>::new("parents"), FILE)
+                .build()
+                .is_err()
+        );
+        assert!(
+            base()
+                .resource(ProjectResource::new(
+                    "workspace",
+                    "reports",
+                    FILE,
+                    json!({})
+                ))
+                .sandbox(POLICY, FILE)
+                .build()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rows_and_artifacts_are_owner_scoped_bounded_and_revocable() -> Result<()> {
+        let builder = base()
+            .sandbox(POLICY, FILE)
+            .workspace(WS, FILE)
+            .workspace(RuntimeWorkspace { id: "other", ..WS }, FILE)
+            .table(ProjectTable::<Row>::new("rows"), FILE);
+        let mut bindings = ProjectBindings::new("demo", &builder.declarations);
+        bindings.validate()?;
+        let other = bindings.workspace("other")?;
+        assert!(bindings.sandbox("renderer", &other).is_err());
+        let workspace = bindings.workspace("reports")?;
+        let sandbox = bindings.sandbox("renderer", &workspace)?;
+        let table = bindings.table::<Row>("rows")?;
+        let ctx = Invocation {
+            application: "demo".into(),
+            caller: "owner".into(),
+            user_id: Some("user".into()),
+            ..Default::default()
+        };
+        let row = table.row(&ctx, Row { value: 42 })?;
+        assert_eq!(table.read(&ctx, &row)?.value, 42);
+        let report = sandbox.render(&ctx, &json!({"value":42}))?;
+        assert_eq!(report.read(&ctx)?, "{\n  \"value\": 42\n}");
+        for denied in [
+            Invocation {
+                caller: "different".into(),
+                ..ctx.clone()
+            },
+            Invocation {
+                user_id: None,
+                ..ctx.clone()
+            },
+            Invocation {
+                application: "other".into(),
+                ..ctx.clone()
+            },
+        ] {
+            assert!(table.read(&denied, &row).is_err());
+            assert!(report.reference(&denied).is_err());
+        }
+        assert!(sandbox.render(&ctx, &json!("a".repeat(80))).is_err());
+        assert!(sandbox.render(&ctx, &json!("a".repeat(36))).is_err());
+        report.grant.revoke();
+        assert!(report.read(&ctx).is_err());
+        Ok(())
+    }
+}

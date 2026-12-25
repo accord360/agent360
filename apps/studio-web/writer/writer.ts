@@ -1,3 +1,4 @@
+import { triggerPlan, validateSource } from "./plan.ts";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -13,6 +14,7 @@ import {
 } from "./checkout.ts";
 import { recover, replaceFiles } from "./journal.ts";
 import type {
+  TriggerPlan,
   LocalResult,
   Patch,
   Proposal,
@@ -24,7 +26,12 @@ type Request = {
   action: string;
   key: string;
   ticket?: string;
-  config?: { base?: string; revision?: string; edits?: Patch[] };
+  config?: {
+    base?: string;
+    revision?: string;
+    edits?: Patch[];
+    operation?: TriggerPlan;
+  };
 };
 const operations = [
   "git-status",
@@ -132,21 +139,46 @@ export class Writer {
       const draft: Proposal | undefined = row
         ? JSON.parse(String(row.payload))
         : undefined;
-      if (draft) {
+      const registry = !!c.sources && key === "registration/triggers";
+      function planned(operation: TriggerPlan) {
+        check(registry && c.sources);
+        if (operation.action === "create" || operation.action === "update")
+          check(
+            operation.workflow &&
+              Object.hasOwn(context.paths, "workflow/" + operation.workflow),
+          );
+        return triggerPlan(c.sources, files, operation, source.newTrigger);
+      }
+      if (draft && action !== "git-discard") {
+        let stale = false;
+        if (draft.operation && action !== "git-save") {
+          const initial = files.length;
+          try {
+            const expected = planned(draft.operation);
+            check(hash(expected) === hash(draft.edits), 409);
+          } catch (e) {
+            files.length = initial;
+            if (action !== "git-open") throw e;
+            stale = true;
+          }
+        }
         for (const edit of draft.edits) {
           check(
-            files.some((f) => f.id === edit.id),
+            (registry && (action === "git-save" || stale)) ||
+              files.some((f) => f.id === edit.id),
             409,
           );
           if (edit.next !== null) safe(edit.next);
         }
-        result.draft = draft;
+        // Keep the current checkout base so a conflicted draft can still
+        // be discarded or explicitly saved against a new base.
+        result.draft = stale ? { ...draft, base: "stale" } : draft;
       }
       if (action === "git-open") {
         audit("opened");
         return result;
       }
-      check(context.writable);
+      check(context.writable && !context.blocked?.[key]);
       check(config?.base === base && config.revision === draft?.revision, 409);
       function update(state: string, proposal?: Proposal) {
         db.exec("BEGIN IMMEDIATE");
@@ -182,16 +214,33 @@ export class Writer {
         return { context, base, files };
       }
       if (action === "git-save") {
-        check(config.edits);
-        const edits = compare(files, config.edits).map(({ id, next }) => ({
+        check(
+          registry
+            ? config.operation && !config.edits?.length
+            : !config.operation && config.edits,
+        );
+        const patches = config.operation
+          ? planned(config.operation)
+          : config.edits!;
+        if (c.sources && !registry)
+          validateSource(c.sources, key, files, patches);
+        const edits = compare(files, patches).map(({ id, next }) => ({
           id,
           next,
         }));
-        const saved = { base, revision: crypto.randomUUID(), edits };
+        const saved = {
+          base,
+          operation: config.operation,
+          revision: crypto.randomUUID(),
+          edits,
+        };
         update("draft", saved);
         return { ...result, draft: saved };
       }
       check(draft && draft.base === base, 409);
+      check(registry === !!draft.operation, 409);
+      if (c.sources && !registry)
+        validateSource(c.sources, key, files, draft.edits);
       const diff = compare(files, draft.edits);
       const signature = hash([actor, scope, c.session, base, draft, diff]);
       for (const [id, p] of this.tickets)

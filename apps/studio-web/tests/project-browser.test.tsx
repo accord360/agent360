@@ -7,6 +7,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ProjectList } from "../src/components/project/ProjectBrowser";
 import { getRouter } from "../src/router";
 import { projectKinds, type ProjectEntry } from "../src/api/project-components";
+import { importTrigger } from "../src/components/source/TypedInputs";
+import { initial } from "../src/triggerPlans";
 import { studioSearch } from "../src/navigation";
 
 const project: ProjectEntry[] = projectKinds.map((kind) => ({
@@ -23,10 +25,17 @@ async function render(path: string, entries?: ProjectEntry[]) {
   const router = getRouter();
   router.update({ history: createMemoryHistory({ initialEntries: [path] }) });
   await router.load();
-  const { kind, q } = studioSearch(router.state.matches.at(-1)!.search);
+  const { kind, q, section } = studioSearch(
+    router.state.matches.at(-1)!.search,
+  );
   return renderToStaticMarkup(
     <RouterContextProvider router={router}>
-      <ProjectList project={entries} kind={kind} search={q ?? ""} />
+      <ProjectList
+        project={entries}
+        section={section}
+        kind={kind}
+        search={q ?? ""}
+      />
     </RouterContextProvider>,
   );
 }
@@ -46,10 +55,128 @@ test("bookmarked group, search and unavailable states are distinct", async () =>
   expect(filtered).toContain("tools/test.rs");
   expect(filtered).not.toContain("agents/test.rs");
   expect(filtered).toContain("q=test.rs");
-  expect(studioSearch({ kind: "prompt" })).toEqual({});
+  expect(studioSearch({ kind: "prompt" })).toEqual({ kind: "prompt" });
+  expect(studioSearch({ kind: "../prompt" })).toEqual({});
   expect(await render("/components?q=absent", project)).toContain(
     "Clear search",
   );
   expect(await render("/components", [])).toContain("No registered");
   expect(await render("/components")).toContain("unavailable");
+});
+
+test("resource kinds are discoverable with approved review links and read-only reasons", async () => {
+  const entries: ProjectEntry[] = ["skill", "sandbox-policy"].map((kind) => ({
+    key: kind + "/inspect",
+    kind,
+    name: kind,
+    files: [kind + "/inspect.json"],
+    usages: [],
+    owners: [],
+    source: true,
+    reason: kind === "skill" ? undefined : "No approved source writer",
+  }));
+  const html = await render("/components", entries);
+  expect(html).toContain("project-skill");
+  expect(html).toContain("No approved source writer");
+  expect(html).toContain("Review source");
+  expect(
+    await render("/components?kind=sandbox-policy", entries),
+  ).not.toContain("project-skill");
+});
+test("explicit browser import creates only an inert compatible trigger plan", () => {
+  const d = {
+    kind: "webhook" as const,
+    id: "draft",
+    name: "Lead audit",
+    value: "",
+    plan: initial("webhook", "/v1/webhooks/audit"),
+  };
+  expect(importTrigger(d)).toEqual({
+    action: "create",
+    kind: "webhook",
+    id: "audit",
+  });
+  expect(
+    importTrigger({ ...d, plan: initial("webhook", "/custom") }),
+  ).toBeUndefined();
+  const plan = initial("cron", "0 0 9 * * *");
+  expect(importTrigger({ ...d, kind: "cron", plan })).toEqual({
+    action: "create",
+    kind: "cron",
+    id: "lead-audit",
+    expression: "0 0 9 * * *",
+  });
+  if (plan.kind === "cron")
+    expect(
+      importTrigger({
+        ...d,
+        kind: "cron",
+        plan: { ...plan, zone: "Asia/Kolkata" },
+      }),
+    ).toBeUndefined();
+});
+
+test("report definitions link to the enabled workflow and its scoped resources", async () => {
+  const flow = "workflow/lead-qualification-report";
+  const resources = [
+    "table/leads",
+    "table/lead_qualifications",
+    "workspace/lead-reports",
+    "sandbox/report-builder",
+  ];
+  const entries = [flow, ...resources].map((key) => ({
+    kind: key.split("/")[0],
+    key,
+    name: key,
+    files: [],
+    usages: [],
+    owners: [],
+    source: true,
+    reason: key === flow ? undefined : "Requires review",
+    references: key === flow ? resources : [flow],
+  }));
+  const html = await render("/components", entries);
+  for (const label of ["Data tables", "Workspaces", "Sandboxes"])
+    expect(html).toContain(label);
+  const tables = await render("/components?kind=table", entries);
+  expect(tables.replaceAll(/%2F/gi, "/")).toContain(
+    'href="/workflows?component=' + flow,
+  );
+  const links = (await render("/components?kind=workflow", entries)).replaceAll(
+    /%2F/gi,
+    "/",
+  );
+  for (const key of resources) expect(links).toContain("component=" + key);
+});
+
+test("source sections count only authorized definitions and restore scoped filters", async () => {
+  const entries: ProjectEntry[] = [
+    { ...project[0], section: "components", source: true },
+    {
+      ...project[0],
+      kind: "prompt",
+      key: "prompt/test",
+      section: "settings",
+      source: true,
+    },
+    {
+      ...project[0],
+      kind: "fixtures",
+      key: "fixtures/test",
+      section: "system",
+      source: true,
+    },
+  ];
+  const html = await render("/components", entries);
+  expect(html).toContain("Authored components <small>1");
+  expect(html).not.toContain('id="project-prompt"');
+  expect(html).not.toContain("fixtures/test");
+  const legacy = await render("/components?kind=prompt&q=test", entries);
+  expect(legacy).toContain("prompt/test");
+  expect(legacy).toContain("section=settings");
+  expect(legacy).toContain("q=test");
+  expect(await render("/components?section=system", entries)).toContain(
+    "fixtures/test",
+  );
+  expect(studioSearch({ section: "bogus" })).toEqual({});
 });

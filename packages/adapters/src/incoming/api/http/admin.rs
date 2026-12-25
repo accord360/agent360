@@ -172,10 +172,11 @@ async fn application<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
     headers: HeaderMap,
 ) -> Reply {
-    access(&state, &headers)?;
+    let viewer = access(&state, &headers)?;
     query(move||{
         let s=state.app.snapshot(None)?;
-        Ok(json!({"application":state.app.application_name(),"build":option_env!("AGENT360_BUILD_DIGEST"),"workspace":state.app.workspace(),"release":s.release,"generation":s.generation}))
+        let sources=if viewer.components.is_none(){state.app.source_manifest()?}else{None};
+        Ok(json!({"sources":sources,"application":state.app.application_name(),"build":option_env!("AGENT360_BUILD_DIGEST"),"workspace":state.app.workspace(),"release":s.release,"generation":s.generation}))
     }).await
 }
 #[derive(Deserialize, Default)]
