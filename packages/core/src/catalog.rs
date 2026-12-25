@@ -113,3 +113,36 @@ impl std::fmt::Debug for ModelOverride {
         f.write_str("ModelOverride(<redacted>)")
     }
 }
+
+/// Public registration metadata. Does not carry runtime configuration or authority.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ComponentDescriptor {
+    pub kind: RegistryKind,
+    pub id: String,
+    pub release: String,
+    /// Graph revision for workflows, otherwise the application release.
+    pub version: String,
+    pub input_schema: Option<Value>,
+    pub output_schema: Option<Value>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistryKind {
+    Agent,
+    Executor,
+    Workflow,
+    Tool,
+}
+
+impl RegistryKind {
+    pub fn key(self, id: &str) -> String {
+        let kind = match self {
+            Self::Agent => "agent",
+            Self::Executor => "executor",
+            Self::Workflow => "workflow",
+            Self::Tool => "tool",
+        };
+        format!("{kind}/{id}")
+    }
+}

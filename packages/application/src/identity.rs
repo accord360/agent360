@@ -155,3 +155,23 @@ impl<S: RunStore> Application<'_, S> {
         })
     }
 }
+
+impl<S: RunStore> Application<'_, S> {
+    /// Additional host policy only. Never substitutes for authentication or ownership.
+    pub fn authorize(&self, caller: &VerifiedCaller, operation: crate::Operation) -> Result<()> {
+        if let Some(policy) = &self.authorizer {
+            let request = crate::AccessRequest {
+                application: self.application_key().to_owned(),
+                subject: caller.id().to_owned(),
+                operation,
+            };
+            if !policy
+                .check(&request)
+                .is_some_and(|grant| grant.permits(&request))
+            {
+                return Err(Error("operation denied".into()));
+            }
+        }
+        Ok(())
+    }
+}

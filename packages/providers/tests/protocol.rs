@@ -1307,3 +1307,146 @@ fn gemini_parse_diagnostics_keep_correlation_and_exclude_payloads() {
         assert!(!encoded.contains("private-payload") && !encoded.contains("offline-secret"));
     }
 }
+
+const PROFILES: [(&str, &str); 4] = [
+    ("openai", "o3"),
+    ("anthropic", "claude-sonnet-4-5"),
+    ("gemini", "gemini-2.5-flash"),
+    ("bedrock", "openai.gpt-oss-120b-1:0"),
+];
+
+#[test]
+fn negotiated_text_and_tool_roundtrips() {
+    use ModelOperation::*;
+    for (kind, model) in PROFILES.into_iter().chain([("echo", "fixture/echo")]) {
+        let server = (kind != "echo").then(|| {
+            let mut responses = vec![(200, calls(kind)), (200, answer(kind))];
+            for (_, body) in &mut responses {
+                body[if kind == "gemini" {
+                    "modelVersion"
+                } else {
+                    "model"
+                }] = json!(model);
+            }
+            Server::new(responses)
+        });
+        let adapter: Box<dyn ModelProvider> = match &server {
+            Some(s) => provider(kind, s.config.clone()),
+            None => Box::new(EchoProvider),
+        };
+        let mut r = request();
+        r.model = model.into();
+        r.options.required_operations = vec![Text, ToolCalls];
+        let caps = adapter.capabilities(model);
+        for op in [Text, ToolCalls] {
+            let ModelSupport::Tested(e) = caps.support(op) else {
+                panic!("missing evidence for {kind}")
+            };
+            assert_eq!(e.environment, EvidenceEnvironment::Offline);
+            assert_eq!(e.version, env!("CARGO_PKG_VERSION"));
+            assert_eq!(e.operation, op);
+        }
+        assert_eq!(caps.reasoning, adapter.reasoning_capabilities(model));
+        let first = adapter.complete_checked(&r).unwrap();
+        assert!(count_calls(&first) > 0);
+        r.messages.push(first.assistant_message());
+        for block in first.content {
+            if let ContentBlock::ToolCall { id, name, .. } = block {
+                r.messages
+                    .push(Message::tool_result(id, name, json!("done")));
+            }
+        }
+        assert!(
+            adapter
+                .complete_checked(&r)
+                .unwrap()
+                .final_text()
+                .unwrap()
+                .contains("done")
+        );
+        if let Some(server) = server {
+            let seen = server.finish();
+            assert_eq!(seen.len(), 2);
+            for wire in seen {
+                assert!(!wire.body.to_string().contains("required_operations"));
+                assert!(wire.head.contains(model) || wire.body["model"] == model);
+            }
+        }
+    }
+}
+
+#[test]
+fn required_operations_fail_closed_before_transport() {
+    use ModelOperation::*;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut config = TransportConfig::new(format!("http://{}/", listener.local_addr().unwrap()));
+    config.allow_loopback_http = true;
+    config.timeout = Duration::from_millis(100);
+    for (kind, model) in PROFILES {
+        let adapter = provider(kind, config.clone());
+        let mut r = request();
+        r.model = model.into();
+        for (op, parameter) in [
+            (ImageInput, "image_input"),
+            (Streaming, "streaming"),
+            (StructuredOutput, "structured_output"),
+        ] {
+            r.options.required_operations = vec![op];
+            let error = adapter.complete(&r).unwrap_err();
+            assert_eq!(error.kind, ProviderErrorKind::UnsupportedFeature);
+            assert_eq!(error.parameter, Some(parameter));
+        }
+        r.model = "unverified-profile".into();
+        for op in [Text, ToolCalls] {
+            r.options.required_operations = vec![op];
+            assert_eq!(
+                adapter.complete(&r).unwrap_err().detail,
+                Some("unverified operation")
+            );
+        }
+        let mut caps = adapter.capabilities(model);
+        caps.version = "future";
+        assert_eq!(caps.support(Text), ModelSupport::Unknown);
+        assert!(caps.require(&[Text]).is_err());
+        caps = adapter.capabilities(model);
+        caps.model = "different-model".into();
+        assert!(caps.require(&[Text]).is_err());
+        caps = adapter.capabilities(model);
+        caps.streaming = caps.tool_calls;
+        assert!(caps.require(&[Streaming]).is_err());
+        caps.tool_calls = ModelSupport::Preview;
+        assert!(caps.require(&[ToolCalls]).is_err());
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn explicit_requirements_block_unverified_legacy_clients() {
+    let calls = AtomicUsize::new(0);
+    let p = provider_fn(
+        ProviderDescriptor {
+            id: "chat-only",
+            ..Default::default()
+        },
+        |r| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(ModelResponse::text(&r.model, "ok"))
+        },
+    )
+    .unwrap();
+    let mut r = ModelRequest::new("chat", vec![Message::text(Role::User, "hello")]);
+    r.options
+        .required_operations
+        .push(ModelOperation::ImageInput);
+    assert_eq!(
+        p.complete(&r).unwrap_err().kind,
+        ProviderErrorKind::UnsupportedFeature
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    r.options.required_operations.clear();
+    assert!(p.complete(&r).is_ok());
+}

@@ -259,8 +259,7 @@ fn expand(
         Kind::Tool => quote! {
             pub fn tool() -> (::std::string::String, ::std::sync::Arc<dyn #sdk::Tool>) { register() }
             pub fn register() -> (::std::string::String, ::std::sync::Arc<dyn #sdk::Tool>) {
-                let metadata = metadata();
-                #sdk::inferred_tool(metadata.name, metadata.description, super::#name)
+                #sdk::inferred_tool(#key,#description,super::#name)
             }
         },
         Kind::Step => quote! {

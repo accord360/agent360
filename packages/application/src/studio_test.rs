@@ -75,7 +75,7 @@ impl<S: RunStore> Application<'_, S> {
                     .ok_or_else(denied)?;
                 let mut request = ModelRequest::new(model, vec![Message::text(Role::User, text)]);
                 request.options.max_output_tokens = Some(1024);
-                let response = provider.complete(&request).map_err(|_| denied())?;
+                let response = provider.complete_checked(&request).map_err(|_| denied())?;
                 let text = response
                     .content
                     .into_iter()

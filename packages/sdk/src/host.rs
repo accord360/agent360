@@ -2,7 +2,11 @@
 use crate::*;
 use agent360_core::{FanOutReport, telemetry::TraceContext};
 use serde::de::DeserializeOwned;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, Weak},
+};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 pub struct WorkflowBuilder {
     graph: Graph,
@@ -74,6 +78,7 @@ struct Bindings {
     messages: Vec<(MessageAgent<'static>, Graph)>,
     notifications: Vec<(String, NotificationRoute)>,
     deliveries: Vec<(String, Arc<dyn DeliverySink>)>,
+    authorizer: Option<Arc<dyn Authorizer>>,
     runtime: RuntimeSettings,
 }
 
@@ -111,6 +116,10 @@ impl<S: RunStore + 'static> ApplicationBuilder<S> {
     }
     pub fn memory(mut self, store: Arc<dyn StateStore>) -> Self {
         self.bindings.memory = Some(store);
+        self
+    }
+    pub fn authorizer(mut self, policy: impl Authorizer + 'static) -> Self {
+        self.bindings.authorizer = Some(Arc::new(policy));
         self
     }
     pub fn operator(mut self, id: impl Into<String>) -> Self {
@@ -167,6 +176,7 @@ impl<S: RunStore + 'static> ApplicationBuilder<S> {
         }
         let mut c = ApplicationConfig::new(self.store);
         c.runtime = b.runtime;
+        c.authorizer = b.authorizer;
         c.notification_sinks = b.notifications;
         c.delivery_sinks = b.deliveries;
         c.conversation_store = Some(self.conversations);
@@ -218,8 +228,29 @@ impl<S: RunStore + 'static> ApplicationBuilder<S> {
     }
 }
 
+/// All local agents on the same principal's thread share its conversation.
+type ThreadKey = (String, String);
+#[derive(Default)]
+struct SessionGates(Mutex<BTreeMap<ThreadKey, Weak<AsyncMutex<()>>>>);
+impl SessionGates {
+    fn gate(&self, caller: &VerifiedCaller, thread: &str) -> Result<Arc<AsyncMutex<()>>> {
+        let mut gates = self
+            .0
+            .lock()
+            .map_err(|_| Error("session gate unavailable".into()))?;
+        let key = (caller.id().to_owned(), thread.to_owned());
+        if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
+            return Ok(gate);
+        }
+        gates.retain(|_, gate| gate.strong_count() != 0);
+        let gate = Arc::new(AsyncMutex::new(()));
+        gates.insert(key, Arc::downgrade(&gate));
+        Ok(gate)
+    }
+}
+
 /// An owned application shared by scoped sessions and authorized run handles.
-pub struct Host<S>(Arc<Application<'static, S>>);
+pub struct Host<S>(Arc<Application<'static, S>>, SessionGates);
 impl<S: RunStore + 'static> Host<S> {
     pub fn from_config(config: ApplicationConfig<'static, S>) -> Result<Self> {
         if config.memory_store.is_none()
@@ -230,14 +261,29 @@ impl<S: RunStore + 'static> Host<S> {
         {
             return Err(Error("long-term chat requires a memory backend".into()));
         }
-        Ok(Self(Arc::new(Application::from_config(config)?)))
+        Ok(Self(
+            Arc::new(Application::from_config(config)?),
+            SessionGates::default(),
+        ))
     }
     /// Pass the same configured application to HTTP or CLI adapters.
     pub fn shared_application(&self) -> Arc<Application<'static, S>> {
         self.0.clone()
     }
+    /// Build a discovery view using grants supplied by the trusted embedding host.
+    pub fn registry(&self, scope: DiscoveryScope<'_>) -> Registry {
+        self.0.registry(scope)
+    }
     pub fn application(&self) -> &Application<'static, S> {
         &self.0
+    }
+    pub fn session(
+        &self,
+        key: &str,
+        caller: VerifiedCaller,
+        thread: impl Into<String>,
+    ) -> Result<Session<S>> {
+        self.chat(key, caller, thread)
     }
     pub fn chat(
         &self,
@@ -252,6 +298,8 @@ impl<S: RunStore + 'static> Host<S> {
             ));
         }
         Ok(Chat {
+            gate: self.1.gate(&caller, &thread)?,
+            busy: BusyPolicy::Queue,
             app: self.0.clone(),
             agent: key.into(),
             caller,
@@ -267,26 +315,93 @@ impl<S: RunStore + 'static> Host<S> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BusyPolicy {
+    #[default]
+    Queue,
+    Reject,
+}
+
+/// A caller-bound local conversation. Legacy Chat handles participate in the same queue.
+pub type Session<S> = Chat<S>;
+
 pub struct Chat<S> {
+    gate: Arc<AsyncMutex<()>>,
+    busy: BusyPolicy,
     app: Arc<Application<'static, S>>,
     agent: String,
     caller: VerifiedCaller,
     thread: String,
 }
 impl<S: RunStore + 'static> Chat<S> {
-    pub async fn send(&mut self, input: impl Into<String>) -> Result<DispatchResult> {
-        let app = self.app.clone();
-        let caller = self.caller.clone();
+    pub fn busy_policy(mut self, policy: BusyPolicy) -> Self {
+        self.busy = policy;
+        self
+    }
+    fn event(&self, input: String, event_id: String) -> Result<IncomingEvent> {
+        if event_id.trim().is_empty() {
+            return Err(Error("session request ID must not be blank".into()));
+        }
         let event = IncomingEvent {
             trigger: LOCAL.into(),
-            event_id: TraceContext::fresh().trace_id,
+            event_id,
             target: Some(self.agent.clone()),
             surface: Some(LOCAL.into()),
             thread: Some(self.thread.clone()),
             conversation: None,
-            payload: serde_json::Value::String(input.into()),
+            payload: serde_json::Value::String(input),
         };
-        builder::blocking(move || app.dispatch(event, &caller, None)).await
+        // Deny before observing contention. Dispatch checks again after queueing.
+        self.app
+            .authorize(&self.caller, event.dispatch_operation())?;
+        Ok(event)
+    }
+    async fn acquire(&self) -> Option<OwnedMutexGuard<()>> {
+        match self.busy {
+            BusyPolicy::Queue => Some(self.gate.clone().lock_owned().await),
+            BusyPolicy::Reject => self.gate.clone().try_lock_owned().ok(),
+        }
+    }
+    async fn dispatch(
+        &self,
+        event: IncomingEvent,
+        guard: OwnedMutexGuard<()>,
+    ) -> Result<DispatchResult> {
+        let app = self.app.clone();
+        let caller = self.caller.clone();
+        builder::blocking(move || {
+            // The blocking worker may outlive a dropped SDK future.
+            let _guard = guard;
+            app.dispatch(event, &caller, None)
+        })
+        .await
+    }
+    /// Retry with the same key and text to recover the original run identity.
+    pub async fn submit(
+        &self,
+        input: impl Into<String>,
+        request_id: impl Into<String>,
+    ) -> Result<String> {
+        let event = self.event(input.into(), request_id.into())?;
+        if let Some(guard) = self.acquire().await {
+            return Ok(self.dispatch(event, guard).await?.run.id);
+        }
+        // A retry of an already accepted send does not compete for the thread.
+        let app = self.app.clone();
+        let caller = self.caller.clone();
+        builder::blocking(move || {
+            app.accepted_chat_run(&event, &caller)?
+                .ok_or_else(|| Error("session busy".into()))
+        })
+        .await
+    }
+    pub async fn send(&mut self, input: impl Into<String>) -> Result<DispatchResult> {
+        let event = self.event(input.into(), TraceContext::fresh().trace_id)?;
+        let guard = self
+            .acquire()
+            .await
+            .ok_or_else(|| Error("session busy".into()))?;
+        self.dispatch(event, guard).await
     }
     pub async fn prompt(&mut self, input: impl Into<String>) -> Result<String> {
         let run = self.send(input).await?.run;
@@ -322,6 +437,6 @@ impl<S: RunStore + 'static> RunHandle<S> {
     }
     pub fn decide(&self, step: &str, allow: bool) -> Result<GraphRun> {
         self.app.decide(&self.id, step, &self.caller, allow)?;
-        self.app.resume_workflow(&self.id)
+        self.app.resume_decision(&self.id, step, &self.caller)
     }
 }
