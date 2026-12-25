@@ -164,11 +164,7 @@ fn run_turn(
         provider,
         tools,
     } = *binding;
-    let limits = agent
-        .policy
-        .turn_limits
-        .as_deref()
-        .map_or(limits, |policy| policy.intersect(limits));
+    let limits = agent.policy.execution.limits.intersect(limits);
     let mut scoped = invocation.clone();
     scoped.deadline_unix_ms = [
         limits.deadline_unix_ms,
@@ -186,8 +182,7 @@ fn run_turn(
     }
     let invocation = &scoped;
     let configured;
-    let filtered;
-    let (agent, tools) = if let Some(settings) = &invocation.model_override {
+    let agent = if let Some(settings) = &invocation.model_override {
         let mut resolved = agent.clone();
         resolved.instructions.clone_from(&settings.text);
         resolved.model.clone_from(&settings.model);
@@ -199,14 +194,9 @@ fn run_turn(
         }
         resolved.max_model_calls = settings.calls.min(agent.max_model_calls);
         configured = resolved;
-        filtered = tools
-            .iter()
-            .copied()
-            .filter(|t| !settings.disabled.contains(&t.definition().name))
-            .collect::<Vec<_>>();
-        (&configured, filtered.as_slice())
+        &configured
     } else {
-        (agent, tools)
+        agent
     };
     let context = invocation.trace.as_ref();
     let emit = |phase, tool: Option<&str>| {
@@ -231,6 +221,16 @@ fn run_turn(
     let mut remaining_tools = limits.max_tool_calls.unwrap_or(usize::MAX);
     let result = (|| {
         invocation.check_control()?;
+        let processors = &agent.policy.execution.processors;
+        let process_text = |stage, text: String| -> Result<String> {
+            let mut value = serde_json::Value::String(text);
+            processors.process(stage, &agent.model, None, &mut value, invocation)?;
+            let serde_json::Value::String(text) = value else {
+                return Err(Error("invalid processor frame".into()));
+            };
+            Ok(text)
+        };
+        let input = process_text(crate::Stage::Input, input.to_owned())?;
         let mut instructions = agent.instructions.clone();
         let validator = if let Some(schema) = output_schema {
             let validator = crate::agent_schema::compile("output", schema)?;
@@ -239,15 +239,8 @@ fn run_turn(
         } else {
             None
         };
-        let definitions: Vec<_> = tools.iter().map(|tool| tool.definition()).collect();
-        for (index, definition) in definitions.iter().enumerate() {
-            if definitions[..index]
-                .iter()
-                .any(|other| other.name == definition.name)
-            {
-                return Err(Error(format!("duplicate tool: {}", definition.name)));
-            }
-        }
+        let instructions = process_text(crate::Stage::Context, instructions)?;
+        let mut registry = crate::ToolRegistry::new(agent, tools, invocation)?;
         let mut request = ModelRequest::new(
             &agent.model,
             vec![
@@ -255,10 +248,9 @@ fn run_turn(
                 Message::text(Role::User, input),
             ],
         );
-        request.tools = definitions;
+        request.tools = registry.definitions();
         request.control = invocation.control.clone();
         request.options = (*agent.model_options).clone();
-        let mut seen_ids = std::collections::BTreeSet::new();
         let models = agent
             .max_model_calls
             .min(limits.max_model_calls.unwrap_or(usize::MAX));
@@ -266,6 +258,12 @@ fn run_turn(
             invocation.check_control()?;
             if remaining == 0 {
                 break;
+            }
+            // Apply the model gate to the effective user message before each request.
+            if !processors.is_empty()
+                && let ContentBlock::Text { text } = &mut request.messages[1].content[0]
+            {
+                *text = process_text(crate::Stage::Model, std::mem::take(text))?;
             }
             emit(
                 if turn == 0 {
@@ -278,7 +276,7 @@ fn run_turn(
             invocation.check_control()?;
             remaining -= 1;
             model_calls += 1;
-            let response = {
+            let mut response = {
                 telemetry::observe_model(telemetry::MODEL, |_| {
                     let result = provider.complete_checked(&request)?;
                     model_finish_reason = Some(result.finish_reason);
@@ -295,12 +293,16 @@ fn run_turn(
                         id,
                         name,
                         arguments,
-                    } => Some((id.clone(), name.clone(), arguments.clone())),
+                    } => Some(crate::ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                    }),
                     _ => None,
                 })
                 .collect();
             if calls.is_empty() {
-                let text = response.final_text()?;
+                let text = process_text(crate::Stage::Output, response.final_text()?)?;
                 if let Some(validator) = &validator
                     && !serde_json::from_str(&text).is_ok_and(|value| validator.is_valid(&value))
                 {
@@ -317,36 +319,31 @@ fn run_turn(
             }
             remaining -= calls.len();
             remaining_tools -= calls.len();
-            // Validate the full batch before performing the first effect.
-            let mut indices = Vec::new();
-            for (id, name, arguments) in &calls {
-                let mut check = execution.child(telemetry::TOOL_VALIDATE);
-                if !seen_ids.insert(id.clone()) {
-                    check.reason(telemetry::Reason::ToolDuplicate);
-                    return Err(Error("duplicate tool call ID".into()));
-                }
-                let index = request
-                    .tools
-                    .iter()
-                    .position(|t| t.name == *name)
-                    .ok_or_else(|| {
-                        check.reason(telemetry::Reason::ToolUnknown);
-                        Error(format!("unknown tool: {name}"))
-                    })?;
-                tools[index]
-                    .validate_input(arguments)
-                    .inspect_err(|_| check.reason(telemetry::Reason::ToolInvalid))?;
-                check.success();
-                indices.push(index);
+            let checked = registry.authorize_batch(calls)?;
+            // Carry only approved, processed arguments into subsequent model requests.
+            let arguments = response.content.iter_mut().filter_map(|block| match block {
+                ContentBlock::ToolCall { arguments, .. } => Some(arguments),
+                _ => None,
+            });
+            for (args, call) in arguments.zip(&checked) {
+                args.clone_from(&call.request().call.arguments);
             }
             request.messages.push(response.assistant_message());
-            for ((id, name, arguments), index) in calls.into_iter().zip(indices) {
+            for call in checked {
+                let name = &call.request().call.name;
                 invocation.check_control()?;
-                emit(AgentPhase::ToolStarted, Some(&name));
+                emit(AgentPhase::ToolStarted, Some(name));
                 invocation.check_control()?;
                 let mut signal = execution.child(telemetry::TOOL);
                 let _scope = signal.enter_context();
-                let result = tools[index].invoke_with_context(arguments.clone(), invocation);
+                let receipt = crate::ToolRegistry::invoke(call)
+                    .inspect_err(|_| signal.reason(telemetry::Reason::Forbidden))?;
+                let crate::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } = receipt.request.call;
+                let result = receipt.result;
                 if result.is_err() {
                     signal.reason(telemetry::Reason::ToolFailed);
                 }

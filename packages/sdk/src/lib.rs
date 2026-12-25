@@ -8,6 +8,7 @@ pub use agent360_core::{
     Role, RunStatus, RunStore, StateStore, StopReason, Thinking, ThinkingLevel, TokenUsage,
     ToolChoice, unix_time_ms,
 };
+pub use agent360_core::{DeltaStream, ModelDelta, StreamingModel, stream_checked};
 pub use schemars as schema;
 
 pub use agent360_adapters::bootstrap;
@@ -56,6 +57,8 @@ pub mod prelude {
     pub use crate::{
         BusyPolicy, ModelOperation, Session, TurnFinishReason, TurnInput, TurnLimits, TurnOutcome,
     };
+    pub use crate::{Frame, Processor, ProcessorDecision, Processors, Stage};
+    pub use crate::{ToolApproval, ToolCall, ToolPolicy, ToolReceipt, ToolRegistry, ToolRequest};
     pub use agent360_providers::EchoProvider;
 }
 

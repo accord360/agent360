@@ -60,6 +60,66 @@ strategies require a host.
   `InvalidOutput` with no successful text. This requires no native provider
   structured-output support.
 
+## Authorized tool receipts
+
+Run `cargo run --locked -p agent360-sdk --example receipts` to compare a
+[registry invocation](../packages/sdk/examples/receipts.rs) with a turn.
+
+The default loop creates one `ToolRegistry` per turn. Attached tools are the
+upper bound. `AgentBuilder::tool_policy(ToolPolicy::default().only(["lookup"]))`,
+Studio exclusions and model tool choice can narrow the advertised set.
+Use `require_approval(name)` with `approvals(lookup)` to protect a tool. Without
+a lookup, a protected tool fails closed. Configure the same policy on
+`AgentPolicy::execution.tools` for a low-level agent.
+
+The trusted lookup returns the previously approved `ToolRequest` and an
+absolute expiry in milliseconds. Match the application, caller, conversation,
+agent, run, step, attempt, generation, unique turn, call ID, name and exact
+JSON arguments. Never construct a grant from unreviewed model data. The
+lookup runs during batch admission and again just before each invocation.
+Keep it fast and free of effects. This synchronous contract supports host
+decisions within a turn. Use workflow review for durable human approvals.
+
+Each batch must pass ID uniqueness, allowlist, registered JSON Schema,
+typed validation and approval checks before the first effect. An opaque
+`AuthorizedCall` is consumed once. A `ToolReceipt` contains the private request
+and its result. Declared output schemas are checked before reuse. Legacy tools
+without an output schema return arbitrary JSON. Failure stops remaining calls
+and cannot undo earlier effects. Direct `Tool::invoke` remains a trusted
+low-level operation outside the agent loop.
+
+## Ordered processors
+
+Use `AgentBuilder::processor` to register a trusted synchronous `Processor`
+or closure. The [offline example](../packages/sdk/examples/processors.rs)
+runs with `cargo run --locked -p agent360-sdk --example processors`.
+Processors see a read-only `Frame` with the effective model, optional tool
+name and private JSON value. Each stage runs them in registration order.
+
+| Stage | Frame value | Timing |
+| --- | --- | --- |
+| Input | User text, including selected history for hosted loops | Once at loop entry |
+| Context | Effective system instructions | Before the model request is built |
+| Model | Current processed user text | Before each provider attempt |
+| Tool | One complete argument object | For the full batch before any invocation |
+| ToolResult | Validated JSON result | Before history or model reuse |
+| Output | Final response text | Before final schema validation |
+
+Return `ProcessorDecision::Allow`, `Deny`, or `Redact` with JSON pointers.
+The empty pointer masks a whole text frame. For a tool object, use a path
+such as `/contact/email`. The engine replaces each selected value with
+`[REDACTED]` in place. Later processors see only the modified frame. A
+missing pointer, an empty list or a denial stops processing. Changes must
+still pass schemas and match the approval. Masked tool data stays masked in
+the next model request and in conversation tool history. A result denial
+cannot roll back an effect.
+
+Policy telemetry contains outcomes and reason codes. Keep raw frames out
+of custom logs. This operates inside the default loop. It does not rewrite
+earlier user messages, workflow inputs or receipts stored before loop entry.
+An independent occurrence of a secret in a different frame needs its own
+rule. Apply ingestion policy before dispatch for data that must never persist.
+
 ## Concurrent SDK sessions
 
 ```rust

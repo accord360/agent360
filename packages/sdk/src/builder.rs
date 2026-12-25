@@ -124,7 +124,15 @@ impl AgentBuilder {
     }
     /// Set ceilings for each default-loop turn, including hosted chat.
     pub fn turn_limits(mut self, limits: TurnLimits) -> Self {
-        self.agent.policy.turn_limits = Some(Box::new(limits));
+        self.agent.policy.execution.limits = limits;
+        self
+    }
+    pub fn processor(mut self, processor: impl Processor + 'static) -> Self {
+        self.agent.policy.execution.processors.push(processor);
+        self
+    }
+    pub fn tool_policy(mut self, policy: ToolPolicy) -> Self {
+        self.agent.policy.execution.tools = policy;
         self
     }
     pub fn max_model_calls(mut self, max: usize) -> Self {

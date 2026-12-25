@@ -94,3 +94,10 @@ Local execution SHALL work without external services or implicit listeners.
 #### Scenario: Durable notification
 - **WHEN** a scheduled or webhook workflow targets multiple recipients
 - **THEN** the application retains per-recipient delivery identity, bounded concurrency and existing retry and reconciliation behavior
+
+### Requirement: Concurrent session submission
+The system SHALL serialize authorized sends by thread with explicit queue or reject behavior and scoped request keys.
+
+#### Scenario: An accepted message is submitted again with the same key and content
+- **WHEN** an accepted message is submitted again with the same key and content
+- **THEN** both callers receive the same run identity and only one message is appended

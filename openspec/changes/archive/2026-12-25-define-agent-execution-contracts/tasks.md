@@ -38,22 +38,22 @@
 
 ## 7. Authorized tool receipts
 
-- [ ] 7.1 Define the tool contract around `ToolRegistry::invoke(AuthorizedCall) -> Receipt`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/application/src/model_loop.rs`.
-- [ ] 7.2 Implement the behavior to check allowlists, batch identifiers, schemas and required argument-bound approvals before effects and validate outputs before reuse. Verify with a regression test that when approved arguments change before dispatch, the old approval cannot authorize the call and no batch effect starts.
-- [ ] 7.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Invalid batch member prevents all effects and duplicate IDs reject.
+- [x] 7.1 Define the tool contract around `ToolRegistry::invoke(AuthorizedCall) -> Receipt`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/application/src/model_loop.rs`.
+- [x] 7.2 Implement the behavior to check allowlists, batch identifiers, schemas and required argument-bound approvals before effects and validate outputs before reuse. Verify with a regression test that when approved arguments change before dispatch, the old approval cannot authorize the call and no batch effect starts.
+- [x] 7.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Invalid batch member prevents all effects and duplicate IDs reject.
 
 ## 8. Ordered processor decisions
 
-- [ ] 8.1 Define the processing contract around `Processor::apply(Stage, Frame) -> Decision`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/application/src/model_loop.rs`.
-- [ ] 8.2 Implement the behavior to apply input, context, model, tool and output processors in configured order with terminal denial and persistent redaction. Verify with a regression test that when a processor masks a field and the next denies the request, later processors cannot allow it and diagnostic output contains no masked value.
-- [ ] 8.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Ordered deny cannot be reversed and redacted fields never reach exporters.
+- [x] 8.1 Define the processing contract around `Processor::apply(Stage, Frame) -> Decision`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/application/src/model_loop.rs`.
+- [x] 8.2 Implement the behavior to apply input, context, model, tool and output processors in configured order with terminal denial and persistent redaction. Verify with a regression test that when a processor masks a field and the next denies the request, later processors cannot allow it and diagnostic output contains no masked value.
+- [x] 8.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Ordered deny cannot be reversed and redacted fields never reach exporters.
 
 ## 9. Native provider deltas
 
-- [ ] 9.1 Define the stream contract around `StreamingModel::start(Request) -> DeltaStream`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/core/src/model.rs`.
-- [ ] 9.2 Implement the behavior to deliver bounded text and structured deltas in order and validate complete tool batches before dispatch. Verify with a regression test that when a stream is cancelled midway through a tool argument, the consumer sees cancellation and the incomplete call never executes.
-- [ ] 9.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Assemble split tool arguments before validation and stop on cancellation.
+- [x] 9.1 Define the stream contract around `StreamingModel::start(Request) -> DeltaStream`. Compile a minimal accepted example and compare its result with the baseline scope in `packages/core/src/model.rs`.
+- [x] 9.2 Implement the behavior to deliver bounded text and structured deltas in order and validate complete tool batches before dispatch. Verify with a regression test that when a stream is cancelled midway through a tool argument, the consumer sees cancellation and the incomplete call never executes.
+- [x] 9.3 Document supported limits and exercise the following acceptance check with synthetic inputs. Assemble split tool arguments before validation and stop on cancellation.
 
 ## 10. Integrated acceptance
 
-- [ ] 10.1 Run an offline integration fixture and assert that when an authorized provider sends a complete validated tool call in three fragments, the agent assembles one call and emits one correlated completion.
+- [x] 10.1 Run an offline integration fixture and assert that when an authorized provider sends a complete validated tool call in three fragments, the agent assembles one call and emits one correlated completion.

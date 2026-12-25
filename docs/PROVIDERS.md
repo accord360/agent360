@@ -42,7 +42,7 @@ Requirements accumulate across model option changes. Unsupported or unverified
 requirements produce `UnsupportedFeature` before transport. Existing calls
 without explicit requirements can still use declared or unknown profiles.
 The SDK checks the configured binding at build time and application calls
-use `complete_checked` on the effective model, including overrides. Direct
+use checked completion on the effective model, including overrides. Direct
 custom provider authors should call `preflight` in their own `complete`
 or use `complete_checked`. Older custom implementations keep their raw
 trait entry point. Use `..Default::default()` for options literals.
@@ -57,6 +57,46 @@ evidence version when bumping the adapter package. Other models do not
 inherit these results. Image input, native streaming and provider-enforced
 structured output are unsupported by these built-in adapters. Prompt-based
 JSON validation and progress SSE are separate application features.
+
+## Native provider deltas
+
+The [offline example](../packages/sdk/examples/deltas.rs) compares a native
+word stream with ordinary completion. Run
+`cargo run --locked -p agent360-sdk --example deltas`. The
+[protocol tests](../packages/core/tests/deltas.rs) also cover interleaved
+tool calls, incomplete JSON, cancellation, invalid finishes and size limits.
+
+Implement `StreamingModel::start` on a provider and return `Some(self)` from
+`ModelProvider::streaming`. Report passing evidence for the exact adapter
+version, model and `ModelOperation::Streaming`. A synchronous provider leaves
+the stream binding absent. Built-in HTTP adapters still use whole responses.
+Passing `Model::require(ModelOperation::Streaming)` selects the native path
+in the default loop. Checked completion fails before transport if either the
+binding or the evidence is missing. No ordinary completion is split into
+synthetic deltas.
+
+A trusted local consumer can call `stream_checked(&provider, &request, observe)`
+directly. Pulls and observations alternate on the calling thread, which
+provides backpressure. The observer can receive **private, provisional**
+model text and tool arguments before application processors and approval
+checks. Keep these out of diagnostics, public status, and side effects.
+The agent loop uses the assembled response for its usual processor, budget,
+batch validation and authorization checks. Use a blocking worker in async hosts.
+
+- Emit `Text` fragments or one `ToolStart` per call followed by
+  `ToolArguments` fragments tagged with that ID. Calls may interleave.
+  The response preserves order of first appearance and joins adjacent text.
+  Every call must decode as a complete JSON object.
+- Emit exactly one `Finish` followed by end of stream. The observer receives
+  finish only after the complete response passes protocol validation.
+  Any interruption, duplicate ID, invalid arguments or trailing data fails
+  the response. Usage, response ID and opaque continuation are absent in
+  this first delta format. Only enable it for models that support that contract.
+- Each model response allows 4,096 deltas including finish, 1 MiB of total
+  UTF-8 text, names, repeated IDs and fragments, and 60 seconds or the
+  earlier turn deadline. The shared cancellation flag is checked around
+  pulls and observations. The adapter must bound wire buffers and honor
+  control during blocking calls. The runtime cannot interrupt arbitrary I/O.
 
 ## Use an adapter
 
@@ -301,8 +341,8 @@ fixtures only; it does not enable plaintext remote credentials. Alternate HTTPS
 roots receive the configured credentials, so configure only trusted endpoints.
 
 Completion and client construction are blocking: async hosts must run these on
-an appropriate blocking worker outside an async runtime. There is no token
-streaming. Built-in HTTP waits observe shared cancellation/deadlines; see [run control](RUN_CONTROL.md). Failures use common `ProviderErrorKind`
+an appropriate blocking worker outside an async runtime. Built-in HTTP waits observe shared
+cancellation and deadlines. See [run control](RUN_CONTROL.md). Failures use common `ProviderErrorKind`
 values with provider/status metadata and convert to core Error at executor seams.
 
 Provider extensions are namespaced and protected. This release accepts only null
@@ -318,7 +358,7 @@ but no real keys or vendor service. Workspace tests cover the migrated callers
 and credential-free examples. No paid live call or vendor conformance claim is
 part of this implementation.
 
-Deferred: Responses and Interactions APIs, Azure/Vertex, Bedrock Converse and SigV4, OAuth, streaming,
+Deferred: Responses and Interactions APIs, Azure/Vertex, Bedrock Converse and SigV4, OAuth, vendor HTTP streaming,
 async model traits, guaranteed remote request cancellation, embeddings, multimodal, built-in hosted tools,
 automatic retry/fallback, model catalog discovery, billing and cross-version live
 run migration. The complete Phase 1 experience remains unfinished.
@@ -404,7 +444,7 @@ request and has no SSE `id`; `Last-Event-ID` and `GET /v1/runs/{run}/events` rep
 only existing durable execution history. A bounded 256-frame queue reports
 `agent_status_gap` with a dropped count if a client falls behind. Disconnect does
 not cancel execution. Clients should clear status on final result/error or show
-disconnection rather than leave a stale working indicator. Model-token streaming
+disconnection rather than leave a stale working indicator. Model-token delivery over SSE
 and public async model traits remain deferred.
 
 Local fixtures verify native Slack status/clear/final/failure/rate-limit behavior, legacy message-mode compatibility, CLI output separation and early

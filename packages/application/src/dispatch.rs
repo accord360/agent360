@@ -152,9 +152,15 @@ pub struct LongTermMemory {
     pub retrieve_limit: usize,
     pub write_after_reply: bool,
 }
+#[derive(Debug, Clone, Default)]
+pub struct LoopPolicy {
+    pub limits: crate::TurnLimits,
+    pub tools: crate::ToolPolicy,
+    pub processors: crate::Processors,
+}
 #[derive(Debug, Clone)]
 pub struct AgentPolicy {
-    pub turn_limits: Option<Box<crate::TurnLimits>>,
+    pub execution: Box<LoopPolicy>,
     pub surfaces: BTreeSet<String>,
     /// Additional approved model IDs compatible with this provider and its options.
     pub studio_models: BTreeSet<String>,
@@ -176,7 +182,7 @@ impl AgentPolicy {
 impl Default for AgentPolicy {
     fn default() -> Self {
         Self {
-            turn_limits: None,
+            execution: Default::default(),
             surfaces: BTreeSet::new(),
             studio_models: BTreeSet::new(),
             optional_surfaces: BTreeSet::new(),

@@ -486,8 +486,12 @@ impl From<Error> for ProviderError {
 }
 pub type ModelResult<T> = std::result::Result<T, ProviderError>;
 
-/// One synchronous seam for every provider. Streaming/async/cancellation deferred.
+/// Providers support blocking completion and optional native deltas.
 pub trait ModelProvider: Send + Sync {
+    /// Implement alongside per-model streaming evidence. Synchronous adapters default to none.
+    fn streaming(&self) -> Option<&dyn crate::StreamingModel> {
+        None
+    }
     fn descriptor(&self) -> ProviderDescriptor {
         ProviderDescriptor::default()
     }
@@ -532,6 +536,13 @@ pub trait ModelProvider: Send + Sync {
         Ok(())
     }
     fn complete_checked(&self, request: &ModelRequest) -> ModelResult<ModelResponse> {
+        if request
+            .options
+            .required_operations
+            .contains(&crate::ModelOperation::Streaming)
+        {
+            return crate::stream_checked(self, request, |_| {});
+        }
         self.preflight(request)?;
         self.complete(request)
     }

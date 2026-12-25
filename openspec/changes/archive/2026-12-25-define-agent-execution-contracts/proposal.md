@@ -35,4 +35,4 @@ A single SDK turn should enforce the same limits and permissions whether it stre
 
 Adapter evidence in map-rust-capability-coverage. Keep ordinary direct calls available.
 
-Affected boundaries include `packages/sdk/src/host.rs`, `packages/sdk/src/authoring.rs`, `packages/application/src/identity.rs`, `packages/providers/src/lib.rs`, `packages/application/src/model_loop.rs`, `packages/core/src/model.rs`. See the [roadmap](../../../docs/mastra/roadmap.md) for scope and order.
+Affected boundaries include `packages/sdk/src/host.rs`, `packages/sdk/src/authoring.rs`, `packages/application/src/identity.rs`, `packages/providers/src/lib.rs`, `packages/application/src/model_loop.rs`, `packages/core/src/model.rs`. See the roadmap on the separate `design/mastra-capability-coverage` branch for scope and order.

@@ -24,6 +24,8 @@ mod control;
 pub use control::*;
 mod model;
 pub use model::*;
+mod stream;
+pub use stream::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
@@ -90,6 +92,10 @@ pub trait RunStore: Send + Sync {
     fn save(&self, expected_sequence: u64, run: RunRecord) -> Result<()>;
 }
 
+mod processor;
+pub use processor::*;
+mod tool_policy;
+pub use tool_policy::*;
 mod tools;
 pub use tools::TypedTool;
 
