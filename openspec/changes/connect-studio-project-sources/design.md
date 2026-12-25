@@ -2,7 +2,7 @@
 
 ## Context
 
-[Studio sessions](../../../apps/studio-web/tests/connections.test.ts) cover selecting a running server and isolating stale replies. [Project bindings](../../../apps/studio-web/src/api/project-bindings.server.ts) read a preconfigured file map. Neither establishes a portable repository connection. Reuse [workspace discovery](../scope-workspace-project-storage/design.md) to choose an SDK project from an authorized tree.
+[Studio sessions](../../../apps/studio-web/tests/connections.test.ts) cover selecting a running server and isolating stale replies. [Project bindings](../../../apps/studio-web/src/api/project-bindings.server.ts) read a preconfigured file map. Neither establishes a portable repository connection. Reuse [workspace discovery](../archive/2026-12-25-scope-workspace-project-storage/design.md) to choose an SDK project from an authorized tree.
 
 ## Goals / Non-Goals
 

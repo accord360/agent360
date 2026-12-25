@@ -28,6 +28,6 @@ A developer opening GTM should see what each agent uses, how a workflow runs and
 
 ## Impact
 
-Public SDK authoring and scaffolding, project validation, GTM layout, generated source metadata, Studio navigation, typed writers and offline integration tests. This change defines the component construction contract and verifies it with offline adapters. The [workspace change](../../scope-workspace-project-storage/proposal.md) implements environment-bound storage factories, durable bindings and migration checks.
+Public SDK authoring and scaffolding, project validation, GTM layout, generated source metadata, Studio navigation, typed writers and offline integration tests. This change defines the component construction contract and verifies it with offline adapters. The [workspace change](../2026-12-25-scope-workspace-project-storage/proposal.md) implements environment-bound storage factories, durable bindings and migration checks.
 
 **Depends on** — [Local Studio edits](../2026-12-25-edit-studio-projects-locally/proposal.md)

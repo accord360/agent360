@@ -14,7 +14,7 @@ Every GTM project-owned definition resolves to source. Visual and developer edit
 
 A developer should be able to read an agent definition, follow a typed reference to its implementation and find every authorized use in Studio. New standalone projects and workspace members follow the same convention. Preserve the public APIs for existing applications, Git review boundaries and recoverability of prior releases.
 
-This work does not implement every Mastra feature, require cloud services, add unused component families to GTM or grant execution rights through source access. Define the typed storage export and verify its factory with an offline adapter here. The [workspace and storage change](../../scope-workspace-project-storage/design.md) implements physical provider construction, binding resolution, migration checks and the storage writer.
+This work does not implement every Mastra feature, require cloud services, add unused component families to GTM or grant execution rights through source access. Define the typed storage export and verify its factory with an offline adapter here. The [workspace and storage change](../2026-12-25-scope-workspace-project-storage/design.md) implements physical provider construction, binding resolution, migration checks and the storage writer.
 
 ## Decisions
 
@@ -100,7 +100,7 @@ Keep the existing eight workflows available by default. Explicitly enabling the 
 
 Use typed exports and the same project registration path as other components. The reporting workflow consumes validated synthetic lead input in tests. Call the existing pure qualification logic or reuse the already verified assessment for the same authorized operation. Persist the lead and result together through scoped table handles. Record completion before scheduling rendering. Give the renderer only a minimal authorized input file, never database credentials, the checkout, an entire conversation or a general shell tool. Return an authorized artifact handle. Resuming a failed render uses the stored assessment and the same logical operation ID.
 
-Ordinary GTM and HR chat, the existing qualification tool and Studio discovery remain free of these additional writes and jobs. The SDK change owns public declarations, the workflow and in-memory contract fixtures. The [storage change](../../scope-workspace-project-storage/design.md) owns durable bindings, migrations, execution adapters, quotas, cleanup and isolation tests. Keep Git schemas separate from business rows and runtime files. A workspace manifest selects projects in a monorepo. A runtime workspace scopes files for a job inside the selected project.
+Ordinary GTM and HR chat, the existing qualification tool and Studio discovery remain free of these additional writes and jobs. The SDK change owns public declarations, the workflow and in-memory contract fixtures. The [storage change](../2026-12-25-scope-workspace-project-storage/design.md) owns durable bindings, migrations, execution adapters, quotas, cleanup and isolation tests. Keep Git schemas separate from business rows and runtime files. A workspace manifest selects projects in a monorepo. A runtime workspace scopes files for a job inside the selected project.
 
 ### Derive an index from the same registrations
 
