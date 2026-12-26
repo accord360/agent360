@@ -342,8 +342,9 @@ fn bound_workflow(
 
 #[cfg(test)]
 mod tests {
+    use agent360_sdk::ModelBinding;
     use super::*;
-    use crate::{agent360_src::model_profiles::defaults::Models, deployment::declare};
+    use crate::{deployment::declare};
     use agent360_sdk::{Host, MemoryRunStore, Project, ProjectSource, RunStatus, VerifiedCaller};
     use std::sync::atomic::Ordering;
 
@@ -365,7 +366,7 @@ mod tests {
             let bound = Resources::deployed(&services, &workspace, &image, attempt == 0)?;
             let probe = bound.probe.clone();
             let project =
-                crate::deployment::declare_bound(&Models::Fixture, false, true, Some(bound))?;
+                crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(bound))?;
             let mut config = project.launch_config(services.run_store)?;
             config.conversation_store = services.conversation_store;
             config.memory_store = services.memory_store;
@@ -428,7 +429,7 @@ mod tests {
     fn offline() -> Result<Project> {
         let services = StorageServices::shared(Arc::new(MemoryRunStore::default()), false);
         let resources = Resources::bind(&services, &Workspace::default(), Renderer::Fixture, true)?;
-        crate::deployment::declare_bound(&Models::Fixture, false, true, Some(resources))
+        crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(resources))
     }
     fn fixture() -> Result<(Host<Arc<MemoryRunStore>>, Arc<Reports>, Invocation)> {
         let store = Arc::new(MemoryRunStore::default());
@@ -436,7 +437,7 @@ mod tests {
         let resources = Resources::bind(&services, &Workspace::default(), Renderer::Fixture, true)?;
         let probe = resources.probe.clone();
         let project =
-            crate::deployment::declare_bound(&Models::Fixture, false, true, Some(resources))?;
+            crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(resources))?;
         let host = Host::from_config(project.config(store)?)?;
         let app = host.application();
         let reports = probe.get().unwrap().clone();
@@ -528,7 +529,7 @@ mod tests {
 
     #[test]
     fn reporting_is_explicit_and_inspection_only_returns_contracts() -> Result<()> {
-        let base = declare(&Models::Fixture, false, false)?;
+        let base = declare(&ModelBinding::Fixture, false, false)?;
         let enabled = offline()?;
         let workflows = |project: &Project| {
             project
@@ -672,7 +673,7 @@ mod tests {
             )?;
             let probe = resources.probe.clone();
             let project =
-                crate::deployment::declare_bound(&Models::Fixture, false, true, Some(resources))?;
+                crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(resources))?;
             let mut cfg = project.config(store.clone())?;
             let mut sources = project.source_index()?;
             if let Some(key) = change {

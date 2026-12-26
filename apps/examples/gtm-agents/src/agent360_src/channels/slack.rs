@@ -6,7 +6,7 @@ pub(crate) fn slack() -> AgentChannel {
     AgentChannel::slack().replies(
         "replies",
         agent360_sdk::project_source!("channels/replies.rs"),
-        |options: &crate::agent360_src::model_profiles::defaults::Models| {
+        |options: &agent360_sdk::ModelBinding| {
             super::replies::private(options.live())
         },
     )

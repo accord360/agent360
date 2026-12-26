@@ -590,7 +590,7 @@ async fn detail<S: RunStore + 'static>(
         let defaults=state.app.source_configuration(&key);
         Ok(json!({
             "tool_output_schema":if d.kind=="tool"{d.config.get("output")}else{None},
-            "test_input":if a.execute&&a.components.is_none(){state.app.studio_test_input(&key)}else{None},"step_schema":step_schema,"testable":testable,"choices":choices,"model":model,"graph":graph,"generation":s.generation,"component":d,"destinations":destinations,
+            "test_input":if a.execute&&a.components.is_none(){state.app.studio_test_input(&key)}else{None},"step_schema":step_schema,"testable":testable,"choices":choices,"profiles":model.map(|_|state.app.model_profiles(&d.id)),"model":model,"graph":graph,"generation":s.generation,"component":d,"destinations":destinations,
             "reviewed": if a.components.is_none(){state.app.reviewed_values(&key)?}else{Value::Null},
             "source_default":state.app.source_default(&key),"default":defaults
         }))

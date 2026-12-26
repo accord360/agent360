@@ -451,6 +451,7 @@ grants. A reusable step has one definition and separately owned placements.
 | Module or export | Identity and build result | Dependencies and consumers |
 | --- | --- | --- |
 | `agents/{gtm,hr}.rs` | `gtm`, `hr` typed message agents | Each selects its prompt, limits, model, memory and Web. GTM also selects Slack, qualification and follow-up. Their message workflows invoke them. |
+| `model_profiles/{flash_lite,flash}.rs` | `flash-lite`, `flash` | Explicit alternatives on a provider host |
 | `model_profiles/{gtm_model,hr_model}.rs` | `gtm-model`, `hr-model` model choices | Bound provider or offline fixture, one per agent |
 | `memory/{gtm_memory,hr_memory}.rs` | `gtm-memory`, `hr-memory` independent history policies | Logical primary store and verified origin, used only by the corresponding agent |
 | `storage/primary.rs` | `primary` storage factory | Authorized launcher inputs, serving runs, conversations, memory and Slack state |
@@ -741,12 +742,16 @@ tools named `recall` or `store` when enabling these operations.
 
 Use `model_profile(gtm_model);` and `model_profile(hr_model);` to select
 profiles by name. The corresponding agent refers to `gtm-model` or `hr-model`.
-Each named function returns a typed `ModelProfile<Models>`. Its resolver
+Each named function returns a typed `ModelProfile<ModelBinding>`. Its resolver
 receives the trusted deployment input and returns the existing SDK `Model`.
 The GTM example shares options in `model_profiles/defaults.rs` and keeps
 fixture implementations separate. Missing or mismatched bindings are errors.
-Profile registration never activates a provider or grants a tool. The independent
-named-profile change owns catalog eligibility and additional release evidence.
+Profile registration never activates a provider or grants a tool. Select `model_profile(flash_lite);` and `model_profile(flash);` individually.
+Both return a `ProviderProfile` and are inactive without a host provider.
+Use `.approve_profile("flash-lite")` and `.approve_profile("flash")` only on
+agents that may select them. A host override supplies the default client
+and model ID, while each profile owns its own inference options. The generated
+source index links all consumers to the reviewed defaults.
 
 The launch inventory chooses a storage plan before opening any adapter.
 A normal launch uses the selected primary roles. Reporting requires the
@@ -841,3 +846,33 @@ and optional trigger kind, never trace IDs. A full queue sheds export events
 and records loss without blocking the request. The shutdown wait is capped by
 `flush_timeout_ms` (1–10000 ms). Late export may be lost. Authorization still
 applies to Studio evidence, and missing spans do not indicate a zero count.
+
+### Reuse model defaults
+
+The following declaration clears inherited thinking for an offline model.
+Select `model_profile(fast);` in your project and reference it with
+`.model_profile("fast")` on the agent. Allocate an explicit call budget on the
+consumer. A host or agent can tighten the profile ceiling. Additional strict
+requirements accumulate. Settings contain a binding reference only.
+
+```rust
+use agent360_sdk::{GenerationOptions, Model, ModelProfile, ProfileDefaults, Thinking, ThinkingLevel};
+use agent360_sdk::prelude::EchoProvider;
+
+fn defaults() -> ProfileDefaults {
+    ProfileDefaults::default().binding("demo").call_ceiling(4)
+        .options(GenerationOptions {
+            max_output_tokens: Some(1024),
+            thinking: Some(Thinking::Level(ThinkingLevel::Minimal)),
+            ..Default::default()
+        })
+}
+
+#[agent360_sdk::model_profile(name = "fast")]
+fn fast() -> ModelProfile {
+    ModelProfile::from_binding(|_| Model::new(EchoProvider, "fixture/echo"))
+        .defaults(defaults().thinking(None))
+}
+```
+
+Run `cargo test -p agent360-sdk --test profiles` for this example.

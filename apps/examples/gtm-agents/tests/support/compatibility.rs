@@ -30,7 +30,7 @@ fn positional_checkpoint_resumes_with_named_agent_step() -> Result<()> {
         let mut config = ApplicationConfig::new(services.run_store);
         config.conversation_store = services.conversation_store;
         config.memory_store = services.memory_store;
-        configure(&mut config, true, Models::Fixture)?;
+        configure(&mut config, true, ModelBinding::Fixture)?;
         Ok(config)
     };
     let answer = "main/1:answer";

@@ -1,3 +1,4 @@
+import { modelLabel } from "./ModelSelector";
 import { Link, useSearch } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
 import {
@@ -28,7 +29,7 @@ export function Evidence({
       </strong>
       {b.reason && <p className="pg-warning">{b.reason}</p>}
       <small>
-        {b.settings.model} ·{" "}
+        {modelLabel(b.settings.model, thread.plan.identity.profiles)} ·{" "}
         {b.ms == null ? "Duration unavailable" : b.ms + " ms"}
       </small>
       <details open={expanded}>

@@ -250,12 +250,14 @@ impl LongTerm {
 /// options and project limits still use the same resolver and runtime evidence.
 pub struct ModelProfile<T = ()> {
     binding: fn(&T) -> crate::Model,
+    defaults: ProfileDefaults,
     inputs: Vec<crate::ProjectResource>,
 }
 impl<T: 'static> ModelProfile<T> {
     pub fn from_binding(binding: fn(&T) -> crate::Model) -> Self {
         Self {
             binding,
+            defaults: Default::default(),
             inputs: vec![],
         }
     }
@@ -278,12 +280,40 @@ impl<T: 'static> ModelProfile<T> {
         );
         self
     }
+    pub fn defaults(mut self, defaults: ProfileDefaults) -> Self {
+        self.defaults = defaults;
+        self
+    }
     pub fn resolve(&self, settings: &T) -> crate::Model {
-        (self.binding)(settings)
+        let mut m = (self.binding)(settings);
+        let mut p = m.profile.take().unwrap_or_else(|| self.defaults.clone());
+        if let Some(options) = p.options.take() {
+            m = m.options(options)
+        }
+        if let Some(thinking) = p.thinking.take() {
+            m.options.thinking = thinking
+        }
+        if let Some(limit) = p.ceiling {
+            let limits = m.deployment.get_or_insert((limit, Default::default()));
+            limits.0 = limits.0.min(limit);
+        }
+        for &op in &p.needs.operations {
+            m = m.require(op)
+        }
+        m.profile = Some(p);
+        m
     }
 }
 impl<T: 'static> Named<ModelProfile<T>> {
     pub fn select_model_profile(mut self, mut builder: ProjectBuilder) -> Result<ProjectBuilder> {
+        builder.profile_inputs.insert(
+            format!("model-choice/{}", self.name),
+            self.value
+                .inputs
+                .iter()
+                .map(crate::ProjectResource::key)
+                .collect(),
+        );
         for resource in self.value.inputs.drain(..) {
             builder = builder.supporting(resource)?;
         }
@@ -316,5 +346,182 @@ impl Named<crate::Observability> {
             )
             .writer(crate::SourceWriter::Rust),
         ))
+    }
+}
+use crate::{GenerationOptions, Thinking};
+use agent360_core::{ModelNeeds, Preference};
+
+/// Shared settings are copied into each declaration. Only ceilings and
+/// requirements accumulate. Explicit thinking(None) clears the inherited level.
+#[derive(Clone, Default)]
+pub struct ProfileDefaults {
+    pub(crate) options: Option<GenerationOptions>,
+    pub(crate) thinking: Option<Option<Thinking>>,
+    pub(crate) tokens: Option<u32>,
+    pub(crate) ceiling: Option<usize>,
+    pub(crate) needs: ModelNeeds,
+    pub(crate) binding: Option<String>,
+}
+impl ProfileDefaults {
+    pub fn options(mut self, value: GenerationOptions) -> Self {
+        self.needs.include(&ModelNeeds {
+            operations: value.required_operations.clone(),
+            ..Default::default()
+        });
+        self.options = Some(value);
+        self
+    }
+    pub fn thinking(mut self, value: Option<Thinking>) -> Self {
+        self.thinking = Some(value);
+        self
+    }
+    pub fn output_limit(mut self, max: u32) -> Self {
+        self.tokens = Some(self.tokens.unwrap_or(max).min(max));
+        self
+    }
+    pub fn call_ceiling(mut self, max: usize) -> Self {
+        self.ceiling = Some(self.ceiling.unwrap_or(max).min(max));
+        self
+    }
+    pub fn require(mut self, needs: ModelNeeds) -> Self {
+        self.needs.include(&needs);
+        self
+    }
+    pub fn prefer_latency(mut self, hint: Preference) -> Self {
+        self.needs.latency = Some(hint);
+        self
+    }
+    pub fn prefer_cost(mut self, hint: Preference) -> Self {
+        self.needs.cost = Some(hint);
+        self
+    }
+    pub fn binding(mut self, id: impl Into<String>) -> Self {
+        self.binding = Some(id.into());
+        self
+    }
+}
+impl crate::Model {
+    pub(crate) fn validate_profile(&self, key: &str) -> Result<()> {
+        let Some(p) = &self.profile else {
+            return Ok(());
+        };
+        let invalid = |field: &str| Error(format!("invalid {field} for {key}"));
+        if self.id.trim().is_empty() || self.id.len() > 256 || self.id.chars().any(char::is_control)
+        {
+            return Err(invalid("model ID"));
+        }
+        if p.binding.as_ref().is_some_and(|s| {
+            s.is_empty()
+                || s.len() > 128
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+        }) {
+            return Err(invalid("binding"));
+        }
+        if p.ceiling == Some(0) || self.deployment.as_ref().is_some_and(|(v, _)| *v == 0) {
+            return Err(invalid("call ceiling"));
+        }
+        if p.tokens == Some(0)
+            || self.options.max_output_tokens == Some(0)
+            || self
+                .options
+                .max_output_tokens
+                .zip(p.tokens)
+                .is_some_and(|(n, m)| n > m)
+        {
+            return Err(invalid("output limit"));
+        }
+        if self
+            .options
+            .temperature
+            .is_some_and(|t| !(0.0..=2.).contains(&t))
+            || self.options.top_p.is_some_and(|t| !(0.0..=1.).contains(&t))
+        {
+            return Err(invalid("sampling"));
+        }
+        Ok(())
+    }
+}
+
+/// A host supplies a client once. An offline selection has no provider credentials.
+pub enum ModelBinding {
+    Fixture,
+    Provider {
+        provider: std::sync::Arc<dyn crate::ModelProvider>,
+        model: String,
+    },
+}
+impl ModelBinding {
+    pub fn live(&self) -> bool {
+        matches!(self, Self::Provider { .. })
+    }
+    pub fn primary(
+        &self,
+        fixture: impl FnOnce() -> crate::Model,
+        defaults: impl FnOnce(&str) -> ProfileDefaults,
+    ) -> crate::Model {
+        match self {
+            Self::Fixture => fixture(),
+            Self::Provider { provider, model } => ModelProfile::from_binding(
+                |b: &(std::sync::Arc<dyn crate::ModelProvider>, String)| {
+                    crate::Model::shared(b.0.clone(), b.1.clone())
+                },
+            )
+            .defaults(defaults(model))
+            .resolve(&(provider.clone(), model.clone())),
+        }
+    }
+}
+/// Host-only alternate selected through the same named model_profile entry.
+/// A fixture host records the source without constructing or exposing a live model.
+pub struct ProviderProfile {
+    id: &'static str,
+    defaults: ProfileDefaults,
+    source: ProjectSource,
+}
+impl ProviderProfile {
+    pub fn new(id: &'static str, defaults: ProfileDefaults, source: ProjectSource) -> Self {
+        Self {
+            id,
+            defaults,
+            source,
+        }
+    }
+}
+impl Named<ProviderProfile> {
+    pub fn select_model_profile(self, mut builder: ProjectBuilder) -> Result<ProjectBuilder> {
+        let Self {
+            name,
+            source,
+            value,
+        } = self;
+        let mut profile =
+            ModelProfile::from_binding(|b: &(std::sync::Arc<dyn crate::ModelProvider>, String)| {
+                crate::Model::shared(b.0.clone(), b.1.clone())
+            })
+            .defaults(value.defaults)
+            .shared_defaults(value.source);
+        builder.profile_inputs.insert(
+            format!("model-choice/{name}"),
+            profile
+                .inputs
+                .iter()
+                .map(crate::ProjectResource::key)
+                .collect(),
+        );
+        for r in profile.inputs.drain(..) {
+            builder = builder.supporting(r)?;
+        }
+        Ok(builder.on_binding(name, move |b, input: &ModelBinding| {
+            Ok(match input {
+                ModelBinding::Fixture => b.inactive_profile(name, source),
+                ModelBinding::Provider { provider, .. } => b.model(
+                    name,
+                    profile.resolve(&(provider.clone(), value.id.to_owned())),
+                    source,
+                ),
+            })
+        }))
     }
 }

@@ -378,7 +378,7 @@ impl<S: RunStore> Application<'_, S> {
         let mut index = index.clone();
         for (key, d) in &mut catalog {
             if d.kind == "model" {
-                d.schema = json!({"type":"object","properties":{"model":{"type":"string","enum":self.studio_models(&d.id)}}});
+                d.schema = self.model_schema(&d.id);
             }
             if d.kind == "step-schema" && index.components.contains_key("configuration/defaults") {
                 let settings = index

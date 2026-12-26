@@ -87,3 +87,96 @@ fn invalid_options_and_completion_reasons_are_checked() {
     response.content.push(response.content[0].clone());
     assert!(response.validate("test").is_err());
 }
+
+#[test]
+fn profile_evidence_needs_direction_transport_and_exact_scope() {
+    use ModelOperation::*;
+    let mut c = ModelCapabilities::declared(ProviderDescriptor::default(), "v1", "fixture");
+    let e = ModelEvidence {
+        adapter: "custom",
+        version: "v1",
+        model: "fixture",
+        operation: ImageInput,
+        suite: "contract",
+        environment: EvidenceEnvironment::Offline,
+        passed: true,
+    };
+    c.image_input = ModelSupport::Tested(e);
+    let mut n = ModelNeeds {
+        cost: Some(Preference::Low),
+        latency: Some(Preference::Balanced),
+        ..Default::default()
+    };
+    assert_eq!(n.validate(&c, false), Ok(EvidenceScope::Ordinary));
+    for (media, input, output) in [
+        (
+            Media::Image,
+            "image_input_transport",
+            "image_output_transport",
+        ),
+        (
+            Media::Audio,
+            "audio_input_transport",
+            "audio_output_transport",
+        ),
+        (
+            Media::Video,
+            "video_input_transport",
+            "video_output_transport",
+        ),
+    ] {
+        n.input = vec![media];
+        assert_eq!(n.validate(&c, false), Err(input));
+        n.input.clear();
+        n.output = vec![media];
+        assert_eq!(n.validate(&c, false), Err(output));
+    }
+    n.output = vec![Media::Text];
+    let ok = ModelEvidence {
+        operation: Text,
+        ..e
+    };
+    for bad in [
+        e,
+        ModelEvidence {
+            version: "v2",
+            ..ok
+        },
+        ModelEvidence {
+            adapter: "foreign",
+            ..ok
+        },
+        ModelEvidence {
+            model: "other",
+            ..ok
+        },
+        ModelEvidence { suite: " ", ..ok },
+        ModelEvidence {
+            passed: false,
+            ..ok
+        },
+    ] {
+        c.text = ModelSupport::Tested(bad);
+        assert_eq!(n.validate(&c, false), Err("text"));
+    }
+    for status in [
+        ModelSupport::Unknown,
+        ModelSupport::Preview,
+        ModelSupport::Declared,
+        ModelSupport::Unsupported,
+    ] {
+        c.text = status;
+        assert!(n.validate(&c, false).is_err());
+    }
+    c.text = ModelSupport::Tested(ok);
+    assert_eq!(n.validate(&c, false), Ok(EvidenceScope::Offline));
+    n.live = true;
+    assert_eq!(n.validate(&c, false), Err("text"));
+    c.text = ModelSupport::Tested(ModelEvidence {
+        environment: EvidenceEnvironment::Live,
+        ..ok
+    });
+    assert_eq!(n.validate(&c, false), Ok(EvidenceScope::Live));
+    n.operations.push(Streaming);
+    assert_eq!(n.validate(&c, false), Err("streaming_transport"));
+}

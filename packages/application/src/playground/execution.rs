@@ -24,8 +24,29 @@ impl<S: RunStore> Application<'_, S> {
             messages.push(Message::text(Role::Assistant, reply));
         }
         messages.push(Message::text(Role::User, &turn.request.text));
-        let mut request = ModelRequest::new(&branch.settings.model, messages);
-        request.options.max_output_tokens = Some(1024);
+        let key = plan.identity["agent"].as_str().ok_or_else(invalid)?;
+        self.validate_test(key, plan, &turn.request)?;
+        let expected = match branch.side.as_str() {
+            "Published" if turn.request.mode != Mode::Draft => &plan.settings,
+            "Draft" if turn.request.mode != Mode::Published => {
+                turn.request.draft.as_ref().ok_or_else(invalid)?
+            }
+            _ => return Err(invalid()),
+        };
+        if expected != &branch.settings {
+            return Err(invalid());
+        }
+        let choice = self.resolve_profile(key, &branch.settings.model)?;
+        let mut request = ModelRequest::new(
+            choice
+                .as_ref()
+                .map_or(branch.settings.model.as_str(), |c| c.model.as_str()),
+            messages,
+        );
+        if let Some(c) = choice {
+            request.options = c.options;
+        }
+        request.options.max_output_tokens.get_or_insert(1024);
         request.control = Some(agent360_core::ExecutionControl::new(Some(
             (turn.started + DEADLINE) * 1000,
         )));

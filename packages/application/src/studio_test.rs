@@ -82,8 +82,17 @@ impl<S: RunStore> Application<'_, S> {
                     .as_str()
                     .filter(|s| !s.trim().is_empty())
                     .ok_or_else(denied)?;
-                let mut request = ModelRequest::new(model, vec![Message::text(Role::User, text)]);
-                request.options.max_output_tokens = Some(1024);
+                self.validate_test_model(id, model)?;
+                let choice = self.resolve_profile(id, model)?;
+                self.validate_agent_profile(&snapshot.components, id)?;
+                let mut request = ModelRequest::new(
+                    choice.as_ref().map_or(model, |c| c.model.as_str()),
+                    vec![Message::text(Role::User, text)],
+                );
+                if let Some(c) = choice {
+                    request.options = c.options;
+                }
+                request.options.max_output_tokens.get_or_insert(1024);
                 let response = provider.complete_checked(&request).map_err(|_| denied())?;
                 let text = response
                     .content

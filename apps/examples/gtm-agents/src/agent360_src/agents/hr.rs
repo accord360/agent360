@@ -6,6 +6,8 @@ pub(crate) fn hr() -> Result<LlmAgent> {
     Ok(LlmAgent::new("HR")
         .instructions(project_source!("agents/prompts/hr.md"))
         .model_profile(HR_MODEL)
+        .approve_profile("flash-lite")
+        .approve_profile("flash")
         .settings(defaults()?)
         .test_model()
         .memory("hr-memory")
@@ -16,10 +18,11 @@ pub(crate) fn hr() -> Result<LlmAgent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{agent360_src::model_profiles::defaults::Models, deployment::project};
+    use crate::deployment::project;
+    use agent360_sdk::ModelBinding;
     #[test]
     fn hr_owns_prompt_memory_and_channels() -> Result<()> {
-        let p = project(&Models::Fixture, false)?;
+        let p = project(&ModelBinding::Fixture, false)?;
         let a = p.agent(HR)?;
         let agent = a.definition();
         assert_eq!(agent.instructions, include_str!("prompts/hr.md").trim_end());

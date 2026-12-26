@@ -521,6 +521,29 @@ pub trait ModelProvider: Send + Sync {
         caps.reasoning = self.reasoning_capabilities(model);
         caps
     }
+    /// Pure compatibility probe. Never contacts a service or opens credentials.
+    fn validate_options(
+        &self,
+        _model: &str,
+        options: &GenerationOptions,
+        _has_tools: bool,
+    ) -> ModelResult<()> {
+        if options.max_output_tokens == Some(0)
+            || options
+                .temperature
+                .is_some_and(|x| !(0.0..=2.0).contains(&x))
+            || options
+                .top_p
+                .is_some_and(|x| x <= 0.0 || x > 1.0 || !x.is_finite())
+            || options.stop_sequences.iter().any(String::is_empty)
+        {
+            return Err(ProviderError::new(
+                self.descriptor().id,
+                ProviderErrorKind::InvalidConfiguration,
+            ));
+        }
+        Ok(())
+    }
     fn preflight(&self, request: &ModelRequest) -> ModelResult<()> {
         let caps = self.capabilities(&request.model);
         if caps.adapter != self.descriptor().id || caps.model != request.model {

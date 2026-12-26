@@ -331,3 +331,26 @@ The legacy registry and its exact keys are unchanged. The project projection add
 explicit functions, app integrations, skills, server-qualified operations, steps and
 placements. Existing agents, workflows and tool contracts retain their names.
 Unidentified legacy items stay separate. Source review remains a separate permission.
+
+### Model profile contracts
+
+For an authorized agent the Studio detail response adds `profiles`. Playground
+uses `identity.profiles` and the source schema uses `profiles`. Ignore missing
+or null metadata on direct bindings. The existing `model`, `choices` and
+Playground `models` strings are opaque selections. Submit exactly the returned
+value in `{"model":"<selection>"}` or a Playground draft. Never send a provider
+model ID in place of a named selection. Old raw IDs remain valid on direct
+bindings. Historical IDs with one equivalent default can resolve. If ambiguous
+or different, review an explicit selection. Old versions remain readable.
+
+For named profiles, `eligible[]` includes `key`, `label`, `value` (key@revision),
+`revision`, concrete `model`, nonsecret binding and adapter identity, evidence
+scope, effective generation options, ceilings and preferences. A reviewed
+agent limit may further reduce calls. `excluded[]` carries only an approved key
+and safe reason. Empty eligible lists require a settings or evidence review.
+Reload stale plans before testing, reviewing or publishing. Confirmations bind
+the request and profile resolution. A generation pins its original selection
+and settings. Retry, resume and restore recheck current permission and digest
+and stop if the exact binding is unavailable. No credential or client is
+serialized. Shared source changes require reviewing all dependent model
+references and the rebuilt settings before deployment.

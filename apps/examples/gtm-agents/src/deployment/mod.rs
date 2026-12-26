@@ -6,13 +6,13 @@ pub(crate) mod recovery;
 mod releases;
 mod slack;
 use crate::agent360_src::{
-    model_profiles::defaults::{DEFAULT_GEMINI_MODEL, GEMINI_PROFILE, Models},
+    model_profiles::defaults::{DEFAULT_GEMINI_MODEL, GEMINI_PROFILE},
     project::inventory,
     workflows,
 };
 use crate::deployment::constants::*;
 use agent360_sdk::{
-    ApplicationDefinition, Error, IdentityPolicy, LaunchConfig, Result, SlackAgent, SlackFixture,
+    ModelBinding, ApplicationDefinition, Error, IdentityPolicy, LaunchConfig, Result, SlackAgent, SlackFixture,
     VerifiedCaller,
     settings::{EnvField, Requirement, SecretString},
 };
@@ -159,8 +159,8 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
             ENABLE_QUALIFICATION_REPORT,
             move |inventory, settings, config, services, workspace| {
                 let models = match settings.require(&mode)? {
-                    ModelMode::Fixture => Models::Fixture,
-                    ModelMode::Gemini => Models::Gemini {
+                    ModelMode::Fixture => ModelBinding::Fixture,
+                    ModelMode::Gemini => ModelBinding::Provider {
                         provider: Arc::new(agent360_providers::GeminiProvider::new(
                             agent360_providers::ApiKey::new(settings.require(&key)?.expose())?,
                         )?),
@@ -213,7 +213,7 @@ pub(crate) fn compiled_hashes() -> Result<std::collections::BTreeMap<String, Str
 }
 
 #[cfg(test)]
-fn configure(config: &mut LaunchConfig, require_approval: bool, models: Models) -> Result<()> {
+fn configure(config: &mut LaunchConfig, require_approval: bool, models: ModelBinding) -> Result<()> {
     configure_runtime(inventory()?, config, None, require_approval, models)
 }
 fn configure_runtime(
@@ -221,9 +221,9 @@ fn configure_runtime(
     config: &mut LaunchConfig,
     resources: Option<workflows::lead_qualification_report::Resources>,
     require_approval: bool,
-    models: Models,
+    models: ModelBinding,
 ) -> Result<()> {
-    let live = matches!(models, Models::Gemini { .. });
+    let live = matches!(models, ModelBinding::Provider { .. });
     let reporting = resources.is_some();
     let mut builder = inventory
         .bind_deployment(&models)?
@@ -272,7 +272,7 @@ pub(crate) fn deployment() -> agent360_sdk::launch::Deployment {
     use std::path::Path;
     Deployment {
         key: APPLICATION_KEY,
-        inspect: || project(&Models::Fixture, false),
+        inspect: || project(&ModelBinding::Fixture, false),
         configure: definition,
         studio: DeveloperStudio {
             private_flag: "AGENT360_GTM_PRIVATE_STUDIO",

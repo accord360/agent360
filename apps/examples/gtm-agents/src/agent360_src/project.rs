@@ -4,7 +4,7 @@ use super::{
     agents::{gtm::gtm, hr::hr},
     channels::{slack::slack, web::web},
     memory::{gtm_memory::gtm_memory, hr_memory::hr_memory},
-    model_profiles::{gtm_model::gtm_model, hr_model::hr_model},
+    model_profiles::{flash_lite::flash_lite,flash::flash,gtm_model::gtm_model, hr_model::hr_model},
     notifications::slack::slack_notifications,
     observability::gtm_signals::gtm_signals,
     processors::lead_qualification::lead_qualification,
@@ -52,6 +52,8 @@ pub(crate) fn inventory() -> Result<agent360_sdk::ProjectBuilder> {
         observability(gtm_signals);
         model_profile(gtm_model);
         model_profile(hr_model);
+        model_profile(flash_lite);
+        model_profile(flash);
         memory(gtm_memory);
         memory(hr_memory);
         tool(qualify_lead);

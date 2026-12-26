@@ -219,6 +219,7 @@ pub struct LongTermMemory {
 }
 #[derive(Debug, Clone, Default)]
 pub struct LoopPolicy {
+    pub profiles: crate::ApprovedProfiles,
     pub facts: Option<crate::knowledge::FactPolicy>,
     pub working: Option<crate::knowledge::WorkingPolicy>,
     pub limits: crate::TurnLimits,

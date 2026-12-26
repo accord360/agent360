@@ -170,12 +170,12 @@ impl<S: RunStore> Application<'_, S> {
                 component("prompt", key, json!({"text":agent.instructions}), vec![]),
                 json!({"text":{"type":"string","minLength":1,"maxLength":32768}}),
             ));
-            add(component(
-                "model",
-                key,
-                json!({"model":agent.model}),
-                vec![],
-            ));
+            let mut d = component("model", key, json!({"model":agent.model}), vec![]);
+            if let Some((set, _)) = self.profile_set(key) {
+                d.config["model"] = json!(set.initial);
+                d.schema = self.model_schema(key);
+            }
+            add(d);
             add(component(
                 "memory",
                 key,
@@ -447,6 +447,13 @@ impl<S: RunStore> Application<'_, S> {
                 }
             }
         }
+        if self
+            .components
+            .keys()
+            .any(|k| self.profile_set(k).is_some())
+        {
+            self.validate_profiles(&self.definitions())?;
+        }
         if self.settings.call_ceilings.values().any(|v| *v == 0) {
             return Err(invalid());
         }
@@ -462,6 +469,18 @@ impl<S: RunStore> Application<'_, S> {
         let Some(agent) = self.components.get(key).and_then(|c| c.agent.as_ref()) else {
             return vec![];
         };
+        if let Some((profiles, limit)) = self.profile_set(key) {
+            return profiles
+                .entries
+                .keys()
+                .filter_map(|name| {
+                    profiles
+                        .candidate(name, limit, false)
+                        .ok()
+                        .map(|c| c.selection())
+                })
+                .collect();
+        }
         let mut models = agent.policy.studio_models.clone();
         models.insert(agent.model.clone());
         models
@@ -536,8 +555,10 @@ impl<S: RunStore> Application<'_, S> {
         }
         for model in snap.components.values_mut().filter(|d| d.kind == "model") {
             let choices = self.studio_models(&model.id);
-            if choices.len() > 1 {
-                model.schema = json!({"type":"object","additionalProperties":false,"properties":{"model":{"type":"string","enum":choices}}});
+            if model.schema.get("profiles").is_none()
+                && (choices.len() > 1 || self.profile_set(&model.id).is_some())
+            {
+                model.schema = self.model_schema(&model.id);
             }
         }
         // Materialize published attachments from this exact generation. No
@@ -656,6 +677,7 @@ impl<S: RunStore> Application<'_, S> {
             }
             pending.components.get_mut(key).ok_or_else(missing)?.config = config.clone();
         }
+        self.validate_profiles(&pending.components)?;
         self.with_bindings(pending)?;
         self.with_bindings(store.restore_agent(&scope, base, agent, source, actor.id())?)
     }
@@ -691,8 +713,10 @@ impl<S: RunStore> Application<'_, S> {
     pub(crate) fn effective_agent(&self, key: &str, ctx: &mut Invocation) -> Result<()> {
         self.pin(ctx)?;
         ctx.model_override = None;
-        if let Some(generation) = ctx.config_generation {
-            let snapshot = self.snapshot(Some(generation))?;
+        // A fixture with no catalog has no generation. Its child invocation must
+        // keep the same provenance as the workflow that verified the input.
+        if ctx.config_generation.is_some() || self.profile_set(key).is_some() {
+            let snapshot = self.snapshot(ctx.config_generation)?;
             let Some(agent) = snapshot.components.get(&format!("agent/{key}")) else {
                 return Ok(());
             };
@@ -715,17 +739,23 @@ impl<S: RunStore> Application<'_, S> {
                 .get(&format!("model/{key}"))
                 .and_then(|d| d.config["model"].as_str())
                 .ok_or_else(invalid)?;
-            if !self.studio_models(key).iter().any(|id| id == model) {
-                return Err(invalid());
+            let choice = self.resolve_profile(key, model)?;
+            if choice.is_some() {
+                self.validate_agent_profile(&snapshot.components, key)?;
             }
+            let ceiling = choice.as_ref().map_or(usize::MAX, |c| c.calls);
             ctx.model_override = Some(ModelOverride {
-                model: model.into(),
+                model: choice
+                    .as_ref()
+                    .map_or_else(|| model.into(), |c| c.model.clone()),
+                options: choice.map(|c| c.options),
                 input_schema: agent.config["input_schema"].clone(),
                 output_schema: agent.config["output_schema"].clone(),
                 text: prompt.config["text"].as_str().ok_or_else(invalid)?.into(),
                 calls: (agent.config["max_model_calls"]
                     .as_u64()
                     .ok_or_else(invalid)? as usize)
+                    .min(ceiling)
                     .min(*self.settings.call_ceilings.get(key).unwrap_or(&usize::MAX)),
                 disabled,
             });
@@ -763,9 +793,14 @@ impl<S: RunStore> Application<'_, S> {
         }
         let d = now.components.get(key).ok_or_else(missing)?;
 
+        let mut next = now.components.clone();
+        next.get_mut(key).ok_or_else(missing)?.config = config.clone();
+        self.validate_profiles(&next)?;
         if d.kind == "model" {
             let models = self.studio_models(&d.id);
-            return if models.len() > 1 && models.iter().any(|m| config == &json!({"model":m})) {
+            return if (models.len() > 1 || self.profile_set(&d.id).is_some())
+                && models.iter().any(|m| config == &json!({"model":m}))
+            {
                 Ok(())
             } else {
                 Err(invalid())
@@ -862,6 +897,9 @@ impl<S: RunStore> Application<'_, S> {
         let before = std::mem::replace(&mut component.config, draft.config.clone());
         let mut diff =
             json!({"key":draft.key,"base":draft.base,"before":before,"after":draft.config});
+        if component.kind == "model" && self.profile_set(&component.id).is_some() {
+            diff["profiles"] = self.model_profiles(&component.id);
+        }
         if component.kind == "prompt" {
             struct Offline;
             impl agent360_core::ModelProvider for Offline {
@@ -887,6 +925,7 @@ impl<S: RunStore> Application<'_, S> {
             );
             diff["simulation"] = json!({"kind":"offline-request-echo","input":input,"output":crate::execute(&agent,&Offline,&[],input)?});
         }
+        self.validate_profiles(&pending.components)?;
         self.with_bindings(pending)?;
         Ok(diff)
     }
@@ -951,6 +990,7 @@ impl<S: RunStore> Application<'_, S> {
                 }
             }
         }
+        self.validate_profiles(&pending.components)?;
         self.with_bindings(pending)?;
         let snapshot =
             self.persistent_catalog()?

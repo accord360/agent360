@@ -144,7 +144,10 @@ impl Project {
                     let id = key.strip_prefix("agent/").unwrap();
                     index.references.insert(
                         format!("model/{id}"),
-                        vec![format!("model-choice/{}", agent.model)],
+                        std::iter::once(&agent.model)
+                            .chain(&agent.alternatives)
+                            .map(|name| format!("model-choice/{name}"))
+                            .collect(),
                     );
                     if let Some(memory) = &agent.memory {
                         index.references.insert(
@@ -322,8 +325,12 @@ impl Project {
                     resource.read_only =
                         Some("SDK Call Agent. Edit the placement in its workflow.".into());
                 }
-                Definition::Model(_)
-                | Definition::Step(..)
+                Definition::Model(_) | Definition::InactiveProfile => {
+                    if let Some(sources) = self.profile_inputs.get(key) {
+                        resource.references.clone_from(sources);
+                    }
+                }
+                Definition::Step(..)
                 | Definition::Processor(_)
                 | Definition::ModelProcessor(_)
                 | Definition::ReplyPolicy(_) => {}

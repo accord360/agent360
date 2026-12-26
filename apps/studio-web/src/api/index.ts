@@ -63,7 +63,25 @@ type ReviewedValue = {
   fields?: Record<string, { owner: string; origin: string }>;
   effective_limit?: number;
 };
+export type Profiles = {
+  eligible: {
+    key: string;
+    label: string;
+    model: string;
+    value: string;
+    revision: string;
+    calls: number;
+    max_output_tokens?: number | null;
+    thinking?: unknown;
+    temperature?: number | null;
+    top_p?: number | null;
+    reasoning_effort?: string | null;
+    evidence: "ordinary" | "offline" | "live";
+  }[];
+  excluded: { key: string; reason: string }[];
+};
 export type Detail = {
+  profiles?: Profiles | null;
   reviewed?: {
     status: "verified" | "local" | "read-only";
     drift?: boolean;

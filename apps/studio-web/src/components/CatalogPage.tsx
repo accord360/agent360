@@ -24,6 +24,7 @@ import { api } from "../api";
 import { sections, workflowViews } from "../navigation";
 import { Playground } from "./agents/Playground";
 import { AgentChat } from "./agents/AgentChat";
+import { modelLabel } from "./agents/ModelSelector";
 import { AgentModel } from "./agents/AgentSettings";
 import { AgentTools } from "./agents/AgentTools";
 import { AgentSurfaces } from "./agents/AgentSurfaces";
@@ -330,7 +331,7 @@ export function CatalogPage() {
                 <AgentChat
                   key={selected}
                   agent={c.id}
-                  model={detail.model}
+                  model={detail.model && modelLabel(detail.model,detail.profiles)}
                   displayName={displayName}
                   enabled={!!rights.live_confirmation}
                   visible={tab === "Chat"}

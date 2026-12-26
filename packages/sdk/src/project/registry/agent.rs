@@ -41,6 +41,14 @@ impl LlmAgent {
         self.agent.model = id.to_owned();
         self
     }
+    pub fn approve_profile(mut self, id: &str) -> Self {
+        self.agent = self.agent.approve_profile(id);
+        self
+    }
+    pub fn require_model(mut self, needs: agent360_core::ModelNeeds) -> Self {
+        self.agent = self.agent.require_model(needs);
+        self
+    }
     pub fn memory(mut self, id: &str) -> Self {
         self.agent = self.agent.memory(id);
         self

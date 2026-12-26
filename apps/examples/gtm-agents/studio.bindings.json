@@ -47,6 +47,12 @@
     "memory/hr": [
       "src/agent360_src/agents/hr.rs"
     ],
+    "model-choice/flash": [
+      "src/agent360_src/model_profiles/flash.rs"
+    ],
+    "model-choice/flash-lite": [
+      "src/agent360_src/model_profiles/flash_lite.rs"
+    ],
     "model-choice/gtm-model": [
       "src/agent360_src/model_profiles/gtm_model.rs"
     ],
@@ -407,9 +413,34 @@
       "writer": "rust",
       "read_only": null
     },
+    "model-choice/flash": {
+      "version": 1,
+      "references": [
+        "settings/model-defaults"
+      ],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "model-choice/flash-lite": {
+      "version": 1,
+      "references": [
+        "settings/model-defaults"
+      ],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
     "model-choice/gtm-model": {
       "version": 1,
-      "references": [],
+      "references": [
+        "settings/model-defaults",
+        "fixtures/models"
+      ],
       "schema": {
         "type": "object"
       },
@@ -418,7 +449,10 @@
     },
     "model-choice/hr-model": {
       "version": 1,
-      "references": [],
+      "references": [
+        "settings/model-defaults",
+        "fixtures/models"
+      ],
       "schema": {
         "type": "object"
       },
@@ -869,10 +903,14 @@
       "memory-policy/hr-memory"
     ],
     "model/gtm": [
-      "model-choice/gtm-model"
+      "model-choice/gtm-model",
+      "model-choice/flash-lite",
+      "model-choice/flash"
     ],
     "model/hr": [
-      "model-choice/hr-model"
+      "model-choice/hr-model",
+      "model-choice/flash-lite",
+      "model-choice/flash"
     ],
     "step/[\"demo-follow-up\",\"internal-draft\"]": [
       "step-definition/internal-draft"

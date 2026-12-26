@@ -200,6 +200,9 @@ fn run_turn(
         let mut resolved = agent.clone();
         resolved.instructions.clone_from(&settings.text);
         resolved.model.clone_from(&settings.model);
+        if let Some(options) = &settings.options {
+            resolved.model_options.as_mut().clone_from(options);
+        }
         if !settings.output_schema.is_null() {
             resolved.instructions.push_str(&format!(
                 "\nReturn only a JSON value matching this output schema, without code fences: {}",

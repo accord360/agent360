@@ -776,3 +776,25 @@ Use op=list with agent and optional offset to discover limits, permitted models 
 The existing harness StateStore holds one separately scoped versioned document per workspace, application, caller and agent. Existing SQLite and PostgreSQL schemas need no DDL. Memory stores lose data on restart. Defaults are 7 days from creation, 20 threads, 100 turns per thread, 8 KiB per input, 4 MiB total per document, one active test per owner and agent, and 30 admitted turns per minute. Expiry is checked on access and pruned on the next successful operation. Apply the same encryption and backup controls as for other private state.
 
 Live clients must request `op=live` with kind `playground`, `message-action` or `component-test` and the exact body after confirmation. The last kind applies to agent, model and tool panels and includes the component key, base generation and input. Pure workflow and step checks retain their existing contract. Send the resulting single-use proof as X-Studio-Confirmation within 90 seconds. Missing or invalid proof returns 428. Use sticky routing for this short-lived challenge. External inference defaults off. A host must separately grant IdentityVerifier::external_test_inference, register an approved provider and confirm the exact external request using op=confirm. Include that proof with op=submit. A changed input or expired grant requires fresh confirmation. Use synthetic data only.
+
+### Selecting a model profile
+
+Open an agent's Settings or the Playground instructions panel. Compare profile
+names even when provider IDs match. Check token and call bounds, thinking,
+and whether evidence covers offline or live use. Standard checks imply no
+live verification. Expand **Unavailable profiles** for a reason. If choices
+are empty, ask the project owner to review adapter support, grants, evidence
+and limits. Reload and start a new thread after a profile revision. Preserve
+your draft instructions, select a current profile and compare again before
+reviewing. An isolated comparison never publishes. Git-linked settings follow
+source review and deployment. Unlinked installations require edit, preview
+and publish rights for a separate model change.
+
+The disposable acceptance check uses a Compose-only Studio on 127.0.0.1:43612,
+a harness with no external network, an inert Gemini configuration, Slack off
+and fresh temporary Postgres. After authenticating, pass the page to
+`tests/profile-publication-browser.mjs` in Studio Web. It changes only the test
+GTM selection from the default to 3.6 Flash, reloads both agents and checks
+HR retained its selection. No model call is needed. Run the isolated Playground
+browser suite in a separate fixture-mode project. Never run publication
+tests against a developer database.

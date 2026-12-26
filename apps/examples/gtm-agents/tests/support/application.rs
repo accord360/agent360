@@ -153,7 +153,7 @@ fn typed_project_preserves_release_and_placement_identity() -> Result<()> {
 
 #[test]
 fn compiled_declaration_matches_checkout_and_rejects_stale_evidence() -> Result<()> {
-    let project = project(&Models::Fixture, false)?;
+    let project = project(&ModelBinding::Fixture, false)?;
     let storage = project.storage_requirements().unwrap();
     assert!(storage.memory && storage.conversations);
     let index = project.check_sources(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))?;
@@ -274,7 +274,7 @@ fn configuration(store: Arc<MemoryRunStore>, require_approval: bool) -> Result<L
         &mut config,
         report,
         require_approval,
-        Models::Fixture,
+        ModelBinding::Fixture,
     )?;
     Ok(config)
 }
@@ -691,7 +691,7 @@ fn keyed_webhook_resumes_on_original_release() -> Result<()> {
             let mut config = ApplicationConfig::new(services.run_store);
             config.conversation_store = services.conversation_store;
             config.memory_store = services.memory_store;
-            configure(&mut config, false, Models::Fixture)?;
+            configure(&mut config, false, ModelBinding::Fixture)?;
             Ok(config)
         };
         let mut config = open(&path)?;
@@ -1194,7 +1194,7 @@ fn storage_upgrade(
         let mut config = ApplicationConfig::new(services.run_store);
         config.conversation_store = services.conversation_store;
         config.memory_store = services.memory_store;
-        configure(&mut config, true, Models::Fixture)?;
+        configure(&mut config, true, ModelBinding::Fixture)?;
         Application::from_config(config)
     };
     let owner = VerifiedCaller::new(DEMO_OWNER)?;
@@ -1316,15 +1316,15 @@ fn selected_agent_history_survives_distinct_store_restart() -> Result<()> {
         configure(
             &mut host,
             false,
-            Models::Gemini {
+            ModelBinding::Provider {
                 provider: capture.clone(),
-                model: DEFAULT_GEMINI_MODEL.into(),
+                model:"fixture/capture".into(),
             },
         )?;
         Application::from_config(host)
     };
     let mut missing = LaunchConfig::new(Arc::new(MemoryRunStore::default()));
-    assert!(configure(&mut missing, false, Models::Fixture).is_err());
+    assert!(configure(&mut missing, false, ModelBinding::Fixture).is_err());
     for (agent, caller, thread, text, expected, excluded) in [
         (GTM, DEMO_OWNER, "one", "markerAlpha", "", "markerBeta"),
         (HR, DEMO_OWNER, "one", "markerBeta", "", "markerAlpha"),
@@ -1973,7 +1973,7 @@ fn one_entry_and_explicit_inventory() -> Result<()> {
             );
         }
     }
-    let manifest = project(&Models::Fixture, false)?.source_index()?;
+    let manifest = project(&ModelBinding::Fixture, false)?.source_index()?;
     for key in [
         "registration/triggers",
         "registration/routes",

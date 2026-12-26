@@ -55,6 +55,23 @@ impl ModelProvider for OpenAiProvider {
     fn capabilities(&self, model: &str) -> ModelCapabilities {
         crate::common::capabilities(self.descriptor(), model)
     }
+    fn validate_options(
+        &self,
+        model: &str,
+        options: &GenerationOptions,
+        has_tools: bool,
+    ) -> ModelResult<()> {
+        let mut request = ModelRequest::new(model, vec![]);
+        request.options = options.clone();
+        if has_tools {
+            request.tools.push(ToolDefinition {
+                name: "check".into(),
+                description: String::new(),
+                input_schema: json!({}),
+            });
+        }
+        reasoning::apply(self.descriptor().id, &request, &mut json!({}))
+    }
     fn complete(&self, r: &ModelRequest) -> ModelResult<ModelResponse> {
         self.preflight(r)?;
         let p = self.id;

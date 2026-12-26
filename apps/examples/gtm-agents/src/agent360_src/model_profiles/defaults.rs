@@ -1,46 +1,15 @@
-//! Resolve the selected provider into one model per named profile.
-
-use agent360_sdk::{GenerationOptions, Model, ModelProvider, Thinking, ThinkingLevel};
-use std::sync::Arc;
+//! Reviewed generation settings. The host binds the client separately.
+use agent360_sdk::{GenerationOptions, ProfileDefaults, Thinking, ThinkingLevel};
 pub(crate) const DEFAULT_GEMINI_MODEL: &str = "gemini-3.1-flash-lite";
 pub(crate) const GEMINI_PROFILE: &str = "gemini-model";
 
-pub(crate) enum Models {
-    Fixture,
-    Gemini {
-        provider: Arc<dyn ModelProvider>,
-        model: String,
-    },
-}
-impl Models {
-    pub(crate) fn live(&self) -> bool {
-        matches!(self, Self::Gemini { .. })
-    }
-    pub(crate) fn ceiling(&self) -> usize {
-        if self.live() { 4 } else { 8 }
-    }
-    pub(crate) fn alternatives(&self) -> Vec<&'static str> {
-        if self.live() {
-            vec![
-                DEFAULT_GEMINI_MODEL,
-                "gemini-3.5-flash-lite",
-                "gemini-3.6-flash",
-            ]
-        } else {
-            vec![]
-        }
-    }
-    pub(super) fn resolve(&self, fixture: impl FnOnce() -> Model) -> Model {
-        match self {
-            Self::Fixture => fixture(),
-            Self::Gemini { provider, model } => Model::shared(provider.clone(), model.clone())
-                .options(GenerationOptions {
-                    max_output_tokens: Some(1024),
-                    thinking: (model == DEFAULT_GEMINI_MODEL)
-                        .then_some(Thinking::Level(ThinkingLevel::Minimal)),
-                    ..Default::default()
-                }),
-        }
-        .project_limits(self.ceiling(), self.alternatives())
-    }
+pub(crate) fn gemini(id: &str) -> ProfileDefaults {
+    ProfileDefaults::default()
+        .call_ceiling(4)
+        .output_limit(1024)
+        .options(GenerationOptions {
+            max_output_tokens: Some(1024),
+            ..Default::default()
+        })
+        .thinking((id == DEFAULT_GEMINI_MODEL).then_some(Thinking::Level(ThinkingLevel::Minimal)))
 }

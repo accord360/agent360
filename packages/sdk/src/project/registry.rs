@@ -39,6 +39,9 @@ pub struct ProjectResource {
     pub(super) reason: Option<String>,
 }
 impl ProjectResource {
+    pub(crate) fn key(&self) -> String {
+        format!("{}/{}", self.kind, self.id)
+    }
     /// A provider may depend on a named secret field, never on its resolved value.
     pub fn secret_reference(
         id: &str,
@@ -98,6 +101,7 @@ pub struct ProjectAgent {
     source: ProjectSource,
     pub(super) prompt: ProjectSource,
     pub(super) model: String,
+    pub(super) alternatives: Vec<String>,
     pub(super) memory: Option<String>,
     tools: Vec<String>,
     pub(super) processors: Vec<String>,
@@ -118,6 +122,7 @@ impl ProjectAgent {
             source,
             prompt,
             model: model.into(),
+            alternatives: vec![],
             memory: None,
             tools: vec![],
             processors: vec![],
@@ -158,6 +163,14 @@ impl ProjectAgent {
     }
     pub fn thread_scoped_history(mut self) -> Self {
         self.policy.thread_scoped_history = true;
+        self
+    }
+    pub fn approve_profile(mut self, id: &str) -> Self {
+        self.alternatives.push(id.to_owned());
+        self
+    }
+    pub fn require_model(mut self, needs: agent360_core::ModelNeeds) -> Self {
+        self.policy.execution.profiles.needs.include(&needs);
         self
     }
     pub fn studio_models(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -210,7 +223,7 @@ impl ProjectAgent {
     fn resolve(&self, declarations: &BTreeMap<String, Declaration>) -> Result<BuiltAgent> {
         let get = |kind: &str, id: &str| lookup(declarations, &self.id, &format!("{kind}/{id}"));
         let Definition::Model(model) = get("model-choice", &self.model)? else {
-            unreachable!()
+            return Err(Error(format!("inactive profile {}", self.model)));
         };
         let mut model = model.as_ref().clone();
         if let Some(route) = &self.route {
@@ -251,6 +264,56 @@ impl ProjectAgent {
                 }
             }
             memory.apply(&mut policy);
+        }
+        if let Some(defaults) = &model.profile {
+            let profiles = &mut policy.execution.profiles;
+            profiles.default = self.model.clone();
+            profiles.tools = self.tools.clone();
+            for name in std::iter::once(&self.model).chain(&self.alternatives) {
+                let Definition::Model(other) = get("model-choice", name)? else {
+                    continue;
+                };
+                let p = other
+                    .profile
+                    .as_ref()
+                    .ok_or_else(|| Error(format!("expected named profile {name}")))?;
+                if !Arc::ptr_eq(&other.provider, &model.provider) || defaults.binding != p.binding {
+                    return Err(Error(format!("different provider binding for {name}")));
+                }
+                let b = agent360_application::ProfileBinding {
+                    model: other.id.clone(),
+                    options: other.options.clone(),
+                    needs: p.needs.clone(),
+                    binding: p
+                        .binding
+                        .clone()
+                        .unwrap_or_else(|| other.provider.descriptor().id.into()),
+                    calls: other.deployment.as_ref().map_or(usize::MAX, |p| p.0),
+                    tokens: p.tokens,
+                    client: other.provider.clone(),
+                };
+                if profiles.entries.insert(name.clone(), b).is_some() {
+                    return Err(Error(format!("duplicate profile {name}")));
+                }
+            }
+            let primary = profiles
+                .candidate(
+                    &self.model,
+                    self.max_calls
+                        .unwrap_or(8)
+                        .min(self.call_ceiling.unwrap_or(usize::MAX)),
+                    false,
+                )
+                .map_err(|reason| {
+                    Error(format!(
+                        "model profile {} unavailable: {reason}",
+                        self.model
+                    ))
+                })?;
+            profiles.initial = primary.selection();
+            model.options = primary.options;
+        } else if !self.alternatives.is_empty() {
+            return Err(Error("approved profiles require a named default".into()));
         }
         for key in &self.processors {
             let processor = match get("processor", key)? {
@@ -307,6 +370,7 @@ pub struct ProjectTrigger {
     pub routes: ProjectSource,
 }
 pub(super) enum Definition {
+    InactiveProfile,
     ModelProcessor(ModelProcessor),
     ReplyPolicy(ReplyPolicy),
     Storage(ProjectStorage, Option<crate::StoragePlan>),
@@ -347,6 +411,7 @@ fn lookup<'a>(
 type LateSelection = Box<dyn FnOnce(ProjectBuilder, &dyn std::any::Any) -> Result<ProjectBuilder>>;
 pub struct ProjectBuilder {
     route_locations: RouteLocations,
+    pub(crate) profile_inputs: BTreeMap<String, Vec<String>>,
     workflow_symbols: BTreeMap<&'static str, &'static str>,
     pub(crate) signals: Option<crate::Observability>,
     pending: Vec<(&'static str, LateSelection)>,
@@ -383,6 +448,9 @@ impl ProjectBuilder {
         self.declarations
             .push((format!("{kind}/{id}"), Declaration { source, value }));
         self
+    }
+    pub(crate) fn inactive_profile(self, id: &str, source: ProjectSource) -> Self {
+        self.add("model-choice", id, source, Definition::InactiveProfile)
     }
     pub fn model(self, id: &str, model: Model, source: ProjectSource) -> Self {
         self.add(
@@ -750,6 +818,7 @@ impl ProjectBuilder {
                         ext = ".json";
                     }
                 }
+                Definition::Model(model) => model.validate_profile(&key)?,
                 Definition::Agent(agent) => check(agent.prompt, ".md")?,
                 Definition::Tool(tool) if tool.definition().name != id => {
                     return Err(Error(format!("tool identity mismatch: {key}")));
@@ -845,6 +914,7 @@ impl ProjectBuilder {
         roles::validate(&declarations, &self.extensions)?;
         let project = Project {
             route_locations: self.route_locations,
+            profile_inputs: self.profile_inputs,
             workflow_symbols: self.workflow_symbols,
             signals: self.signals,
             instance: Arc::new(()),
@@ -971,6 +1041,7 @@ fn valid_id(id: &str) -> bool {
 /// A validated, immutable registration plan. It never scans a directory for components.
 pub struct Project {
     pub(super) route_locations: RouteLocations,
+    pub(super) profile_inputs: BTreeMap<String, Vec<String>>,
     pub(super) workflow_symbols: BTreeMap<&'static str, &'static str>,
     signals: Option<crate::Observability>,
     instance: Arc<()>,
@@ -990,6 +1061,7 @@ impl Project {
             extensions: Default::default(),
             pending: vec![],
             route_locations: Default::default(),
+            profile_inputs: Default::default(),
             workflow_symbols: Default::default(),
             signals: None,
             declarations: vec![],

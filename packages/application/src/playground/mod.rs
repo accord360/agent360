@@ -314,7 +314,7 @@ impl<S: RunStore> Application<'_, S> {
             .ok_or_else(invalid)?
             .to_string();
         let models = self.studio_models(key);
-        if !models.contains(&model) {
+        if self.profile_set(key).is_none() && !models.contains(&model) {
             return Err(invalid());
         }
         let tools = agent
@@ -339,7 +339,7 @@ impl<S: RunStore> Application<'_, S> {
             },
             generation: snapshot.generation,
             release: snapshot.release.clone(),
-            identity: json!({"pin":self.serving_release(),"build":option_env!("AGENT360_BUILD_DIGEST")}),
+            identity: json!({"pin":self.serving_release(),"build":option_env!("AGENT360_BUILD_DIGEST"),"agent":key,"profiles":self.model_profiles(key)}),
             models,
             tools,
             scenario: self.settings.test_scenarios.get(key).cloned(),
@@ -367,6 +367,17 @@ impl<S: RunStore> Application<'_, S> {
     pub fn validate_test(&self, key: &str, plan: &Plan, r: &Request) -> Result<()> {
         if self.test_plan(key)? != *plan {
             return Err(conflict());
+        }
+        if r.external {
+            if r.mode != Mode::Draft {
+                self.validate_test_model(key, &plan.settings.model)?;
+            }
+            if let Some(d) = &r.draft {
+                self.validate_test_model(key, &d.model)?;
+            }
+        }
+        if r.mode != Mode::Draft {
+            self.resolve_profile(key, &plan.settings.model)?;
         }
         if (r.mode == Mode::Published) != r.draft.is_none() {
             return Err(invalid());

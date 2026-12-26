@@ -2,11 +2,11 @@
 pub use agent360_application::*;
 pub use agent360_core::{
     AgentPhase, AgentProgress, ComponentCall, ContentBlock, Continuation, EvidenceEnvironment,
-    ExecutionControl, FinishReason, GenerationOptions, Message, ModelCapabilities, ModelEvidence,
-    ModelOperation, ModelRequest, ModelResponse, ModelResult, ModelSupport, ProgressSink,
-    ProviderDescriptor, ProviderError, ProviderErrorKind, ReasoningCapabilities, ReasoningEffort,
-    Role, RunStatus, RunStore, StateStore, StopReason, Thinking, ThinkingLevel, TokenUsage,
-    ToolChoice, unix_time_ms,
+    EvidenceScope, ExecutionControl, FinishReason, GenerationOptions, Media, Message,
+    ModelCapabilities, ModelEvidence, ModelNeeds, ModelOperation, ModelRequest, ModelResponse,
+    ModelResult, ModelSupport, Preference, ProgressSink, ProviderDescriptor, ProviderError,
+    ProviderErrorKind, ReasoningCapabilities, ReasoningEffort, Role, RunStatus, RunStore,
+    StateStore, StopReason, Thinking, ThinkingLevel, TokenUsage, ToolChoice, unix_time_ms,
 };
 pub use agent360_core::{DeltaStream, ModelDelta, StreamingModel, stream_checked};
 pub use schemars as schema;
@@ -36,10 +36,10 @@ pub use agent360_macros::{
 pub mod authoring;
 pub mod launch;
 pub use authoring::{
-    AgentMemory, AgentWorkspace, ApplicationStorage, DataTable, LongTerm, ModelProfile, Scope,
-    ShortTerm, TriggerKind, WebhookAccess, WorkflowTrigger, channel, connected_app, data_table,
-    mcp_server, memory, model_profile, notification, processor, sandbox, skill, storage, trigger,
-    workspace,
+    AgentMemory, AgentWorkspace, ApplicationStorage, DataTable, LongTerm, ModelBinding,
+    ModelProfile, ProfileDefaults, ProviderProfile, Scope, ShortTerm, TriggerKind, WebhookAccess,
+    WorkflowTrigger, channel, connected_app, data_table, mcp_server, memory, model_profile,
+    notification, processor, sandbox, skill, storage, trigger, workspace,
 };
 pub use launch::Launcher;
 pub mod messaging;

@@ -6,8 +6,9 @@ use std::{collections::BTreeSet, sync::Arc};
 #[derive(Clone)]
 pub struct Model {
     pub(crate) provider: Arc<dyn ModelProvider>,
-    id: String,
-    options: GenerationOptions,
+    pub(crate) id: String,
+    pub(crate) options: GenerationOptions,
+    pub(crate) profile: Option<ProfileDefaults>,
     pub(crate) deployment: Option<(usize, BTreeSet<String>)>,
 }
 impl Model {
@@ -18,6 +19,7 @@ impl Model {
         Self {
             provider,
             id: id.into(),
+            profile: None,
             options: Default::default(),
             deployment: None,
         }

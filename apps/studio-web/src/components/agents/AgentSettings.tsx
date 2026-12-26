@@ -1,4 +1,5 @@
-import { Button, NativeSelect, NativeSelectOption } from "@accord360/ui";
+import { ModelSelector, modelLabel } from "./ModelSelector";
+import { Button } from "@accord360/ui";
 import { useState } from "react";
 import { api, type Detail, type Rights } from "../../api";
 
@@ -22,7 +23,11 @@ export function AgentModel({
   const [busy, setBusy] = useState(false);
   const choices = detail.choices ?? [];
   const permitted =
-    rights.edit && rights.preview && rights.publish && choices.length > 1;
+    rights.edit &&
+    rights.preview &&
+    rights.publish &&
+    (choices.length > 1 ||
+      (choices.length > 0 && !choices.includes(detail.model!)));
   const changed = model !== detail.model;
   async function submit() {
     setBusy(true);
@@ -62,32 +67,31 @@ export function AgentModel({
     <div className="agent-model">
       <label>
         Model
-        <NativeSelect
-          aria-label="Model"
+        <ModelSelector
+          label="Model"
+          profiles={detail.profiles}
+          choices={choices}
+          model={model}
           disabled={!permitted || busy || blocked}
-          value={model}
-          onChange={(e) => {
-            select(e.target.value);
+          select={(id) => {
+            select(id);
             setReview(undefined);
             setError("");
           }}
-        >
-          {[...new Set([detail.model!, ...choices])].map((id) => (
-            <NativeSelectOption key={id} value={id}>
-              {id}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+        />
       </label>
       <small>
-        {choices.length < 2
-          ? "Only one model is configured for this agent."
-          : "Model changes are published separately for this agent."}
+        {!choices.length
+          ? null
+          : choices.length < 2
+            ? "Only one model is configured for this agent."
+            : "Model changes are published separately for this agent."}
       </small>
       {changed && (
         <footer className="model-action">
           <span>
-            {detail.model} → {model}
+            {modelLabel(detail.model!, detail.profiles)} →{" "}
+            {modelLabel(model, detail.profiles)}
           </span>
           <Button
             variant="ghost"
@@ -100,7 +104,10 @@ export function AgentModel({
           >
             Cancel model change
           </Button>
-          <Button disabled={!permitted || blocked || busy} onClick={submit}>
+          <Button
+            disabled={!permitted || !choices.includes(model) || blocked || busy}
+            onClick={submit}
+          >
             {review?.model === model ? "Publish model" : "Review and save"}
           </Button>
         </footer>

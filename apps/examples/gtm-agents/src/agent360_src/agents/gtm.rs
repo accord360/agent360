@@ -9,6 +9,8 @@ pub(crate) fn gtm() -> Result<LlmAgent> {
     Ok(LlmAgent::new("GTM Bot")
         .instructions(project_source!("agents/prompts/gtm.md"))
         .model_profile(GTM_MODEL)
+        .approve_profile("flash-lite")
+        .approve_profile("flash")
         .settings(defaults()?)
         .test_model()
         .memory("gtm-memory")
@@ -46,10 +48,11 @@ fn respond(request: AgentRequest<Qualification>, context: &AgentContext<'_>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{agent360_src::model_profiles::defaults::Models, deployment::project};
+    use crate::deployment::project;
+    use agent360_sdk::ModelBinding;
     #[test]
     fn gtm_owns_prompt_memory_and_channels() -> Result<()> {
-        let p = project(&Models::Fixture, false)?;
+        let p = project(&ModelBinding::Fixture, false)?;
         let a = p.agent(GTM)?;
         let agent = a.definition();
         assert_eq!(
