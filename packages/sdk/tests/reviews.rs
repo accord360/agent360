@@ -807,3 +807,59 @@ fn settings_use_declared_schema_and_mapped_path() -> Reply<()> {
         |_| {},
     )
 }
+
+/// The same edits drive the clean-checkout build and activation rehearsal.
+#[test]
+fn reviewed_gtm_diff_matrix() -> Reply<()> {
+    let mut files = data();
+    let settings = "apps/gtm/src/agent360_src/settings/agent-defaults.json";
+    let old = String::from_utf8(files[settings].clone()).unwrap();
+    files.insert(
+        settings.into(),
+        old.replace("\"gtm\": 8", "\"gtm\": 4").into_bytes(),
+    );
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(nonce()?);
+    let pin = commit_fixture(&dir.join("repo"), &files);
+    let repo = Repo { dir, pin, files };
+    let edits: Vec<(String, Option<String>, String)> =
+        serde_json::from_str(include_str!("support/publication.json")).unwrap();
+    let mut baseline = None;
+    repo.visit(
+        |host, grant, mode, remote| {
+            let ticket = open(host, grant, &repo.pin)?;
+            let mut plans = vec![];
+            for (name, old, new) in &edits {
+                let path = format!("src/agent360_src/{name}");
+                let text =
+                    String::from_utf8(repo.files[&format!("apps/gtm/{path}")].clone()).unwrap();
+                let next = match old {
+                    Some(before) => text.replace(before, new),
+                    None => format!("{text}{new}"),
+                };
+                let op = json!({"kind":"preview","path":path,"after":next});
+                let plan = request(host, &ticket, op.clone())?["plan"].clone();
+                assert_eq!(plan["files"].as_array().unwrap().len(), 1);
+                assert_eq!(plan["files"][0]["path"], path);
+                assert_eq!(plan["files"][0]["after"], next);
+                plans.push(plan);
+                if mode != Hosting::Local {
+                    // Each edit targets a separate branch. The offline client
+                    // models one branch at a time.
+                    {
+                        let mut state = remote.0.lock().unwrap();
+                        state.written = None;
+                        state.pr = None;
+                    }
+                    request(host, &ticket, confirm(host, &ticket, op)?)?;
+                }
+            }
+            assert_eq!(baseline.get_or_insert(plans.clone()), &plans);
+            assert_eq!(
+                remote.0.lock().unwrap().writes,
+                if mode == Hosting::Local { 0 } else { 4 }
+            );
+            Ok(())
+        },
+        |_| {},
+    )
+}

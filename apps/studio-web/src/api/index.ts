@@ -101,6 +101,7 @@ export type App = {
   workspace: { environment: string; tenant: string; project: string };
 };
 export type Rights = {
+  reviewed_deployment?: boolean;
   linked?: boolean;
   source_author?: boolean;
   full_catalog?: boolean;
@@ -144,6 +145,8 @@ export type Command = {
     | "catalog"
     | "detail"
     | "save"
+    | "release-plan"
+    | "release-activate"
     | "publish"
     | "preview"
     | "agent-history"

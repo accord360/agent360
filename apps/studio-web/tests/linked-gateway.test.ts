@@ -19,6 +19,7 @@ test("linked discovery fails closed without an authenticated, scoped development
     viewer: "test",
     linked: true,
     full_catalog: true,
+    reviewed_deployment: false,
     source_author: true,
     read: true,
     edit: false,
@@ -36,6 +37,8 @@ test("linked discovery fails closed without an authenticated, scoped development
       const path = new URL(req.url).pathname;
       if (req.method === "POST") posts++;
       if (path.endsWith("/capabilities")) return Response.json(rights);
+      if (path.endsWith("/deployment"))
+        return Response.json({ operation: req.method });
       if (path.endsWith("/application")) return Response.json(app);
       if (path.endsWith("/components"))
         return Response.json({ components: [], generation: 0, total: 0 });
@@ -65,6 +68,25 @@ test("linked discovery fails closed without an authenticated, scoped development
       (await execute({ action: "publish", id: "stale" }, session)).status,
     ).toBe(403);
     expect(posts).toBe(0);
+    const activate = () =>
+      execute(
+        {
+          action: "release-activate",
+          config: { ticket: "fixture", discard: [] },
+        },
+        session,
+      );
+    expect((await activate()).status).toBe(403);
+    rights.reviewed_deployment = true;
+    rights.full_catalog = false;
+    expect((await activate()).status).toBe(403);
+    rights.full_catalog = true;
+    expect(
+      JSON.parse((await execute({ action: "release-plan" }, session)).json!)
+        .operation,
+    ).toBe("GET");
+    expect(JSON.parse((await activate()).json!).operation).toBe("POST");
+    expect(posts).toBe(1);
     const read = (url: URL, grants = rights) =>
       localSource({ action: "git-status" }, session!, url, app, grants, []);
     await expect(

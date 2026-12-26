@@ -22,7 +22,12 @@ impl PostgresStore {
         if scope.starts_with("git:v1:") {
             return Err(stale());
         }
-        self.transaction(scope, f)
+        self.transaction(scope, |tx| {
+            if linked(tx, scope)? {
+                return Err(Error("linked settings require Git review".into()));
+            }
+            f(tx)
+        })
     }
     fn transaction<T>(
         &self,
@@ -97,7 +102,104 @@ fn snapshot(
 }
 
 mod index;
+fn linked(tx: &mut Transaction<'_>, scope: &str) -> Result<bool> {
+    Ok(tx
+        .query_opt(
+            "SELECT 1 FROM agent360_git_authority WHERE scope=$1",
+            &[&scope],
+        )
+        .map_err(db)?
+        .is_some())
+}
+
+fn legacy(tx: &mut Transaction<'_>, scope: &str) -> Result<LegacyCatalog> {
+    let active = read(tx, scope, None)?;
+    let drafts = tx
+        .query(
+            "SELECT id,base,component,config::text,actor FROM agent360_config_drafts d
+        WHERE d.scope=$1 AND NOT EXISTS (SELECT 1 FROM agent360_config_audit a
+        WHERE a.scope=d.scope AND a.action='publish' AND a.generation=d.base+1
+          AND d.id=ANY(string_to_array(a.subject,','))) ORDER BY id",
+            &[&scope],
+        )
+        .map_err(db)?
+        .into_iter()
+        .map(|r| {
+            Ok(Draft {
+                id: r.get(0),
+                base: r.get(1),
+                key: r.get(2),
+                config: serde_json::from_str(r.get(3)).map_err(db)?,
+                actor: r.get(4),
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(LegacyCatalog { active, drafts })
+}
+
 impl CatalogStore for PostgresStore {
+    fn legacy_drift(&self, scope: &str) -> Result<bool> {
+        self.transaction(scope, |tx| {
+            let Some(row) = tx
+                .query_opt(
+                    "SELECT frozen_digest FROM agent360_git_authority WHERE scope=$1",
+                    &[&scope],
+                )
+                .map_err(db)?
+            else {
+                return Ok(false);
+            };
+            Ok(row.get::<_, String>(0) != git::digest(&read(tx, scope, None)?)?)
+        })
+    }
+    fn git_authority(&self, scope: &str) -> Result<bool> {
+        self.transaction(scope, |tx| linked(tx, scope))
+    }
+    fn legacy_catalog(&self, scope: &str) -> Result<LegacyCatalog> {
+        self.legacy_transaction(scope, |tx| legacy(tx, scope))
+    }
+    fn cutover(&self, op: Cutover<'_>) -> Result<()> {
+        self.legacy_transaction(op.scope, |tx| {
+            if legacy(tx, op.scope)? != *op.baseline {
+                return Err(stale());
+            }
+            let key = op.ledger_key;
+            let value = op.ledger.to_string();
+            let state_id = json!([REVIEWED_DEPLOYMENTS, key]).to_string();
+            let changed = match op.expected {
+                None => tx.execute(
+                    "INSERT INTO agent360_state(scope,key,revision,value,state_id)
+                    VALUES($1,$2,1,$3,$4) ON CONFLICT DO NOTHING",
+                    &[&REVIEWED_DEPLOYMENTS, &key, &value, &state_id],
+                ),
+                Some(v) => tx.execute(
+                    "UPDATE agent360_state SET revision=revision+1,value=$3
+                    WHERE scope=$1 AND key=$2 AND revision=$4",
+                    &[
+                        &REVIEWED_DEPLOYMENTS,
+                        &key,
+                        &value,
+                        &i64::try_from(v).map_err(db)?,
+                    ],
+                ),
+            }
+            .map_err(db)?;
+            if changed != 1 {
+                return Err(stale());
+            }
+            tx.execute(
+                "INSERT INTO agent360_git_authority(scope,ledger_key,frozen_digest) VALUES ($1,$2,$3)",
+                &[&op.scope, &key,&git::digest(&op.baseline.active)?],
+            )
+            .map_err(db)?;
+            Ok(())
+        })
+    }
+    fn reindex_git(&self, scope: &str, verified: &git::Verified) -> Result<()> {
+        let reference = verified.candidate().reference()?;
+        let ns = reference.build.namespace(scope)?;
+        self.transaction(&ns, |tx| index::repair(tx, &ns, verified))
+    }
     fn index_git(&self, scope: &str, candidate: &git::Verified) -> Result<()> {
         let ns = candidate.candidate().build.namespace(scope)?;
         self.transaction(&ns, |tx| index::insert(tx, &ns, candidate))

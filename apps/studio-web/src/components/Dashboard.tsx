@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import type { App, Item, Rights } from "../api";
 import { listRuns, type Run } from "../api/runs";
+import { DeploymentPanel } from "./project/DeploymentPanel";
 import { HarnessActivity } from "./HarnessActivity";
 import { label } from "./Collection";
 
@@ -362,6 +363,11 @@ export function Dashboard({
         </div>
         {rights.traces && <Recent inspect={inspect} />}
       </div>
+      {rights.reviewed_deployment && (
+        <DeploymentPanel
+          key={JSON.stringify([app.workspace, app.application, app.generation])}
+        />
+      )}
       {rights.traces && <HarnessActivity />}
     </div>
   );

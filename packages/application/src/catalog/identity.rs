@@ -70,7 +70,31 @@ impl<S: RunStore> Application<'_, S> {
             })
             .transpose()
     }
+    fn require_deployment_host(&self) -> Result<()> {
+        if self.settings.release_host.is_none()
+            && let Some(store) = self.runtime.store().state_store()
+        {
+            let scope = self.scope()?;
+            let linked = if let Some(db) = store.catalog() {
+                db.git_authority(&scope)?
+            } else {
+                crate::releases::reviewed::has_authority(
+                    store,
+                    &self.workspace,
+                    self.application_name(),
+                    &scope,
+                )?
+            };
+            if linked {
+                return Err(Error(
+                    "linked project requires a verified deployment worker".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn initialize_release(&mut self) -> Result<()> {
+        self.require_deployment_host()?;
         if self.settings.release_host.is_some() && self.settings.git_releases.is_none() {
             return Err(drift());
         }
@@ -159,6 +183,7 @@ impl<S: RunStore> Application<'_, S> {
         self.serving.as_ref()
     }
     pub fn release_ready(&self) -> Result<()> {
+        self.require_deployment_host()?;
         if let Some(env) = self.project_environment()? {
             env.admit("", self.serving_release().ok_or_else(drift)?, false)?;
         }
@@ -170,6 +195,7 @@ impl<S: RunStore> Application<'_, S> {
         ctx: &mut Invocation,
         resuming: bool,
     ) -> Result<()> {
+        self.require_deployment_host()?;
         let Some(pin) = self.serving_release() else {
             if self.git_linked() || ctx.release_pin.is_some() {
                 return Err(drift());
