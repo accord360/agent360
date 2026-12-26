@@ -1,5 +1,6 @@
 //! Environment-local routing for independently reviewed catalog records.
 //! Keep the historical artifact-only API separate from reviewed deployments.
+pub mod publication;
 use super::{Action, Environment, unavailable};
 use crate::{
     Workspace,
@@ -9,12 +10,27 @@ use agent360_core::{Error, Result, StateStore, unix_time_ms};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const SCOPE: &str = "reviewed-deployment-v1";
+const SCOPE: &str = agent360_core::catalog::REVIEWED_DEPLOYMENTS;
+
+pub(crate) fn has_authority(
+    store: &dyn StateStore,
+    w: &Workspace,
+    app: &str,
+    scope: &str,
+) -> Result<bool> {
+    let key = serde_json::json!([w.tenant, app, scope]).to_string();
+    Ok(store
+        .load(SCOPE, &key)?
+        .is_some_and(|s| !s.value["authority"].is_null()))
+}
 
 /// Trusted host boundary. Revalidate current grants, storage/schema compatibility,
 /// live artifact availability and secret bindings for this exact scope on every call.
 /// Return the independently verified index (e.g. CatalogStore::read_git).
 pub trait ReleaseHost: Send + Sync {
+    fn publisher(&self) -> Option<&dyn publication::Publisher> {
+        None
+    }
     fn allowed(&self, workspace: &Workspace, application: &str, action: Action) -> bool;
     fn catalog(&self, workspace: &Workspace, reference: &Reference) -> Result<Verified>;
     fn verify(
@@ -42,6 +58,10 @@ pub struct Reviewed {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Ledger {
+    #[serde(default)]
+    authority: Option<publication::Target>,
+    #[serde(default)]
+    decisions: BTreeMap<i64, publication::Decision>,
     // Highest generation is the active pointer. Never evict referenced releases.
     history: BTreeMap<i64, Reviewed>,
     roots: BTreeMap<String, i64>,
@@ -125,6 +145,7 @@ impl ProjectEnvironment<'_> {
             prepared.reference.clone(),
             prepared.configuration.clone(),
             None,
+            None,
         )
     }
     pub fn rollback(&self, expected: i64, prior: &Reviewed) -> Result<Reviewed> {
@@ -134,11 +155,15 @@ impl ProjectEnvironment<'_> {
         if a.generation >= expected || self.load()?.1.history.get(&a.generation) != Some(prior) {
             return Err(unavailable());
         }
+        if self.load()?.1.authority.is_some() {
+            return self.restore_reviewed(expected, prior);
+        }
         self.switch(
             Some(expected),
             a.release.clone(),
             prior.configuration.clone(),
             Some(a.generation),
+            None,
         )
     }
     fn switch(
@@ -147,8 +172,18 @@ impl ProjectEnvironment<'_> {
         release: Reference,
         configuration: String,
         restored_from: Option<i64>,
+        publication: Option<publication::Switch>,
     ) -> Result<Reviewed> {
         let (rev, mut ledger) = self.load()?;
+        if let Some(op) = &publication {
+            match &ledger.authority {
+                None if op.legacy.is_some() => {}
+                Some(existing) if existing == &op.decision.target && op.legacy.is_none() => {}
+                _ => return Err(unavailable()),
+            }
+        } else if ledger.authority.is_some() || self.host.publisher().is_some() {
+            return Err(unavailable());
+        }
         if ledger.history.keys().next_back().copied() != expected {
             return Err(Error("activation predecessor changed".into()));
         }
@@ -177,9 +212,18 @@ impl ProjectEnvironment<'_> {
         self.validate(&record)?;
         self.allow(Action::Promote)?;
         ledger.history.insert(generation, record.clone());
-        self.env
-            .store
-            .compare_exchange(SCOPE, &self.env.key, rev, serde_json::json!(ledger))?;
+        if let Some(op) = publication {
+            ledger.authority = Some(op.decision.target.clone());
+            ledger.decisions.insert(generation, op.decision.clone());
+            op.commit(self, rev, &ledger)?;
+        } else {
+            self.env.store.compare_exchange(
+                SCOPE,
+                &self.env.key,
+                rev,
+                serde_json::json!(ledger),
+            )?;
+        }
         Ok(record)
     }
     /// Lookup for a dispatcher. A missing historical record never falls forward.

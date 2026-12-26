@@ -39,8 +39,9 @@ export function SettingsComparison({
       <h3>Settings by stage</h3>
       {view.drift && (
         <p role="alert">
-          Database settings differ from this build. The harness is using the
-          compiled settings.
+          {view.status === "verified"
+            ? "Catalog drift detected. The verified release is serving. Check the frozen catalog and rebuild the derived index from the retained artifact."
+            : "Database settings differ from this build. The harness is using the compiled settings."}
         </p>
       )}
       {view.status === "read-only" && (

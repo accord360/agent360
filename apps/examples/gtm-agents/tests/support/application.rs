@@ -1,4 +1,6 @@
 use super::*;
+#[path = "publication.rs"]
+mod publication;
 #[path = "release.rs"]
 mod release;
 use crate::constants::{DEMO_OWNER, GTM_FLOW, GTM_WEBHOOK, HR_FLOW};

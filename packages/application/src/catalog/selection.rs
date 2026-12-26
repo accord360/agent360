@@ -167,7 +167,16 @@ impl<S: RunStore> Application<'_, S> {
         {
             now["effective_limit"] = json!(ceiling);
         }
-        Ok(json!({"status":"verified","active":now,"candidate":candidate}))
+        // A disagreeing legacy record or damaged derived index must never
+        // become a fallback source. The verified retained worker stays authoritative.
+        let drift = if let Some(db) = self.catalog() {
+            let scope = self.scope()?;
+            db.git_authority(&scope)?
+                && (db.legacy_drift(&scope)? || db.read_git(&scope, &view.active.release).is_err())
+        } else {
+            false
+        };
+        Ok(json!({"status":"verified","active":now,"candidate":candidate,"drift":drift}))
     }
     /// Read a retained run's own generation, after authorizing inspection of the run.
     pub fn pinned_settings(&self, generation: i64) -> Result<Value> {

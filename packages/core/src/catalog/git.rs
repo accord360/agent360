@@ -4,7 +4,7 @@ pub mod checkout;
 mod pin;
 use super::{Descriptor, Manifest, Workspace};
 use crate::{Error, Result};
-pub use pin::{BuildState, Evidence, RunPin, executable_digest};
+pub use pin::{BuildState, Evidence, RunPin, artifact_digest, executable_digest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};

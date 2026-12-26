@@ -73,7 +73,40 @@ pub fn owned_by_agent(key: &str, agent: &str) -> bool {
 }
 pub mod git;
 
+/// Snapshot and unpublished drafts observed in one legacy catalog transaction.
+#[derive(Default, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LegacyCatalog {
+    pub active: Option<Snapshot>,
+    pub drafts: Vec<Draft>,
+}
+
+/// Atomically fence the legacy catalog and install its first publication ledger.
+pub struct Cutover<'a> {
+    pub scope: &'a str,
+    pub baseline: &'a LegacyCatalog,
+    pub ledger_key: &'a str,
+    pub expected: Option<u64>,
+    pub ledger: Value,
+}
+pub const REVIEWED_DEPLOYMENTS: &str = "reviewed-deployment-v1";
+
 pub trait CatalogStore: Send + Sync {
+    fn legacy_drift(&self, _scope: &str) -> Result<bool> {
+        Ok(false)
+    }
+    fn git_authority(&self, _scope: &str) -> Result<bool> {
+        Ok(false)
+    }
+    fn legacy_catalog(&self, _scope: &str) -> Result<LegacyCatalog> {
+        Err(git::drift())
+    }
+    fn cutover(&self, _operation: Cutover<'_>) -> Result<()> {
+        Err(git::drift())
+    }
+    /// Repair derived rows from an independently authenticated copy.
+    fn reindex_git(&self, _scope: &str, _candidate: &git::Verified) -> Result<()> {
+        Err(git::drift())
+    }
     /// Optional immutable catalog distinct from the mutable legacy generations.
     fn index_git(&self, _scope: &str, _candidate: &git::Verified) -> Result<()> {
         Err(Error("persistent Git index unavailable".into()))

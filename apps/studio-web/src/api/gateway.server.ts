@@ -482,6 +482,17 @@ export async function execute(
           source: input.source,
         });
         break;
+      case "release-plan":
+      case "release-activate": {
+        const rights = await call("capabilities");
+        if (!rights.reviewed_deployment || !rights.full_catalog)
+          throw new Response(null, { status: 403 });
+        result = await call(
+          "deployment",
+          input.action === "release-plan" ? undefined : (input.config ?? {}),
+        );
+        break;
+      }
       case "save":
         result = await call("drafts", {
           key: input.key,

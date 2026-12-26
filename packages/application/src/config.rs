@@ -14,6 +14,7 @@ pub struct RuntimeSettings {
     pub local_source: Option<crate::LocalSource>,
     /// Non-secret environment binding version supplied by the deployment host.
     pub binding_revision: Option<String>,
+    pub studio_controller: Option<Arc<dyn crate::releases::publication::StudioController>>,
     pub release_host: Option<Arc<dyn crate::releases::ReleaseHost>>,
     pub git_releases: Option<crate::GitReleases>,
     /// Authored budgets retained when a provider is built with a stricter limit.
@@ -44,6 +45,7 @@ impl Default for RuntimeSettings {
             linked_sources: false,
             local_source: None,
             binding_revision: None,
+            studio_controller: None,
             release_host: None,
             git_releases: None,
             declared_call_limits: Default::default(),

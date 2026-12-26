@@ -54,6 +54,24 @@ impl Evidence {
     }
 }
 
+pub fn artifact_digest(mut file: impl Read) -> Result<String> {
+    let mut hash = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).map_err(|_| drift())?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    use std::fmt::Write;
+    let mut digest = String::new();
+    for b in hash.finalize() {
+        write!(digest, "{b:02x}").map_err(|_| drift())?;
+    }
+    Ok(digest)
+}
+
 /// Hash the executable once at startup, independently of the source index.
 pub fn executable_digest() -> Result<String> {
     static DIGEST: OnceLock<Option<String>> = OnceLock::new();
@@ -63,22 +81,7 @@ pub fn executable_digest() -> Result<String> {
             let path = "/proc/self/exe";
             #[cfg(not(target_os = "linux"))]
             let path = std::env::current_exe().ok()?;
-            let mut file = std::fs::File::open(path).ok()?;
-            let mut hash = Sha256::new();
-            let mut buf = [0u8; 65536];
-            loop {
-                let n = file.read(&mut buf).ok()?;
-                if n == 0 {
-                    break;
-                }
-                hash.update(&buf[..n]);
-            }
-            use std::fmt::Write;
-            let mut digest = String::new();
-            for b in hash.finalize() {
-                write!(digest, "{b:02x}").ok()?
-            }
-            Some(digest)
+            artifact_digest(std::fs::File::open(path).ok()?).ok()
         })
         .clone()
         .ok_or_else(drift)

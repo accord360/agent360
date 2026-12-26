@@ -128,6 +128,28 @@ fn git_import_is_atomic_immutable_and_rebuildable() -> Result<()> {
     assert!(db.read_git(&scope, &a).is_err());
     assert!(db.read_git(&scope, &b).is_err());
     assert_eq!(open()?.read_git(&other, &a)?.candidate().reference()?, a);
+    db.reindex_git(&scope, &initial)?;
+    assert_eq!(db.read_git(&scope, &a)?.candidate().reference()?, a);
+    assert!(db.read_git(&scope, &b).is_err());
+    db.reindex_git(&scope, &next)?;
+    assert_eq!(db.read_git(&scope, &b)?.candidate().reference()?, b);
+    let legacy = db.reconcile(&scope, "unlinked", &first.components)?;
+    let base = db.legacy_catalog(&scope)?;
+    let key = serde_json::json!([w.tenant, "demo", scope]).to_string();
+    db.cutover(Cutover {
+        scope: &scope,
+        baseline: &base,
+        ledger_key: &key,
+        expected: None,
+        ledger: json!({"authority":"fixture"}),
+    })?;
+    assert!(!db.legacy_drift(&scope)?);
+    // Simulate a conflicting direct write with Git unavailable.
+    sql.execute("UPDATE agent360_component_versions SET descriptor=jsonb_set(descriptor,'{config}','{\"other\":true}'::jsonb) WHERE scope=$1",&[&scope]).unwrap();
+    assert!(open()?.legacy_drift(&scope)?);
+    assert_ne!(db.snapshot(&scope, None)?, Some(legacy));
+    assert_eq!(db.read_git(&scope, &a)?.candidate().reference()?, a);
+    assert!(sql.execute("INSERT INTO agent360_config_snapshots(scope,generation,release,revisions) VALUES($1,2,'old','{}')",&[&scope]).is_err());
     // Drop only this fixture's derived rows. Independent operational records
     // have their own recovery boundary and cannot be reconstructed from the artifact.
     use agent360_core::StateStore;

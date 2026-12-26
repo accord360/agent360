@@ -64,7 +64,7 @@ pub(super) fn insert(tx: &mut Transaction<'_>, ns: &str, verified: &Verified) ->
     let mut members = std::collections::BTreeMap::new();
     for (key, d) in &candidate.components {
         let existing=tx.query_opt("SELECT revision FROM agent360_component_versions
-            WHERE scope=$1 AND component=$2 AND origin='git' AND descriptor=$3::text::jsonb ORDER BY revision LIMIT 1",
+            WHERE scope=$1 AND component=$2 AND origin='git' AND descriptor=$3::text::jsonb ORDER BY revision DESC LIMIT 1",
             &[&ns,key,&serde_json::to_string(d).map_err(db)?]).map_err(db)?;
         let revision = match existing {
             Some(row) => row.get(0),
@@ -90,4 +90,20 @@ pub(super) fn insert(tx: &mut Transaction<'_>, ns: &str, verified: &Verified) ->
     .map_err(db)?;
     load(tx, ns, &reference)?.ok_or_else(drift)?;
     Ok(())
+}
+
+/// Never overwrite a historical descriptor shared with another snapshot.
+/// Append fresh versions and reconnect only this verified snapshot.
+pub(super) fn repair(tx: &mut Transaction<'_>, ns: &str, verified: &Verified) -> Result<()> {
+    let candidate = verified.candidate();
+    let r = candidate.reference()?;
+    if let Some(row)=tx.query_opt("SELECT generation FROM agent360_git_builds WHERE scope=$1 AND artifact=$2 AND manifest=$3",&[&ns,&r.build.artifact,&r.manifest]).map_err(db)? {
+        let generation:i64=row.get(0);
+        tx.execute("DELETE FROM agent360_git_builds WHERE scope=$1 AND artifact=$2",&[&ns,&r.build.artifact]).map_err(db)?;
+        tx.execute("DELETE FROM agent360_config_snapshots WHERE scope=$1 AND generation=$2",&[&ns,&generation]).map_err(db)?;
+        for descriptor in candidate.components.values(){
+            version(tx,ns,descriptor,&r.manifest,"git")?;
+        }
+    }
+    insert(tx, ns, verified)
 }

@@ -85,6 +85,10 @@ pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
         .route("/v1/admin/message-action", post(playground_action::<S>))
         .route("/v1/admin/playground", post(playground::<S>))
         .route("/v1/admin/capabilities", get(capabilities::<S>))
+        .route(
+            "/v1/admin/deployment",
+            get(deployment::<S>).post(activate::<S>),
+        )
         .route("/v1/admin/application", get(application::<S>))
         .route("/v1/admin/registry", get(registry::<S>))
         .route("/v1/admin/components", get(list::<S>))
@@ -167,8 +171,29 @@ async fn capabilities<S: RunStore + 'static>(
     let linked_project = linked() || state.app.git_linked();
     let durable = !linked_project && state.app.supports_publication();
     Ok(Json(
-        json!({"version":"v1","viewer":a.caller.id(),"read":true,"edit":durable&&a.edit,"preview":durable&&a.preview,"publish":durable&&a.publish,"traces":a.traces && a.components.is_none(),"execute":a.execute,"managed":false,"source_sync":false,"linked":linked_project,"source_author":linked_project && a.edit && a.preview && a.components.is_none(),"full_catalog":a.components.is_none()}),
+        json!({"version":"v1","reviewed_deployment":a.publish&&a.components.is_none()&&state.app.deployment_enabled(),"viewer":a.caller.id(),"read":true,"edit":durable&&a.edit,"preview":durable&&a.preview,"publish":durable&&a.publish,"traces":a.traces && a.components.is_none(),"execute":a.execute,"managed":false,"source_sync":false,"linked":linked_project,"source_author":linked_project && a.edit && a.preview && a.components.is_none(),"full_catalog":a.components.is_none()}),
     ))
+}
+async fn deployment<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+) -> Reply {
+    let a = access(&state, &headers)?;
+    if !a.publish || a.components.is_some() {
+        return Err(forbidden());
+    }
+    query(move || state.app.deployment(&a.caller, None)).await
+}
+async fn activate<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+    Json(ticket): Json<agent360_application::releases::publication::Confirmation>,
+) -> Reply {
+    let a = access(&state, &headers)?;
+    if !a.publish || a.components.is_some() {
+        return Err(forbidden());
+    }
+    query(move || state.app.deployment(&a.caller, Some(ticket))).await
 }
 async fn application<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,

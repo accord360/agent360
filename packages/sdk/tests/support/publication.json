@@ -1,0 +1,22 @@
+[
+  [
+    "agents/prompts/gtm.md",
+    null,
+    "Reviewed fixture\n"
+  ],
+  [
+    "settings/agent-defaults.json",
+    "\"gtm\": 4",
+    "\"gtm\": 8"
+  ],
+  [
+    "steps/internal_draft.rs",
+    "Internal draft ·",
+    "Reviewed draft ·"
+  ],
+  [
+    "workflows/discount_review.rs",
+    "unwrap_or_default() > 10",
+    "unwrap_or_default() > 5"
+  ]
+]

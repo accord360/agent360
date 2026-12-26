@@ -4,6 +4,7 @@ Initial Rust workspace for the platform described in [PRODUCT.md](PRODUCT.md).
 This is a compiling architectural scaffold, not the completed Phase 1 release.
 The product document remains the scope baseline.
 
+See [reviewed publication and migration](REVIEWED_PUBLICATION.md) for Git cutover and recovery.
 See [linked run inspection and rollback](RUN_RELEASES.md) for local evidence and reviewed release routing.
 
 ## Quick start

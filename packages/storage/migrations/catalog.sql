@@ -43,3 +43,22 @@ CREATE TABLE IF NOT EXISTS agent360_git_builds (
     UNIQUE(scope,generation),
     FOREIGN KEY(scope,generation) REFERENCES agent360_config_snapshots(scope,generation)
 );
+
+-- Installed only on the atomic first activation. Legacy binaries also use the
+-- scope advisory lock and must insert a snapshot or draft before committing.
+CREATE TABLE IF NOT EXISTS agent360_git_authority (
+    scope text PRIMARY KEY, ledger_key text NOT NULL UNIQUE, frozen_digest text NOT NULL
+);
+CREATE OR REPLACE FUNCTION agent360_guard_legacy_write() RETURNS trigger
+LANGUAGE plpgsql AS $guard$
+BEGIN
+    IF EXISTS (SELECT 1 FROM agent360_git_authority WHERE scope=NEW.scope) THEN
+        RAISE EXCEPTION 'linked settings require Git review';
+    END IF;
+    RETURN NEW;
+END
+$guard$;
+CREATE OR REPLACE TRIGGER agent360_guard_publication BEFORE INSERT ON agent360_config_snapshots
+FOR EACH ROW EXECUTE FUNCTION agent360_guard_legacy_write();
+CREATE OR REPLACE TRIGGER agent360_guard_draft BEFORE INSERT ON agent360_config_drafts
+FOR EACH ROW EXECUTE FUNCTION agent360_guard_legacy_write();

@@ -93,7 +93,7 @@ Join the first column to the family field in the CSV files. Each link points to 
 - [SDK notifications](../../openspec/changes/archive/2026-12-25-bind-notification-webhook-to-sdk/proposal.md) owns webhook registration. Channels reuse its authorized delivery boundary.
 - [Local Compose](../../openspec/changes/archive/2026-12-25-compose-studio-and-retire-examples/proposal.md) owns local startup. The operator change concerns application commands and editor behavior.
 - [Harness diagnostics](../../openspec/changes/archive/2026-12-25-diagnose-harness-runs/proposal.md) owns telemetry collection and run triage. Evaluations read authorized evidence and preserve uncertainty when it is missing.
-- [Reviewed Git projects](../../openspec/changes/publish-reviewed-git-projects/proposal.md) owns source review, provenance and activation. Deployment promotion consumes that identity across environments.
+- [Reviewed Git projects](../../openspec/changes/archive/2026-12-26-publish-reviewed-git-projects/proposal.md) owns source review, provenance and activation. Deployment promotion consumes that identity across environments.
 
 ## Evidence still needed
 

@@ -47,6 +47,18 @@ pub(crate) struct Resources {
     provision: bool,
 }
 impl Resources {
+    #[cfg(test)]
+    pub(crate) fn offline_for_publication(
+        services: &StorageServices,
+        provision: bool,
+    ) -> Result<Self> {
+        Self::bind(
+            services,
+            &Workspace::default(),
+            Renderer::Fixture,
+            provision,
+        )
+    }
     pub(crate) fn deployed(
         services: &StorageServices,
         workspace: &Workspace,
