@@ -11,6 +11,7 @@ import {
   type Trace,
 } from "../../api/runs";
 import "./Runs.css";
+import { RunRelease } from "./RunRelease";
 import { PinnedSettings } from "../source/SettingsComparison";
 import terms from "../../telemetry.json";
 const formatTime = (ms?: number | null) =>
@@ -469,6 +470,10 @@ export function Runs({
                     Trace {trace.trace_id ?? "unavailable"}
                   </small>
                 </details>
+                <RunRelease
+                  execution={trace.execution}
+                  repo={rights.checkout}
+                />
                 <PinnedSettings settings={trace.pinned_settings} />
                 {trace.stores && (
                   <small>

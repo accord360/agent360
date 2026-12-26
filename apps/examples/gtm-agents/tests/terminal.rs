@@ -34,6 +34,7 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
         let result = Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
             .args(args)
             .env("AGENT360_EXAMPLE_DB", &path)
+            .env("AGENT360_STUDIO_LINKED", "1")
             .env("AGENT360_EXAMPLE_MODEL_PROVIDER", "fixture")
             .env_remove("AGENT360_EXAMPLE_POSTGRES_HOST")
             .output()
@@ -67,6 +68,14 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
     let saved = invoke(&["start-cli", "inspect", "terminal-1"]);
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved["workflow"], "gtm-flow");
+    assert!(saved["execution"]["graph"]["nodes"]["generate-response"]["targets"]["step-definition/generate-response"].is_string());
+    assert_eq!(
+        saved["context"]["release_pin"]["artifact"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
     assert_eq!(saved["release"], "gtm-agents-demo-v3");
     let step = &saved["steps"]["main/1:generate-response"];
     assert_eq!(step["node"], "generate-response");

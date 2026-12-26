@@ -47,6 +47,18 @@ pub struct TablePair<P, C> {
 pub trait Related<P> {
     fn references(&self, parent: &P, operation: &str) -> bool;
 }
+// The operation key is independent of the release. Never reinterpret a pending
+// job under a different set of table, workspace or sandbox contracts.
+fn resource_contract(ctx: &Invocation) -> Result<Value> {
+    if ctx.release_pin.is_none() {
+        return Ok(Value::Null);
+    }
+    let resources = &ctx.release_graph.as_ref().ok_or_else(denied)?["resources"];
+    if resources.as_object().is_none_or(|v| v.is_empty()) {
+        return Err(denied());
+    }
+    Ok(Value::String(crate::git::digest(resources)?))
+}
 impl ProjectData {
     /// Adapters must already be scoped by the launcher. Also bind the exact
     /// application identity from the execution context for every operation.
@@ -186,6 +198,7 @@ impl<P: Serialize + DeserializeOwned, C: Serialize + DeserializeOwned + Related<
         let value = row.value;
         if value["identity"] != key
             || value["operation"] != op
+            || value["resources"] != resource_contract(ctx)?
             || !self
                 .versions()?
                 .1
@@ -215,6 +228,7 @@ impl<P: Serialize + DeserializeOwned, C: Serialize + DeserializeOwned + Related<
     ) -> Result<(P, C)> {
         self.data.check(DataAction::Insert, ctx)?;
         let key = self.key(ctx, op)?;
+        let resources = resource_contract(ctx)?;
         let hash = digest(&serde_json::to_string(input).map_err(|_| denied())?);
         if self.data.rows.load("project-data-v1", &key)?.is_none() {
             let (parent, child) = make()?;
@@ -222,7 +236,7 @@ impl<P: Serialize + DeserializeOwned, C: Serialize + DeserializeOwned + Related<
                 return Err(denied());
             }
             let value = json!({
-                "identity":key,"schema":self.schema,"operation":op,"input_digest":hash,
+                "identity":key,"resources":resources,"schema":self.schema,"operation":op,"input_digest":hash,
                 "rows":{(&self.parent.id):parent,(&self.child.id):child}
             });
             if value.to_string().len() > 131072 {
@@ -256,6 +270,7 @@ impl<P: Serialize + DeserializeOwned, C: Serialize + DeserializeOwned + Related<
         };
         let v = row.value;
         if v["identity"] != key
+            || v["resources"] != resource_contract(ctx)?
             || v["until"]
                 .as_u64()
                 .is_none_or(|until| until <= unix_time_ms())
@@ -284,7 +299,7 @@ impl<P: Serialize + DeserializeOwned, C: Serialize + DeserializeOwned + Related<
         if output.len() > 65536 || serde_json::from_str::<Value>(&output).is_err() {
             return Err(denied());
         }
-        let receipt = json!({"id":opaque_id(),"identity":key,"report":output,"until":unix_time_ms()+self.data.retention_ms});
+        let receipt = json!({"id":opaque_id(),"identity":key,"resources":resource_contract(ctx)?,"report":output,"until":unix_time_ms()+self.data.retention_ms});
         self.data.check(DataAction::Render, ctx)?;
         // Reconcile the durable winner even when the acknowledgement was lost.
         let _ack =

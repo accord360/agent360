@@ -65,6 +65,7 @@ impl RunStore for MemoryRunStore {
                 || !history_matches
                 || !next_matches
                 || run.schema_version != current.schema_version
+                || run.release_pin != current.release_pin
                 || run.input != current.input
             {
                 return Err(Error("stale or invalid run update".into()));
@@ -150,6 +151,7 @@ fn validate_update(current: &RunRecord, run: &RunRecord, sequence: u64) -> Resul
             .last()
             .is_some_and(|e| e.sequence == sequence + 1 && e.status == run.status)
         || run.schema_version != current.schema_version
+        || run.release_pin != current.release_pin
         || run.input != current.input
     {
         return Err(Error("stale or invalid run update".into()));

@@ -1,7 +1,10 @@
 //! Immutable, portable Git catalog records. Trust in a build comes from the
 //! host's independently verified reference, never the candidate database.
+pub mod checkout;
+mod pin;
 use super::{Descriptor, Manifest, Workspace};
 use crate::{Error, Result};
+pub use pin::{BuildState, Evidence, RunPin, executable_digest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,13 +49,29 @@ pub struct Build {
     pub artifact: String,
 }
 impl Build {
-    pub fn validate(&self) -> Result<()> {
-        if !relative(&self.repository)
-            || !relative(&self.application)
-            || !(self.root == "." || relative(&self.root))
-            || !(hex(&self.commit, 40) || hex(&self.commit, 64))
-            || !hex(&self.artifact, 64)
+    pub fn validate_project(
+        application: &str,
+        repository: &str,
+        root: &str,
+        commit: Option<&str>,
+    ) -> Result<()> {
+        if !relative(repository)
+            || !relative(application)
+            || !(root == "." || relative(root))
+            || commit.is_some_and(|id| !hex(id, 40) && !hex(id, 64))
         {
+            return Err(drift());
+        }
+        Ok(())
+    }
+    pub fn validate(&self) -> Result<()> {
+        Self::validate_project(
+            &self.application,
+            &self.repository,
+            &self.root,
+            Some(&self.commit),
+        )?;
+        if !hex(&self.artifact, 64) {
             return Err(drift());
         }
         Ok(())

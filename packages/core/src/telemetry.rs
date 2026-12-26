@@ -155,6 +155,7 @@ pub struct Signal {
     pub reason: Option<Reason>,
     pub started_ms: u64,
     pub run_id: Option<String>,
+    pub execution_id: Option<String>,
     pub trigger: Option<&'static str>,
     pub link: Option<TraceContext>,
     pub context: TraceContext,
@@ -186,6 +187,7 @@ pub fn install(sink: Arc<dyn TelemetrySink>) -> Result<(), Arc<dyn TelemetrySink
     SINK.set(sink)
 }
 pub struct Operation {
+    execution_id: Option<String>,
     reason: Option<Reason>,
     run_id: Option<String>,
     trigger: Option<&'static str>,
@@ -241,6 +243,7 @@ impl Operation {
             reason: None,
             started_ms: crate::unix_time_ms(),
             run_id: None,
+            execution_id: None,
             trigger: None,
             link: None,
             start: Instant::now(),
@@ -294,6 +297,9 @@ impl Operation {
         .instrument(self.span())
         .await
     }
+    pub fn execution(&mut self, pin: &crate::catalog::git::RunPin, run: &str) {
+        self.execution_id = pin.execution_id(run).ok();
+    }
     pub fn outcome(&mut self, outcome: &'static str) {
         self.outcome = outcome;
     }
@@ -314,6 +320,7 @@ impl Drop for Operation {
             reason: self.reason,
             started_ms: self.started_ms,
             run_id: self.run_id.take(),
+            execution_id: self.execution_id.take(),
             trigger: self.trigger,
             link: self.link.take(),
             context: self.context.clone(),

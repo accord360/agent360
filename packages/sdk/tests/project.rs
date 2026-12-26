@@ -606,6 +606,43 @@ fn build_id(tag: &str) -> agent360_sdk::git::Build {
         artifact: tag.repeat(64),
     }
 }
+// Reuse the same SDK project and test harness but link a second worker with
+// a distinct Rust crate identity. No modified executable or fake digest.
+fn second_worker() -> std::path::PathBuf {
+    let build = std::process::Command::new(env!("CARGO"))
+        .args([
+            "rustc",
+            "--offline",
+            "--locked",
+            "--test",
+            "project",
+            "--message-format=json",
+            "--",
+            "-C",
+            "metadata=agent360_fixture_b",
+        ])
+        .env_remove("AGENT360_TEST_POSTGRES")
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    String::from_utf8(build.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|v| {
+            if v["target"]["name"] == "project" {
+                v["executable"].as_str().map(std::path::PathBuf::from)
+            } else {
+                None
+            }
+        })
+        .unwrap()
+}
+
 #[test]
 #[ignore = "requires disposable AGENT360_TEST_POSTGRES"]
 fn git_settings_selection_recovery_and_drift() -> Result<()> {
@@ -615,6 +652,37 @@ fn git_settings_selection_recovery_and_drift() -> Result<()> {
         PostgresStore::connect_local(&std::env::var("AGENT360_TEST_POSTGRES").unwrap())
             .map(Arc::new)
     };
+    // Each immutable catalog build has a distinct real executable. The child
+    // only runs B, sharing the disposable database and the exact scoped records.
+    if let Ok(records) = std::env::var("AGENT360_TEST_RELEASE_B") {
+        let (prior, active): (Activation, Activation) = serde_json::from_str(&records).unwrap();
+        let p = portable("{}")?;
+        let mut cfg = p.config(open()?)?;
+        cfg.runtime.project_sources = Some(p.source_index()?);
+        let workspace = active.workspace.clone();
+        cfg.runtime.git_releases = Some(GitReleases {
+            active,
+            history: [(prior.generation, prior)].into(),
+            candidate: None,
+        });
+        cfg.runtime.call_ceilings.insert("helper".into(), 6);
+        let promoted = Application::from_config_in(cfg, workspace)?;
+        let run = promoted.run_workflow(
+            "measure-text",
+            "run-b",
+            json!("synthetic"),
+            Default::default(),
+        )?;
+        assert_eq!(
+            run.context.release_pin.unwrap().artifact,
+            executable_digest()?
+        );
+        assert_eq!(
+            promoted.reviewed_values("agent/helper")?["active"]["effective_limit"],
+            6
+        );
+        return Ok(());
+    }
     let db = open()?;
     let workspace = Workspace {
         project: agent360_core::telemetry::TraceContext::fresh().trace_id,
@@ -626,13 +694,40 @@ fn git_settings_selection_recovery_and_drift() -> Result<()> {
         ..workspace.clone()
     };
     let eight = portable("{}")?;
-    let second = eight.git_candidate(build_id("b"), eight.source_index()?)?;
+    let worker = second_worker();
+    let mut second_build = build_id("b");
+    {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+        let mut hash = Sha256::new();
+        let mut executable = fs::File::open(&worker).unwrap();
+        let mut buf = [0; 65536];
+        loop {
+            let count = std::io::Read::read(&mut executable, &mut buf).unwrap();
+            if count == 0 {
+                break;
+            }
+            hash.update(&buf[..count]);
+        }
+        second_build.artifact.clear();
+        for byte in hash.finalize() {
+            write!(second_build.artifact, "{byte:02x}").unwrap()
+        }
+    }
+    assert_ne!(second_build.artifact, executable_digest()?);
+    let second = eight.git_candidate(second_build, eight.source_index()?)?;
     let mut low = second.components["agent/helper"].config.clone();
     low["max_model_calls"] = json!(4);
     let four = portable(Box::leak(
         json!({"agent/helper":low}).to_string().into_boxed_str(),
     ))?;
-    let first = four.git_candidate(build_id("a"), four.source_index()?)?;
+    let first = four.git_candidate(
+        Build {
+            artifact: executable_digest()?,
+            ..build_id("a")
+        },
+        four.source_index()?,
+    )?;
     let (a, b) = (first.reference()?, second.reference()?);
     let configure = |p: &Project| {
         let mut config = p.config(open()?)?;
@@ -708,21 +803,20 @@ fn git_settings_selection_recovery_and_drift() -> Result<()> {
     assert_eq!(comparison["active"]["config"]["max_model_calls"], 4);
     assert_eq!(comparison["candidate"]["config"]["max_model_calls"], 8);
     assert!(launch(&eight, one.clone(), None, &[]).is_err());
-    let promoted = launch(&eight, two.clone(), None, std::slice::from_ref(&one))?;
-    let run_b = promoted
-        .run_workflow(
-            "measure-text",
-            "run-b",
-            json!("synthetic"),
-            Default::default(),
-        )?
-        .context
-        .config_generation
-        .unwrap();
-    assert_eq!(
-        promoted.reviewed_values("agent/helper")?["active"]["effective_limit"],
-        6
+    assert!(launch(&eight, two.clone(), None, std::slice::from_ref(&one)).is_err());
+    assert!(
+        std::process::Command::new(worker)
+            .args([
+                "--ignored",
+                "--exact",
+                "git_settings_selection_recovery_and_drift"
+            ])
+            .env("AGENT360_TEST_RELEASE_B", json!([one, two]).to_string())
+            .status()
+            .unwrap()
+            .success()
     );
+    let run_b = two.generation;
     let rolled = launch(&four, three, None, &[one, two])?;
     assert_eq!(
         rolled.graph_run("run-a")?.context.config_generation,

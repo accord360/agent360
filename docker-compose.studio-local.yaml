@@ -4,6 +4,7 @@ services:
   example-gtm-agents-harness:
     environment:
       AGENT360_STUDIO_LINKED: "1"
+      AGENT360_LOCAL_REPOSITORY: ${AGENT360_LOCAL_REPOSITORY:?Specify owner/repository}
   example-gtm-agents-studio-web:
     environment:
       AGENT360_LOCAL_WRITER: "1"

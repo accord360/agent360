@@ -59,6 +59,17 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
     )
     .with_default("120000");
     let selected_timeout = timeout.clone();
+    let repository = EnvField::new(
+        "AGENT360_LOCAL_REPOSITORY",
+        "Stable repository identity for linked GTM builds.",
+        |value| {
+            agent360_sdk::git::Build::validate_project(APPLICATION_KEY, value, ".", None)
+                .ok()
+                .map(|_| value.to_owned())
+        },
+    )
+    .with_default("accord360/agent360");
+    let selected_repository = repository.clone();
     let approval = EnvField::new(
         "AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL",
         "Require demo-owner approval before answering in the GTM workflow.",
@@ -126,6 +137,11 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
                 models,
             )?;
             config.runtime.run_timeout_ms = *settings.require(&selected_timeout)?;
+            config.runtime.local_source = Some(agent360_sdk::LocalSource {
+                repository: settings.require(&selected_repository)?.clone(),
+                root: "apps/examples/gtm-agents".into(),
+                evidence: agent360_sdk::git::Evidence::parse(env!("AGENT360_GIT_EVIDENCE")),
+            });
             Ok(())
         },
     )
@@ -156,6 +172,8 @@ pub(crate) fn definition() -> Result<ApplicationDefinition> {
         .selector("Model provider", &mode, Requirement::Optional)?;
     app.settings()
         .declare("Run control", &timeout, Requirement::Optional)?;
+    app.settings()
+        .declare("Project source", &repository, Requirement::Optional)?;
     let when_gemini = || Requirement::When {
         active: vec![GEMINI_PROFILE.into()],
         required: vec![GEMINI_PROFILE.into()],

@@ -521,6 +521,13 @@ mod tests {
         }
         assert!(sandbox.render(&ctx, &json!("a".repeat(80))).is_err());
         assert!(sandbox.render(&ctx, &json!("a".repeat(36))).is_err());
+        let mut expired = sandbox.render(&ctx, &json!({"value":42}))?;
+        expired.grant = Grant::issue(&expired.id, unix_time_ms() + 20, &["read"])?;
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        assert!(expired.read(&ctx).is_err());
+        let fresh = sandbox.render(&ctx, &json!({"value":42}))?;
+        assert_ne!(fresh.reference(&ctx)?, expired.id);
+        assert!(expired.read(&ctx).is_err());
         report.grant.revoke();
         assert!(report.read(&ctx).is_err());
         Ok(())

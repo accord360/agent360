@@ -4,6 +4,8 @@ Initial Rust workspace for the platform described in [PRODUCT.md](PRODUCT.md).
 This is a compiling architectural scaffold, not the completed Phase 1 release.
 The product document remains the scope baseline.
 
+See [linked run inspection and rollback](RUN_RELEASES.md) for local evidence and reviewed release routing.
+
 ## Quick start
 
 Use a stable Rust toolchain supporting edition 2024 (verified with Rust 1.98.1).

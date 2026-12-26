@@ -86,6 +86,13 @@ impl<S: RunStore> Application<'_, S> {
         self.authorize(caller, crate::Operation::InspectRun(id.into()))?;
         let run = self.graph_run(id)?;
         let root = self.graph_run(run.context.control_root.as_deref().unwrap_or(id))?;
+        if run.context.release_pin != root.context.release_pin
+            || run.context.release_pin.as_ref().is_some_and(|pin| {
+                pin.workspace != self.workspace || pin.application != self.application_name()
+            })
+        {
+            return Err(Error("run not found in caller scope".into()));
+        }
         if root.context.caller != caller.id() && !self.settings.operators.contains(caller.id()) {
             return Err(Error("run not found in caller scope".into()));
         }
@@ -304,13 +311,18 @@ impl<S: RunStore> Application<'_, S> {
         let mut results = vec![];
         for (key, saved) in self.state()?.list(&self.retry_scope())? {
             let intent: ChildRetry = decode(saved.value)?;
-            if !intent.finished {
+            if !intent.finished
+                && self.graph_run(&intent.parent)?.context.release_pin.as_ref()
+                    == self.serving_release()
+            {
                 results.push(self.complete_retry(&key, saved.revision, intent)?);
             }
         }
         for plan in self.plans()? {
             let parent = self.graph_run(&plan.parent)?;
-            if self.root_active(&parent)? {
+            if parent.context.release_pin.as_ref() != self.serving_release()
+                || self.root_active(&parent)?
+            {
                 continue;
             }
             if terminal(parent.status)
@@ -423,6 +435,7 @@ impl<S: RunStore> Application<'_, S> {
             .lock()
             .map_err(|_| Error("fan-out recovery lock poisoned".into()))?;
         let parent_run = self.inspect_run(parent, caller)?;
+        self.check_saved_release(&parent_run)?;
         self.plans()?
             .into_iter()
             .find(|p| p.parent == parent && p.items.iter().any(|c| c.id == child))

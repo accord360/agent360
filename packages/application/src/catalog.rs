@@ -1,5 +1,8 @@
 //! Studio discovery is a projection of the validated runtime registry.
 mod build;
+mod identity;
+mod inspection;
+pub use identity::LocalSource;
 mod selection;
 use crate::{Application, ChatSurface, Trigger, VerifiedCaller};
 use agent360_core::{
@@ -1028,6 +1031,7 @@ impl<S: RunStore> Application<'_, S> {
             .and_then(|v| serde_json::from_value(v.value).ok());
         let mut detail = run_summary(&run, true);
         detail["events"] = json!(run.events);
+        detail["execution"] = self.release_detail(&run, caller);
         detail["controls"] = json!(control_summary(&run));
         detail["messaging"] = json!(
             self.workflow_at(&run.workflow, &run.release, run.context.explicit_reply)

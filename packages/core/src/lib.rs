@@ -71,6 +71,8 @@ pub struct RunEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_pin: Option<catalog::git::RunPin>,
     pub schema_version: u32,
     pub id: String,
     pub status: RunStatus,

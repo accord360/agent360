@@ -1,4 +1,5 @@
-import type { Trace } from "../src/api/runs";
+import { RunRelease } from "../src/components/runs/RunRelease";
+import type { Trace, Execution } from "../src/api/runs";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Waterfall, matches, summary } from "../src/components/runs/Runs";
@@ -73,4 +74,83 @@ test("service metrics distinguish no activity, outages and observed outcomes", (
   );
   for (const value of ["Last 5 minutes", "model", "failure", "1.2", "45 ms"])
     expect(html).toContain(value);
+});
+test("run release separates retained revisions, deployment and checkout", () => {
+  const execution: Execution = {
+    status: "recorded",
+    active: { release_id: "new", generation: 2, commit: "b".repeat(40) },
+    recorded: {
+      release_id: "old",
+      generation: 1,
+      application: "gtm",
+      workspace: {
+        tenant: "local",
+        project: "gtm",
+        environment: "development",
+      },
+      repository: "org/mono",
+      root: ".",
+      artifact: "exe",
+      manifest: "original",
+      settings: "defaults",
+      configuration: "effective",
+      reviewed: false,
+      evidence: {
+        commit: "a".repeat(40),
+        state: { dirty: { staged: true, unstaged: false, untracked: true } },
+      },
+    },
+    graph: {
+      workflow: "workflow/gtm",
+      revision: "v1",
+      nodes: {
+        reply: {
+          placement: "gtm/reply",
+          revision: "first",
+          targets: {
+            "step-definition/reply": "shared",
+            "agent/gtm": "version",
+          },
+          inline: false,
+        },
+      },
+      resources: { "table/leads": "schema" },
+    },
+    sources: { "step-definition/reply": ["src/original.rs"] },
+  };
+  const repo = {
+    repository: "org/mono",
+    directory: ".",
+    branch: "main",
+    commit: "c".repeat(40),
+    identity: "test",
+    changes: [],
+    paths: {},
+    writable: false,
+    target: "main",
+  };
+  const html = renderToStaticMarkup(
+    <RunRelease execution={execution} repo={repo} />,
+  );
+  for (const fact of [
+    "dirty · staged, untracked",
+    "Pending source changes",
+    "Historical",
+    "gtm/reply",
+    "step-definition/reply",
+    "agent/gtm",
+    "table/leads",
+    "src/original.rs",
+    "effective",
+    repo.commit,
+  ])
+    expect(html).toContain(fact);
+  const hidden = renderToStaticMarkup(
+    <RunRelease execution={{ ...execution, sources: null }} />,
+  );
+  expect(hidden).not.toContain("src/original.rs");
+  expect(hidden).toContain("Historical source paths unavailable");
+  expect(renderToStaticMarkup(<RunRelease />)).toContain(
+    "Recorded release unknown",
+  );
 });

@@ -64,7 +64,7 @@ mod message_agent;
 pub use message_agent::MessageAgent;
 mod catalog;
 pub use agent360_core::catalog::{CatalogStore, Descriptor, Draft, Snapshot, Workspace, git};
-pub use catalog::{GitReleases, public_contract};
+pub use catalog::{GitReleases, LocalSource, public_contract};
 
 mod sources;
 pub use sources::{

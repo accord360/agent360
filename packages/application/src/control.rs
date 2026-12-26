@@ -5,6 +5,7 @@ use agent360_runtime::graph::GraphRun;
 
 impl<S: RunStore> Application<'_, S> {
     pub(crate) fn prepare_control(&self, id: &str, context: &mut Invocation) -> Result<()> {
+        let mut resuming = false;
         if !id.is_empty()
             && let Some(store) = self.runtime.store().state_store()
             && let Some(saved) =
@@ -14,9 +15,32 @@ impl<S: RunStore> Application<'_, S> {
                 serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
             context.deadline_unix_ms =
                 earliest(context.deadline_unix_ms, saved.context.deadline_unix_ms);
+            if self.git_linked() && !saved.context.caller.is_empty() {
+                self.authorize(
+                    &VerifiedCaller::new(&saved.context.caller)?,
+                    crate::Operation::ResumeRun(id.to_owned()),
+                )?;
+            }
+            resuming = true;
+            context.release_pin = saved.context.release_pin;
             context.config_generation = saved.context.config_generation;
             context.control_root = saved.context.control_root;
         }
+        if self.git_linked() && !resuming && !id.is_empty() {
+            if let Some(parent) = &context.parent_run {
+                let saved = self.graph_run(parent)?;
+                if saved.context.caller != context.caller
+                    || saved.context.release_pin != context.release_pin
+                {
+                    return Err(crate::git::drift());
+                }
+                context.control_root = saved.context.control_root;
+                resuming = true;
+            } else {
+                context.control_root = None;
+            }
+        }
+        self.admit_release(id, context, resuming)?;
         self.pin(context)?;
         if context.control_root.is_none() {
             context.control_root = Some(id.into());

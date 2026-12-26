@@ -38,7 +38,34 @@ fn digest(bytes: impl AsRef<[u8]>) -> String {
     }
     result
 }
+#[path = "../../../packages/core/src/catalog/git/checkout.rs"]
+mod checkout;
 fn main() {
+    let root = Path::new("../../..");
+    let inputs = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "packages",
+        "apps/examples/gtm-agents",
+        ".cargo",
+        "rust-toolchain.toml",
+        "agent360.workspace.json",
+    ];
+    for input in
+        inputs
+            .iter()
+            .copied()
+            .chain([".git/HEAD", ".git/index", ".git/refs", ".git/packed-refs"])
+    {
+        let path = root.join(input);
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    println!(
+        "cargo:rustc-env=AGENT360_GIT_EVIDENCE={}",
+        checkout::capture(root, &inputs)
+    );
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=studio.bindings.json");
     for old in ["src/agent-defaults.json", "src/studio.json"] {

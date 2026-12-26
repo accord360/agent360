@@ -11,6 +11,10 @@ use std::sync::Arc;
 pub struct RuntimeSettings {
     /// Source-only development checkout or host-verified release selection.
     pub linked_sources: bool,
+    pub local_source: Option<crate::LocalSource>,
+    /// Non-secret environment binding version supplied by the deployment host.
+    pub binding_revision: Option<String>,
+    pub release_host: Option<Arc<dyn crate::releases::ReleaseHost>>,
     pub git_releases: Option<crate::GitReleases>,
     /// Authored budgets retained when a provider is built with a stricter limit.
     pub declared_call_limits: std::collections::BTreeMap<String, usize>,
@@ -38,6 +42,9 @@ impl Default for RuntimeSettings {
     fn default() -> Self {
         Self {
             linked_sources: false,
+            local_source: None,
+            binding_revision: None,
+            release_host: None,
             git_releases: None,
             declared_call_limits: Default::default(),
             call_ceilings: Default::default(),
@@ -305,6 +312,8 @@ impl<'a, S: RunStore> Application<'a, S> {
         }
         app.validate()?;
         app.reconcile_catalog()?;
+        app.initialize_release()?;
+        app.index_graphs()?;
         app.persist_triggered_workflows()?;
         Ok(app)
     }
@@ -313,6 +322,9 @@ impl<'a, S: RunStore> Application<'a, S> {
         self.settings.storage_durable.map(|durable|serde_json::json!({"durable":durable,"ready_tables":self.settings.ready_tables}))
     }
     pub fn configure(&mut self, mut settings: RuntimeSettings) -> Result<()> {
+        if self.serving.is_some() {
+            return Err(crate::git::drift());
+        }
         if settings.application.trim().is_empty() || settings.release.trim().is_empty() {
             return Err(Error("application/release must not be blank".into()));
         }
@@ -561,6 +573,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         {
             return Err(Error("nested workflow cycle/depth limit".into()));
         }
+        self.bind_graph(key, &mut context);
         context.workflow_stack.push(key.into());
         context.durable = true;
         context.application = self.settings.application.clone();
@@ -615,6 +628,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         {
             return Err(Error("nested workflow cycle/depth limit".into()));
         }
+        self.bind_graph(key, &mut context);
         context.workflow_stack.push(key.into());
         context.application = self.settings.application.clone();
         context.durable = false;
@@ -654,6 +668,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         {
             return Err(Error("nested workflow cycle/depth limit".into()));
         }
+        self.bind_graph(key, &mut context);
         context.workflow_stack.push(key.into());
         context.application = self.settings.application.clone();
         context.run_id = id.into();
@@ -739,7 +754,10 @@ impl<'a, S: RunStore> Application<'a, S> {
         for (id, state) in store.list(&format!("execution:{}", self.settings.application))? {
             let run: GraphRun =
                 serde_json::from_value(state.value).map_err(|e| Error(e.to_string()))?;
-            if self.root_active(&run)? || self.is_fanout_child(&run)? {
+            if run.context.release_pin.as_ref() != self.serving_release()
+                || self.root_active(&run)?
+                || self.is_fanout_child(&run)?
+            {
                 continue;
             }
             if self.ready_for_recovery(&run)? {
@@ -798,6 +816,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         )?;
         let user = self.ensure_user(operator)?;
         let run = self.graph_run(id)?;
+        self.check_saved_release(&run)?;
         if self
             .workflow_at(&run.workflow, &run.release, run.context.explicit_reply)?
             .version
@@ -854,6 +873,7 @@ impl<'a, S: RunStore> Application<'a, S> {
         )?;
         // A saved decision makes the run eligible for background recovery.
         self.authorize(verified_reviewer, crate::Operation::ResumeRun(id.into()))?;
+        self.check_saved_release(&self.graph_run(id)?)?;
         let user = self.ensure_user(verified_reviewer)?;
         agent360_runtime::graph::decide_as(
             store,

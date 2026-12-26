@@ -1,4 +1,6 @@
 use super::*;
+#[path = "release.rs"]
+mod release;
 use crate::constants::{DEMO_OWNER, GTM_FLOW, GTM_WEBHOOK, HR_FLOW};
 use agent360_sdk::MemoryRunStore;
 use agent360_sdk::StorageServices;
@@ -243,7 +245,9 @@ fn configuration(store: Arc<MemoryRunStore>, require_approval: bool) -> Result<L
 use serde_json::json;
 #[test]
 fn for_each_calls_real_follow_up_with_distinct_child_ids() -> Result<()> {
-    let app = Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
+    let mut cfg = configuration(Arc::new(MemoryRunStore::default()), false)?;
+    cfg.runtime.linked_sources = true;
+    let app = Application::from_config(cfg)?;
     let run = app.run_workflow(
         "batch-follow-up",
         "batch",
@@ -256,6 +260,7 @@ fn for_each_calls_real_follow_up_with_distinct_child_ids() -> Result<()> {
         assert!(output[i]["output"].as_str().unwrap().contains(text));
         let child = app.graph_run(&format!("batch/main/0:reviews/item:{i}/0:plan-review"))?;
         assert_eq!(child.status, RunStatus::Succeeded);
+        assert_eq!(child.context.release_pin, run.context.release_pin);
     }
     Ok(())
 }
