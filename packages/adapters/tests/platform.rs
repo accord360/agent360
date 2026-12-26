@@ -2332,6 +2332,7 @@ async fn fanout_api_and_cli_enforce_operator_scope_and_retry_one_child() {
     ));
     let mut c = config(store, Arc::new(Provider::default()));
     c.runtime.operators.insert("http-caller".into());
+    c.runtime.linked_sources = true;
     c.delivery_sinks.push(("fixture".into(), sink.clone()));
     let send = Node {
         id: "send".into(),
@@ -2438,6 +2439,19 @@ async fn fanout_api_and_cli_enforce_operator_scope_and_retry_one_child() {
     let parent_trace = app.studio_trace(&operator, "api-batch").unwrap().0.unwrap();
     let (child_trace, metadata) = app.studio_trace(&operator, child).unwrap();
     assert_eq!(metadata["parent"], "api-batch");
+    let response = router
+        .clone()
+        .oneshot(request("GET", "/v1/runs/api-batch", "Bearer fixture"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let document: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 100000).await.unwrap()).unwrap();
+    assert!(metadata["execution"]["recorded"]["configuration"].is_string());
+    assert_eq!(
+        document["execution"]["recorded"],
+        metadata["execution"]["recorded"]
+    );
     assert_eq!(child_trace.unwrap().trace_id, parent_trace.trace_id);
     assert_eq!(
         router

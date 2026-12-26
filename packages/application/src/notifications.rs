@@ -342,7 +342,9 @@ impl<S: RunStore> Application<'_, S> {
                 continue;
             }
             let run = self.graph_run(&parts.0)?;
-            if self.root_active(&run)? {
+            if run.context.release_pin.as_ref() != self.serving_release()
+                || self.root_active(&run)?
+            {
                 continue;
             }
             let Some(plan) = state.load(
@@ -352,6 +354,7 @@ impl<S: RunStore> Application<'_, S> {
             else {
                 continue;
             };
+            self.check_saved_release(&run)?;
             let mut record: crate::DeliveryRecord = decode(saved.value)?;
             let request = DeliveryRequest {
                 content: plan.value["target"].clone(),

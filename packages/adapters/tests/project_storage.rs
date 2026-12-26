@@ -175,6 +175,7 @@ fn scoped_restart(pg: Option<(&str, &str)>) -> Result<()> {
                     catalog.reconcile(&scope, &release, &Default::default())?;
                 }
                 runs.create(RunRecord {
+                    release_pin: None,
                     schema_version: SCHEMA_VERSION,
                     id: "same".into(),
                     input: release.clone(),

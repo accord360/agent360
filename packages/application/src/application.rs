@@ -101,6 +101,8 @@ pub struct Application<'a, S> {
     pub(crate) notification_routes: BTreeMap<String, crate::notifications::NotificationRoute>,
     pub(crate) fanout_lock: std::sync::Mutex<()>,
     pub(crate) authorizer: Option<std::sync::Arc<dyn crate::Authorizer>>,
+    pub(crate) release_graphs: BTreeMap<String, serde_json::Value>,
+    pub(crate) serving: Option<crate::git::RunPin>,
     pub(crate) settings: crate::RuntimeSettings,
     pub(crate) surfaces: BTreeMap<String, crate::ChatSurface>,
     pub(crate) triggers: BTreeMap<String, crate::Trigger>,
@@ -135,6 +137,8 @@ impl<'a, S: RunStore> Application<'a, S> {
             fanout_lock: Default::default(),
             notification_routes: BTreeMap::new(),
             authorizer: None,
+            serving: None,
+            release_graphs: Default::default(),
             settings: crate::RuntimeSettings::default(),
             surfaces: BTreeMap::new(),
             triggers: BTreeMap::new(),
@@ -314,7 +318,7 @@ impl<'a, S: RunStore> Application<'a, S> {
     /// Records retain the current schema and do not yet persist the component key.
     pub fn run(&self, key: &str, run_id: &str, input: &str) -> Result<RunRecord> {
         let mut context = agent360_core::Invocation::default();
-        self.prepare_control("", &mut context)?;
+        self.prepare_control(run_id, &mut context)?;
         self.runtime
             .run_with_context(run_id, &self.get(key)?, input, context)
     }

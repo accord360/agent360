@@ -205,6 +205,8 @@ pub struct MemoryEntry {
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     #[serde(default)]
+    release_pin: Option<crate::git::RunPin>,
+    #[serde(default)]
     shared_reply: Option<bool>,
     #[serde(default)]
     trace: Option<telemetry::TraceContext>,
@@ -754,8 +756,11 @@ impl<S: RunStore> Application<'_, S> {
             serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?
         } else {
             let mut context = Invocation::default();
+            let run_id = telemetry::TraceContext::fresh().trace_id;
+            self.admit_release(&run_id, &mut context, false)?;
             self.pin(&mut context)?;
             let candidate = Receipt {
+                release_pin: context.release_pin,
                 shared_reply: match (&target, &event.surface, &event.thread) {
                     (Some(agent), Some(surface), Some(thread)) => Some(
                         self.shared_policy
@@ -775,7 +780,7 @@ impl<S: RunStore> Application<'_, S> {
                     .version
                     .clone(),
                 release: self.settings.release.clone(),
-                run_id: telemetry::TraceContext::fresh().trace_id,
+                run_id,
                 conversation: conversation.clone(),
                 input: (triggered_workflow.translate)(event.payload.clone())?,
                 payload: event.payload.clone(),
@@ -798,6 +803,12 @@ impl<S: RunStore> Application<'_, S> {
                 }
             }
         };
+        let mut admitted = Invocation {
+            release_pin: receipt.release_pin.clone(),
+            config_generation: receipt.generation,
+            ..Default::default()
+        };
+        self.admit_release(&receipt.run_id, &mut admitted, true)?;
         // Only the persisted receipt can select a prior release's trigger destination.
         let triggered_workflow = if target.is_none() {
             self.retired_hooks
@@ -872,6 +883,7 @@ impl<S: RunStore> Application<'_, S> {
             reply_thread: reply.and(event.thread.clone()),
             content_stream: content_stream && reply.is_some(),
             config_generation: receipt.generation,
+            release_pin: admitted.release_pin,
             triggered_workflow_id: Some(
                 self.triggered_identity_at(triggered_workflow, &receipt.release)?,
             ),

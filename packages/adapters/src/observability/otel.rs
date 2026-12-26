@@ -254,6 +254,14 @@ impl Export {
             labels.push(KeyValue::new(attribute::RUN_ID, id.clone()));
             log.add_attribute(attribute::RUN_ID, id.clone());
         }
+        if let Some(id) = s
+            .execution_id
+            .as_ref()
+            .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            labels.push(KeyValue::new(attribute::EXECUTION_ID, id.clone()));
+            log.add_attribute(attribute::EXECUTION_ID, id.clone());
+        }
         self.logger.emit(log);
         let parent = s
             .parent_span_id
@@ -298,6 +306,7 @@ mod retention_tests {
                     reason: None,
                     started_ms,
                     run_id: None,
+                    execution_id: None,
                     trigger: None,
                     link: None,
                     context: TraceContext::fresh(),

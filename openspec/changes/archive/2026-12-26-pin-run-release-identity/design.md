@@ -2,7 +2,7 @@
 
 ## Context
 
-The [release module](../../../packages/application/src/releases.rs) and [release fixtures](../../../packages/sdk/tests/releases.rs) cover host-supplied artifact selection and metadata. A release label alone cannot identify what ran.
+The [release module](../../../../packages/application/src/releases.rs) and [release fixtures](../../../../packages/sdk/tests/releases.rs) cover host-supplied artifact selection and metadata. A release label alone cannot identify what ran.
 
 ## Goals / Non-Goals
 

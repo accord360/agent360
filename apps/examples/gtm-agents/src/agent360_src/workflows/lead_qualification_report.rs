@@ -607,6 +607,113 @@ mod tests {
     }
 
     #[test]
+    fn release_report_recovers_only_with_the_original_contract() -> Result<()> {
+        use agent360_sdk::{Application, StateStore};
+        use std::sync::atomic::AtomicBool;
+        let store = Arc::new(MemoryRunStore::default());
+        let revoked = Arc::new(AtomicBool::new(false));
+        let open = |change: Option<&str>| {
+            let services = StorageServices::shared(store.clone(), false);
+            let mut resources =
+                Resources::bind(&services, &Workspace::default(), Renderer::Fixture, true)?;
+            let block = revoked.clone();
+            resources.data = ProjectData::new(
+                store.clone(),
+                store.clone(),
+                APPLICATION_KEY,
+                60_000,
+                Arc::new(move |action, c| {
+                    if action == DataAction::Migrate {
+                        return c.caller == "deployment";
+                    }
+                    !block.load(Ordering::SeqCst) && operator(c).is_ok()
+                }),
+            )?;
+            let project = crate::agent360_src::project::declare_bound(
+                &Models::Fixture,
+                false,
+                true,
+                Some(resources),
+            )?;
+            let mut cfg = project.config(store.clone())?;
+            let mut sources = project.source_index()?;
+            if let Some(key) = change {
+                let resource = sources.resources.get_mut(key).unwrap();
+                resource.version += 1;
+                resource.schema["properties"]["revision"] = json!({"const":2});
+            }
+            cfg.runtime.project_sources = Some(sources);
+            cfg.runtime.linked_sources = true;
+            Application::from_config(cfg)
+        };
+        let app = open(None)?;
+        let owner = VerifiedCaller::new(DEMO_OWNER)?;
+        let ctx = Invocation {
+            caller: DEMO_OWNER.into(),
+            user_id: Some(app.ensure_user(&owner)?.user_id),
+            ..Default::default()
+        };
+        let reports = |app: &Application<'_, Arc<MemoryRunStore>>| {
+            let node = &app.workflow(ID).unwrap().nodes["qualify-and-record"];
+            (&*node.task as &dyn Any)
+                .downcast_ref::<RecordAssessment>()
+                .unwrap()
+                .0
+                .clone()
+        };
+        let original = reports(&app);
+        original.fail_next_render.store(true, Ordering::Relaxed);
+        let failed = app.run_workflow(ID, "paused", synthetic(), ctx.clone())?;
+        assert_eq!(failed.status, RunStatus::Failed);
+        assert_eq!(original.qualifications.load(Ordering::Relaxed), 1);
+        let evidence = app.studio_trace(&owner, "paused")?.1["execution"].clone();
+        assert_eq!(evidence["graph"]["resources"].as_object().unwrap().len(), 4);
+        let saved = store.list("project-data-v1")?.remove(0).1.value;
+        drop(app);
+        for key in [
+            "table/lead_qualifications",
+            "sandbox/report-builder",
+            "workspace/lead-reports",
+        ] {
+            let newer = open(Some(key))?;
+            assert!(newer.resume_workflow("paused").is_err());
+            let other = newer.run_workflow(ID, key, synthetic(), ctx.clone())?;
+            assert_eq!(other.status, RunStatus::Failed);
+            assert_ne!(
+                other.context.release_graph.unwrap()["resources"][key],
+                evidence["graph"]["resources"][key]
+            );
+            assert_eq!(reports(&newer).qualifications.load(Ordering::Relaxed), 0);
+            assert_eq!(
+                newer.studio_trace(&owner, "paused")?.1["execution"]["graph"],
+                evidence["graph"]
+            );
+        }
+        let old = open(None)?;
+        revoked.store(true, Ordering::SeqCst);
+        assert_eq!(old.resume_workflow("paused")?.status, RunStatus::Failed);
+        assert!(store.list("project-artifacts-v1")?.is_empty());
+        revoked.store(false, Ordering::SeqCst);
+        reports(&old).lose_ack.store(true, Ordering::Relaxed);
+        assert_eq!(old.resume_workflow("paused")?.status, RunStatus::Failed);
+        let receipt = store.list("project-artifacts-v1")?.remove(0).1.value;
+        let restored = open(None)?;
+        let done = restored.resume_workflow("paused")?;
+        assert_eq!(done.status, RunStatus::Succeeded, "{:?}", done.error);
+        assert_eq!(done.context.release_pin, failed.context.release_pin);
+        assert_eq!(done.output.unwrap()["artifact_id"], receipt["id"]);
+        assert_eq!(reports(&restored).qualifications.load(Ordering::Relaxed), 0);
+        for (scope, value) in [
+            ("project-data-v1", saved),
+            ("project-artifacts-v1", receipt),
+        ] {
+            let entries = store.list(scope)?;
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].1.value, value);
+        }
+        Ok(())
+    }
+    #[test]
     fn report_retry_reuses_the_scoped_assessment_and_artifact() -> Result<()> {
         let (host, reports, ctx) = fixture()?;
         let app = host.application();

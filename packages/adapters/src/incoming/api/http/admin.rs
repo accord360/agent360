@@ -179,7 +179,7 @@ async fn application<S: RunStore + 'static>(
         let s=state.app.snapshot(None)?;
         let sources=if viewer.components.is_none(){state.app.source_manifest()?}else{None};
         let storage=sources.as_ref().and_then(|_|state.app.storage_readiness());
-        Ok(json!({"sources":sources,"storage":storage,"application":state.app.application_name(),"build":option_env!("AGENT360_BUILD_DIGEST"),"workspace":state.app.workspace(),"release":s.release,"generation":s.generation}))
+        Ok(json!({"serving":sources.as_ref().and_then(|_|state.app.serving_release()),"sources":sources,"storage":storage,"application":state.app.application_name(),"build":option_env!("AGENT360_BUILD_DIGEST"),"workspace":state.app.workspace(),"release":s.release,"generation":s.generation}))
     }).await
 }
 #[derive(Deserialize, Default)]
@@ -826,10 +826,10 @@ async fn trace<S: RunStore + 'static>(
             .unwrap_or_default();
         signals.sort_by_key(|s| s.started_ms);
         result["trace_id"] = json!(ctx.map(|c| c.trace_id));
-        if let Some(generation)=result["generation"].as_i64() {
+        if result["execution"]["recorded"]["reviewed"]==true && let Some(generation)=result["generation"].as_i64() {
             result["pinned_settings"]=state.app.pinned_settings(generation).unwrap_or_else(|_|json!({"unavailable":true}));
         }
-        if let Some(generation) = result["generation"].as_i64()
+        if (!state.app.git_linked() || result["execution"]["recorded"]["release_id"].as_str().is_some_and(|id|state.app.serving_release().is_some_and(|p| p.release_id==id))) && let Some(generation) = result["generation"].as_i64()
             && let Ok(snapshot) = state.app.snapshot(Some(generation))
         {
             let workflow = result["workflow"].as_str().unwrap_or_default();
@@ -1054,6 +1054,7 @@ fn retained_measurements_group_only_bounded_dimensions() {
         reason: None,
         started_ms: 0,
         run_id: Some("private-run".into()),
+        execution_id: None,
         trigger: None,
         link: None,
         context: TraceContext::fresh(),

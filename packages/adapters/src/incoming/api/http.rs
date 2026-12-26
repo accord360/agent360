@@ -230,7 +230,19 @@ fn router_with_connections<S: RunStore + 'static>(
         .route("/v1/metrics", axum::routing::get(metrics::<S>))
         .route(
             constants::HEALTH_ROUTE,
-            axum::routing::get(|| async { Json(json!({"status":"ok"})) }),
+            axum::routing::get(|State(state): State<HttpState<S>>| async move {
+                if matches!(
+                    crate::observability::spawn_blocking(move || state.app.release_ready()).await,
+                    Ok(Ok(()))
+                ) {
+                    (StatusCode::OK, Json(json!({"status":"ok"})))
+                } else {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"status":"unavailable"})),
+                    )
+                }
+            }),
         )
         .route(
             constants::SLACK_MANIFEST_ROUTE,
@@ -883,14 +895,15 @@ async fn inspect<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-) -> std::result::Result<Json<agent360_application::GraphRun>, ApiError> {
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let caller = state
         .identity
         .verify(&headers)
         .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
-    let run = crate::observability::spawn_blocking(move || state.app.inspect_run(&id, &caller))
-        .await
-        .map_err(|_| Error("inspection worker failed".into()))??;
+    let run =
+        crate::observability::spawn_blocking(move || state.app.inspect_document(&id, &caller))
+            .await
+            .map_err(|_| Error("inspection worker failed".into()))??;
     Ok(Json(run))
 }
 

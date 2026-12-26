@@ -45,9 +45,12 @@ impl<S: RunStore> Application<'_, S> {
         {
             return Err(drift());
         }
-        let index = self
-            .persistent_catalog()?
-            .read_git(&self.scope()?, reference)?;
+        let index = if let Some(host) = &self.settings.release_host {
+            host.catalog(self.workspace(), reference)?
+        } else {
+            self.persistent_catalog()?
+                .read_git(&self.scope()?, reference)?
+        };
         if index.candidate().reference()? != *reference {
             return Err(drift());
         }

@@ -26,7 +26,11 @@ impl<S: RunStore> Runtime<S> {
         mut context: agent360_core::Invocation,
     ) -> Result<RunRecord> {
         let mut signal = agent360_core::telemetry::Operation::start(agent360_core::telemetry::RUN);
+        if let Some(pin) = &context.release_pin {
+            signal.execution(pin, id);
+        }
         let mut run = RunRecord {
+            release_pin: context.release_pin.clone(),
             schema_version: SCHEMA_VERSION,
             id: id.into(),
             status: RunStatus::Queued,

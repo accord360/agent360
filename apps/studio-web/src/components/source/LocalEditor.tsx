@@ -16,6 +16,7 @@ import type {
 } from "../../api/checkout";
 import { Instructions } from "../agents/Instructions";
 import { Changes } from "./SourceEditor";
+import { CheckoutStatus } from "../runs/RunRelease";
 import "./LocalEditor.css";
 
 export function Repository({
@@ -65,7 +66,17 @@ export function Repository({
         <code title={app.build ?? undefined}>
           {app.build?.slice(0, 12) ?? "unknown"}
         </code>{" "}
-        · Deployed Git revision unavailable
+        ·{" "}
+        <CheckoutStatus
+          state={app.serving?.evidence.state}
+          repo={repo}
+          commit={
+            app.serving?.repository === repo.repository &&
+            app.serving.root === repo.directory
+              ? app.serving.evidence.commit
+              : null
+          }
+        />
       </div>
       {repo.changes.length > 0 && (
         <details>

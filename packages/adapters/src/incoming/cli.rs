@@ -312,7 +312,7 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                         return Err(Error("inspect requires a workflow run ID".into()));
                     }
                     let run = app
-                        .inspect_run(&arguments[1], &config.caller)
+                        .inspect_document(&arguments[1], &config.caller)
                         .map_err(|error| {
                             if parsed.json {
                                 println!(

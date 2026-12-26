@@ -3,6 +3,7 @@
     "AGENT_ID": "agent360.agent.id",
     "DURATION_SECONDS": "duration_seconds",
     "ERROR_TYPE": "error.type",
+    "EXECUTION_ID": "agent360.execution.id",
     "INPUT_TOKENS": "gen_ai.usage.input_tokens",
     "MODEL": "gen_ai.request.model",
     "OUTPUT_TOKENS": "gen_ai.usage.output_tokens",

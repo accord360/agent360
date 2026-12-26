@@ -352,6 +352,9 @@ pub fn run_graph(
         parent
     };
     let mut trace = telemetry::Operation::continue_from(telemetry::WORKFLOW, &parent);
+    if let Some(pin) = &context.release_pin {
+        trace.execution(pin, id);
+    }
     let _context = trace.enter_context();
     let plan = graph.compile()?;
     graph.input.validate(&input)?;
@@ -365,6 +368,8 @@ pub fn run_graph(
             || run.workflow != graph.id
             || run.version != graph.version
             || run.release != release
+            || run.context.release_pin != context.release_pin
+            || run.context.release_graph != context.release_graph
             || run.input != input
             || run.context.caller != context.caller
             || run.context.user_id != context.user_id
@@ -1199,6 +1204,8 @@ pub fn enqueue_graph(
             || run.plan.as_ref().is_some_and(|p| p != &plan)
             || run.version != graph.version
             || run.release != release
+            || run.context.release_pin != context.release_pin
+            || run.context.release_graph != context.release_graph
             || run.input != input
             || run.context.caller != context.caller
             || run.context.conversation != context.conversation

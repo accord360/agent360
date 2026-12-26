@@ -86,6 +86,10 @@ pub struct Invocation {
     pub step_parameters: std::collections::BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_generation: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_pin: Option<crate::catalog::git::RunPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_graph: Option<serde_json::Value>,
     #[serde(skip)]
     pub model_override: Option<crate::catalog::ModelOverride>,
     #[serde(skip)]

@@ -157,3 +157,12 @@
     max-height: 320px;
   }
 }
+.run-release dl > div {
+  display: grid;
+  grid-template-columns: minmax(7em, 30%) minmax(0, 1fr);
+  gap: 12px;
+  padding: 5px 0;
+}
+.run-release dd {
+  margin: 0;
+}

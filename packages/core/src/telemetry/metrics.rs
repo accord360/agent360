@@ -206,6 +206,7 @@ mod tests {
             reason: None,
             started_ms: 0,
             run_id: None,
+            execution_id: None,
             trigger: None,
             link: None,
             context: TraceContext::fresh(),

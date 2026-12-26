@@ -31,7 +31,57 @@ type Span = {
   started_ms: number;
   duration_seconds: number;
 };
+export type ReleasePin = {
+  workspace: { tenant: string; project: string; environment: string };
+  application: string;
+  release_id: string;
+  generation: number;
+  reviewed: boolean;
+  repository: string | null;
+  root: string | null;
+  evidence: {
+    commit: string | null;
+    state:
+      | "clean"
+      | "unknown"
+      | { dirty: Record<"staged" | "unstaged" | "untracked", boolean> };
+  };
+  manifest: string;
+  artifact: string;
+  settings: string;
+  configuration: string;
+};
+export type Execution =
+  | { status: "unknown" }
+  | {
+      status: "recorded";
+      recorded: ReleasePin;
+      execution_id?: string;
+      active: {
+        release_id: string;
+        generation: number;
+        worker?: "local" | "retained" | "blocked" | "ready";
+        state?: ReleasePin["evidence"]["state"];
+        commit: string | null;
+      } | null;
+      graph: {
+        workflow: string;
+        revision: string;
+        resources: Record<string, string>;
+        nodes: Record<
+          string,
+          {
+            placement: string;
+            revision: string;
+            inline: boolean;
+            targets: Record<string, string>;
+          }
+        >;
+      } | null;
+      sources: Record<string, string[]> | null;
+    };
 export type Trace = Run & {
+  execution?: Execution;
   pinned_settings?:
     | { commit: string; settings: string; limits: Record<string, number> }
     | { unavailable: true }

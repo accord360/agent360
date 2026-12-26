@@ -1,5 +1,7 @@
 //! Host-verified immutable artifact references and portable local routing.
+mod reviewed;
 use agent360_core::{Error, Result, StateStore, unix_time_ms};
+pub use reviewed::{Prepared, ProjectEnvironment, ReleaseHost, Reviewed};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
