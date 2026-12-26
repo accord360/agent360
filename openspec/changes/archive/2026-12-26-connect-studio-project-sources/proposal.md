@@ -28,4 +28,4 @@ None. Existing harness-only connections remain available.
 
 Studio connection UI and gateway, trusted local resolver, hosted provider adapters, scoped connection metadata, CLI selection, documentation and provider contract tests. No repository mutation or release activation is part of this change.
 
-**Depends on** — [Workspace selection and storage](../2026-12-25-scope-workspace-project-storage/proposal.md). The preceding local edit milestone can use a preconfigured checkout. [Remote Git reviews](../../submit-studio-git-reviews/proposal.md) consumes an authorized binding and owns remote writes.
+**Depends on** — [Workspace selection and storage](../2026-12-25-scope-workspace-project-storage/proposal.md). The preceding local edit milestone can use a preconfigured checkout. [Remote Git reviews](../2026-12-26-submit-studio-git-reviews/proposal.md) consumes an authorized binding and owns remote writes.

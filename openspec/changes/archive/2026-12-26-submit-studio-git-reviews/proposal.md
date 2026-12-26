@@ -25,4 +25,4 @@ None. Existing behavior remains available to unlinked applications.
 
 Studio review state, server-side Git adapters, delivery checks and managed contract tests.
 
-**Depends on** — [Studio project connections](../archive/2026-12-26-connect-studio-project-sources/proposal.md)
+**Depends on** — [Studio project connections](../2026-12-26-connect-studio-project-sources/proposal.md)
