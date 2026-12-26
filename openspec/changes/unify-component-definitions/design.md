@@ -48,6 +48,10 @@ A definition key is scoped by application and kind, stable local name and immuta
 
 Compile and validate in a temporary graph before exposing any entry. Use the existing project catalog and component edges for immutable revision membership and a reverse index. Project the same graph into scoped SDK queries, CLI JSON and paginated private admin reads. Enforce visibility before filtering and counting. Separate source permission from discovery and never return code, credentials or instructions from a list. Resolve historic keys against the pinned release. Preserve unknown legacy provenance.
 
+### Reusable trigger presets
+
+Expose project.agent(name), project.workflow(name), project.tool(name) and project.mcp_server(name) plus plural collection methods. Preserve existing application accessors and use typed project-scoped references for checked bindings. Keep internal snapshots for authorized contextual discovery. Functions, steps, skills, Connected Apps and qualified operations belong in relevant owner APIs and settings. Expose message presets only in channel and event wiring. Retain individual step and route identities only on usage edges and in authorized diagnostics. A keyed lookup never promotes a placement. Respect visibility on both endpoints and the route itself.
+
 ## Risks / Trade-offs
 
 - Identity collision across old and new registrations → map known identities explicitly and reject conflicts with a repair location.
@@ -59,7 +63,7 @@ Ship additive descriptors and read endpoints first. Adapt existing registrations
 
 ## Delivery order and ownership
 
-This is one review series. Each proposal has its own examples, migrations and acceptance tests. Read the [registry proposal](proposal.md) first. Names in the designs illustrate proposed Rust interfaces.
+This is one review series. Each proposal has its own examples, migrations and acceptance tests. Read the [project API proposal](proposal.md) first. Names in the designs illustrate proposed Rust interfaces.
 
 | Order | Change | Depends on | Outcome |
 | --- | --- | --- | --- |
@@ -109,3 +113,5 @@ Numbers refer to the delivery order above. Each check ties an observable result 
 ## Follow-ups beyond these changes
 
 Track visual workflow execution and isolated tool laboratories, deeper MCP transport and processor management, workspace and sandbox management, datasets, scorers, experiments, monitoring, and expanded review and release UX separately. These proposals preserve the existing runtime, test and release paths. Their coverage does not certify broad Mastra parity or ship live connectors for every named app.
+
+Borrow live components from the owning project or application. Preserve provider, graph, handler and server dispatch behind the typed API. Discovery exposes safe projections only. Tools and reusable step bodies can be selected as either role. Graph transitions remain local. Reject foreign handles even if a second project has the same name for a component.

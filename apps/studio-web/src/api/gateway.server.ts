@@ -353,6 +353,30 @@ export async function execute(
           };
         result = await call(input.action, input.config);
         break;
+      case "definitions": {
+        const params = new URLSearchParams({ limit: "75" });
+        if (input.key) params.set("key", input.key);
+        if (typeof input.config?.cursor === "string")
+          params.set("cursor", input.config.cursor);
+        result = await call("definitions?" + params);
+        break;
+      }
+      case "services":
+        result = await call("services");
+        break;
+      case "service-preview": {
+        const rights = await call("capabilities");
+        if (
+          !input.config ||
+          !rights.edit ||
+          !rights.preview ||
+          !rights.publish ||
+          !rights.full_catalog
+        )
+          return { status: 403, error: "Access review unavailable." };
+        result = await call("services", input.config);
+        break;
+      }
       case "managed": {
         const rights = await call("capabilities");
         if (

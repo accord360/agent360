@@ -3,16 +3,16 @@
 ## ADDED Requirements
 
 ### Requirement: Discover reusable definitions by task
-Studio SHALL replace Advanced with a Registry organized around finding, evaluating and reusing definitions. It SHALL show understandable labels, purpose, contracts, effects, authorized where-used relationships and appropriate actions. Routine views SHALL exclude generic inventory counts, source paths, internal keys and Git panels.
+Studio SHALL support discovery and reuse directly in Agents, Workflows, Tools and MCP Servers without an Advanced or Registry page. It SHALL show understandable labels, purpose, contracts, effects, authorized where-used relationships and appropriate actions. Routine views SHALL exclude generic inventory counts, source paths, internal keys and Git panels.
 
 #### Scenario: Find a qualification workflow
-- **WHEN** an editor searches for qualification from Registry or the GTM tool picker
+- **WHEN** an editor searches for qualification from Workflows or the GTM tool picker
 - **THEN** one eligible workflow provides a summary, input and result, dependencies and links to its GTM tool and lead intake placements
 - **AND** the editor can inspect each placement separately and navigate to permitted executions without confusing them with definitions
 
 #### Scenario: Prevent a renamed inventory
 - **WHEN** a project has many mapped settings, models, continuations, surfaces and policies
-- **THEN** neither Advanced nor a generic inventory replaces the everyday navigation and Registry does not show technical category counts, file paths or raw IDs
+- **THEN** no Advanced, Registry or generic inventory destination appears and everyday views exclude technical category counts, file paths and raw IDs
 - **AND** authorized technical discovery, Git connection, source review, deployment and rollback remain reachable from Project Settings
 
 #### Scenario: Respect limited access
@@ -85,10 +85,18 @@ Studio SHALL support keyboard, screen reader and responsive use in both themes, 
 - **WHEN** a repository revision changes during editing or a session loses access
 - **THEN** the editor prevents stale submission, offers permitted recovery and clears disallowed detail and cached responses
 
+### Requirement: Browse reusable trigger definitions
+Studio SHALL present reusable event presets in channel wiring and route settings under Workflows.
+
+#### Scenario: Reuse a message preset
+- **WHEN** a developer selects Slack Message once and binds it to two agent workflows
+- **THEN** channel wiring shows one preset with two authorized usage links, while the route settings remain separate
+- **AND** selecting the preset alone neither activates ingress nor authorizes a call
+
 ## MODIFIED Requirements
 
 ### Requirement: Navigate Studio by task
-Studio SHALL make Agents, Workflows, Tools and Runs & traces directly accessible alongside Dashboard. It SHALL keep project and environment visible, offer Registry for reusable definitions, group technical diagnostics under Project Settings → Diagnostic catalog and present settings at the relevant agent, tool or workflow. It SHALL preserve authorized deep links and scoped selection across refresh, Back and Forward.
+Studio SHALL make Agents, Workflows, Tools and Runs & traces directly accessible alongside Dashboard. It SHALL keep project and environment visible, offer MCP Servers and contextual reuse in the named collections, group technical diagnostics under Project Settings → Diagnostic catalog and present settings at the relevant agent, tool or workflow. It SHALL preserve authorized deep links and scoped selection across refresh, Back and Forward.
 
 #### Scenario: Find the GTM agent without technical clutter
 - **WHEN** the authorized project includes one continuation, two memory policies, model definitions and mapped source files

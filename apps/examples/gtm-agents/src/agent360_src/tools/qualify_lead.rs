@@ -13,13 +13,13 @@ pub(crate) struct LeadInput {
     pub(crate) monthly_budget_usd: u32,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[schemars(crate = "agent360_sdk::schema")]
 pub(crate) struct Qualification {
     company: String,
     estimated_monthly_usd: u64,
     qualified: bool,
-    next_step: &'static str,
+    next_step: String,
 }
 
 /// Assess team size and budget using example seat pricing.
@@ -41,7 +41,8 @@ pub(crate) fn qualify_lead(lead: LeadInput) -> Result<Qualification> {
             "Prepare an internal demo agenda"
         } else {
             "Review team size and budget"
-        },
+        }
+        .into(),
     })
 }
 

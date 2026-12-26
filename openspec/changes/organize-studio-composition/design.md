@@ -14,7 +14,7 @@
 
 ### Keep creation and operation central
 
-Keep Dashboard, Agents, Workflows, Tools and Runs & traces prominent. Add Registry as a focused search and reuse destination, with human names, purpose, compatibility and a Where used panel. Include a contextual picker in the relevant editor. Prefer useful empty examples over a cloud of internal categories. Use Project Settings for Connected Apps, MCP Servers, Git, deployments and an on-demand Diagnostic catalog. Preserve existing authorized source, review, rollback and mapping details there.
+Keep Dashboard, Agents, Workflows, Tools and Runs & traces prominent. Add MCP Servers as a peer of Agents, Workflows and Tools. Place search, purpose, compatibility and Where used in those collections without a Registry destination. Include a contextual picker in the relevant editor. Prefer useful empty examples over a cloud of internal categories. Use Project Settings for Connected Apps, Git, deployments and an on-demand Diagnostic catalog. Preserve existing authorized source, review, rollback and mapping details there.
 
 ### Separate definition and placement
 
@@ -37,6 +37,10 @@ Use typed routes, redirects and URL search state in `src/navigation.ts` and the 
 ### Measure task completion
 
 Benchmark [Mastra Studio](https://mastra.ai/docs/studio/overview) using a pinned fixture and the same synthetic tasks where supported. Record versions, viewport, theme, screenshots, elapsed time, clicks, errors, keyboard results and a 0 blocked / 1 assisted / 2 independent score per task. Compare discovery, reuse, locating usages and diagnosing access. Score Agent360-specific paths separately, recording unavailable reference tasks honestly. Require independent completion of Agent360 tasks, no technical clutter on primary screens and zero unauthorized actions. Link evidence from the Studio acceptance guide before claiming parity.
+
+### Reusable trigger presets
+
+Show reusable event presets within channel wiring. Show each authorized route in Where used and open its settings under Workflows. Keep technical registrations under Project Settings.
 
 ## Risks / Trade-offs
 

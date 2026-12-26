@@ -28,12 +28,14 @@ import { AgentTools } from "./agents/AgentTools";
 import { AgentSurfaces } from "./agents/AgentSurfaces";
 import { AgentVersions } from "./agents/AgentVersions";
 import { Instructions } from "./agents/Instructions";
-import { Collection, KindIcon, label } from "./Collection";
+import { Collection, KindIcon, friendlyName, label } from "./Collection";
 import { RegisteredSettings } from "./RegisteredSettings";
 import { ComponentTest } from "./shared/ComponentTest";
 import { SchemaField } from "./shared/SchemaField";
 import { LocalEditor, Repository, SourcePicker } from "./source/LocalEditor";
 import { SettingsComparison } from "./source/SettingsComparison";
+import { Composition } from "./composition/Composition";
+import { AccessPanel } from "./composition/Access";
 import { Source } from "./source/Source";
 import { Sync } from "./source/Sync";
 import { address, category, useSession, type DraftReview } from "./Studio";
@@ -169,16 +171,10 @@ export function CatalogPage() {
             Back to {selectedGroup.title}
           </Button>
         ) : (
-          <h1>
-            {selectedGroup.title}
-            <span aria-hidden="true" className="collection-count">
-              {items(group).length}
-            </span>
-          </h1>
+          <h1>{selectedGroup.title}</h1>
         )}
-        <small>Generation {app.generation}</small>
       </div>
-      {selected && tab !== "Playground" && tab !== "Chat" && (
+      {selected && tab === "Source" && (
         <Repository
           rights={rights}
           app={app}
@@ -253,12 +249,7 @@ export function CatalogPage() {
                     {c.config.internal ? "Internal" : "Surface-enabled"} ·{" "}
                   </small>
                 )}
-                <small>
-                  {binding?.caption ??
-                    (displayName === name ? c.kind : name) +
-                      " · " +
-                      app.release}
-                </small>
+                <small>{binding?.caption ?? c.kind}</small>
               </div>
               {binding?.destination && (
                 <Button
@@ -287,12 +278,12 @@ export function CatalogPage() {
             </header>
             <div className="tabs">
               {(binding
-                ? ["Settings", "Graph"]
+                ? ["Settings", "Graph", "Access"]
                 : c.kind === "trigger"
                   ? ["Settings"]
                   : [
                       "Settings",
-                      ...(c.kind === "workflow" ? ["Graph"] : []),
+                      ...(c.kind === "workflow" ? ["Graph", "Access"] : []),
                       "Test",
                       ...(c.kind === "agent" &&
                       c.config.internal !== true &&
@@ -322,7 +313,11 @@ export function CatalogPage() {
                   {t === "Tools" && <Wrench size={14} />}
                   {t === "Surfaces" && <Radio size={14} />}
                   {t === "References" && <Network size={14} />}
-                  {t === "Chat" ? "Live chat" : t}
+                  {t === "Chat"
+                    ? "Live chat"
+                    : t === "References"
+                      ? "Where used"
+                      : t}
                 </RegistryButton>
               ))}
             </div>
@@ -372,6 +367,15 @@ export function CatalogPage() {
               )}
             {tab === "Settings" && detail.reviewed && (
               <SettingsComparison detail={detail} />
+            )}
+            {((c.kind === "agent" && tab === "Tools") ||
+              (!binding && c.kind === "workflow" && tab === "Graph")) && (
+              <RegistryButton
+                variant="outline"
+                onClick={() => visitTab("References")}
+              >
+                Explore reusable {c.kind === "agent" ? "tools" : "steps"}
+              </RegistryButton>
             )}
             {c.kind === "agent" && tab === "Tools" && (
               <AgentTools
@@ -608,7 +612,7 @@ export function CatalogPage() {
                     })}
                   {!Object.keys(draft).length && (
                     <p>
-                      Registered by the application. See References for
+                      Registered by the application. See Where used for
                       connected components.
                     </p>
                   )}
@@ -849,9 +853,20 @@ export function CatalogPage() {
                 ))}
               </>
             )}
+            {tab === "Access" && (
+              <AccessPanel
+                workflow={
+                  binding?.destination?.slice("workflow/".length) ?? c.id
+                }
+                trigger={binding?.trigger?.slice("trigger/".length)}
+              />
+            )}
             {tab === "References" && (
               <>
-                {!references.length && <p>No linked components.</p>}
+                {["workflow", "agent", "tool"].includes(c.kind) && (
+                  <Composition key={selected} />
+                )}
+                {!!references.length && <h3>Related settings</h3>}
                 {references.map((k) => (
                   <RegistryButton
                     variant="ghost"
@@ -859,7 +874,8 @@ export function CatalogPage() {
                     className="item"
                     onClick={() => navigate(category(k), k)}
                   >
-                    {label(k)}
+                    {components.find((i) => i.key === k)?.name ??
+                      friendlyName(k.slice(k.indexOf("/") + 1))}
                     <ChevronRight size={15} />
                   </RegistryButton>
                 ))}

@@ -173,7 +173,7 @@ export function Collection({
       ]
         .join(" ")
         .toLowerCase()
-        .includes(search.trim().toLowerCase()),
+        .includes(search.trim().toLowerCase().replace("qualification","qualif")),
   );
   const key = (i: Item) => (sort === "id" ? i.id : i.name || label(i.id));
   results.sort(

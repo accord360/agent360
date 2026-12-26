@@ -63,7 +63,7 @@ export async function triggeredWorkflows(
       caption: [
         kind,
         agent?.name ?? agent?.id,
-        trigger.id + " → " + workflow.id,
+        title(trigger.id) + " → " + title(workflow.id),
       ]
         .filter(Boolean)
         .join(" · "),
@@ -87,9 +87,10 @@ export function graphForTrigger(graph: Graph, trigger?: Item): Graph {
     entries: [
       entry ?? {
         name: trigger.id,
-        kind: trigger.triggerKind === "message" || trigger.triggerKind === "cron"
-          ? trigger.triggerKind
-          : "webhook",
+        kind:
+          trigger.triggerKind === "message" || trigger.triggerKind === "cron"
+            ? trigger.triggerKind
+            : "webhook",
         url: trigger.url,
         auth: trigger.auth,
       },

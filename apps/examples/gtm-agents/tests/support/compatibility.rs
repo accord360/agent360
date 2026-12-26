@@ -105,7 +105,7 @@ fn positional_checkpoint_resumes_with_named_agent_step() -> Result<()> {
         );
         app.decide(run_id, answer, &owner, true)?;
         let resumed = app.resume_workflow(run_id)?;
-        assert_eq!(resumed.status, RunStatus::Succeeded);
+        assert_eq!(resumed.status, RunStatus::Succeeded, "{:?}", resumed.error);
         assert!(resumed.output.unwrap().as_str().unwrap().contains("300"));
         let entry = "main/0:gtm-flow";
         assert_eq!(

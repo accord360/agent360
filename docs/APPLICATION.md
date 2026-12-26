@@ -317,3 +317,17 @@ contracts, API/CLI inspection, fixture commands and single-process limits.
 [Conversation notifications](NOTIFICATIONS.md) now add explicit existing/new
 recipient destinations, live Slack transport binding, webhook fan-out and
 replyable canonical history. No recurring live digest schedule is enabled.
+
+## Registry discovery
+
+Use the trusted CLI command `definitions '{"limit":20}'` or authenticated
+`GET /v1/admin/definitions?limit=20`. Supply the returned cursor for the next page.
+With `key`, the page lists placements. Choose `direction=incoming` for where-used
+or `direction=outgoing` for dependencies. A retained snapshot ID opens the pinned
+inventory in the same workspace. Changing visibility, selection or release invalidates
+a cursor. The discovery route never includes source paths or grants execution.
+
+The legacy registry and its exact keys are unchanged. The project projection adds
+explicit functions, app integrations, skills, server-qualified operations, steps and
+placements. Existing agents, workflows and tool contracts retain their names.
+Unidentified legacy items stay separate. Source review remains a separate permission.

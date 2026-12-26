@@ -468,3 +468,39 @@ fn registry_exposes_only_structural_tool_metadata() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn direct_and_registered_function_share_logic_and_preserve_identity() -> Result<()> {
+    use agent360_sdk::{DefinitionRef, Function, Occurrence, UseRef, UseRole};
+    let f = Function::new("double", "Double a positive number", double);
+    assert_eq!(f.call(Request { value: 4 })?.doubled, 8);
+    let (alias, tool) = f.as_tool("twice");
+    assert_eq!(tool.invoke(json!({"value":4}))?, json!({"doubled":8}));
+    assert!(tool.invoke(json!({"value":0})).is_err());
+    let reference = |key: &str| DefinitionRef {
+        application: "starter".into(),
+        key: key.into(),
+        revision: "v1".into(),
+    };
+    let binding = UseRef {
+        owner: reference("agent/reader"),
+        target: reference("function/double"),
+        placement: alias,
+        role: UseRole::Tool,
+        revision: "1".into(),
+    };
+    let mut call = Occurrence {
+        release: "r1".into(),
+        root: "r".into(),
+        parent: "p".into(),
+        binding,
+        invocation: "first".into(),
+        attempt: 1,
+    };
+    let key = call.effect_key()?;
+    call.attempt += 1;
+    assert_eq!(call.effect_key()?, key);
+    call.invocation = "second".into();
+    assert_ne!(call.effect_key()?, key);
+    Ok(())
+}

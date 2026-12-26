@@ -205,6 +205,8 @@ pub struct MemoryEntry {
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     #[serde(default)]
+    service_pin: Option<crate::services::Pin>,
+    #[serde(default)]
     release_pin: Option<crate::git::RunPin>,
     #[serde(default)]
     shared_reply: Option<bool>,
@@ -760,6 +762,7 @@ impl<S: RunStore> Application<'_, S> {
             self.admit_release(&run_id, &mut context, false)?;
             self.pin(&mut context)?;
             let candidate = Receipt {
+                service_pin: self.service_admission(triggered_workflow, caller, &event)?,
                 release_pin: context.release_pin,
                 shared_reply: match (&target, &event.surface, &event.thread) {
                     (Some(agent), Some(surface), Some(thread)) => Some(
@@ -864,7 +867,16 @@ impl<S: RunStore> Application<'_, S> {
             !initial,
         );
         let _context = signal.enter_context();
-        let canonical_user = self.ensure_user(caller)?;
+        if let Some(p) = &receipt.service_pin {
+            self.retain_service_pin(&receipt.run_id, p)?;
+        }
+        let execution_caller = VerifiedCaller::new(
+            receipt
+                .service_pin
+                .as_ref()
+                .map_or(caller.id(), |p| p.subject.as_str()),
+        )?;
+        let canonical_user = self.ensure_user(&execution_caller)?;
 
         let reply = crate::messaging::reply_kind(graph);
         let messaging = graph
@@ -892,7 +904,8 @@ impl<S: RunStore> Application<'_, S> {
             user_id: Some(canonical_user.user_id.clone()),
             trace: Some(signal.context()),
             application: self.settings.application.clone(),
-            caller: caller.id.clone(),
+            caller: execution_caller.id.clone(),
+            service_revision: receipt.service_pin.as_ref().map(|p| p.revision.clone()),
             conversation: conversation.clone(),
             addressed_agent: target.clone(),
             run_id: receipt.run_id.clone(),
@@ -1340,6 +1353,16 @@ impl<S: RunStore> Application<'_, S> {
         self.prepare_control("", &mut traced)?;
         traced.check_control()?;
         self.effective_agent(key, &mut traced)?;
+        if let Some(schema) = &traced.requested_result {
+            crate::agent_schema::compile("requested output", schema)?;
+            if traced
+                .model_override
+                .as_ref()
+                .is_some_and(|m| !m.output_schema.is_null() && m.output_schema != *schema)
+            {
+                return Err(Error("agent output contract conflict".into()));
+            }
+        }
         if let Some(settings) = &traced.model_override {
             crate::agent_schema::validate("input", &settings.input_schema, input)?;
         }
@@ -1358,7 +1381,9 @@ impl<S: RunStore> Application<'_, S> {
         let selected = self.selected_context(key, input, context)?;
         let result = match &policy.strategy {
             AgentStrategy::DefaultLoop => {
-                let report = component.executor.execute_report(&selected, context);
+                let report = component
+                    .executor
+                    .execute_in(&selected, context, Some(self));
                 if let Some(id) = &context.conversation
                     && policy.tool_history.enabled
                 {
@@ -1452,6 +1477,9 @@ impl<S: RunStore> Application<'_, S> {
         };
         if let Some(settings) = &context.model_override {
             crate::agent_schema::validate("output", &settings.output_schema, &result)?;
+        }
+        if let Some(schema) = &context.requested_result {
+            crate::agent_schema::validate("requested output", schema, &result)?;
         }
         if let Some(id) = &context.conversation {
             let caller = VerifiedCaller::new(context.caller.clone())?;

@@ -10,6 +10,10 @@ Teams repeatedly write wrappers for summaries, extraction, replies and approved 
 - Cover summarization and extraction agents, typed extraction into a supplied schema, group notification, reply, recall and scoped workspace operations.
 - Route every selected entry through the custom component validation, permission and receipt paths. Installation and listing have no effects. No preset can supply a shared connection or inherit one from a caller. Registering definitions never activates an integration, starts a server, connects an account or grants access.
 
+- Make GTM's project.rs the auditable selection point for each SDK preset and project-local definition. No implicit selection by workflow scan or macro expansion.
+
+- Include an opt-in SDK Slack Message channel event preset alongside built-in Reply.
+
 ## Capabilities
 
 ### New Capabilities

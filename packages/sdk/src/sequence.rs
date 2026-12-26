@@ -246,6 +246,9 @@ impl StepDefinition {
     }
 }
 impl GraphTask for StepDefinition {
+    fn binding(&self) -> Option<&agent360_core::composition::BindingContract> {
+        self.task.binding()
+    }
     fn parameter_limits(&self) -> std::collections::BTreeMap<String, u64> {
         self.task.parameter_limits()
     }
@@ -308,5 +311,26 @@ impl<I> TypedStep<I, Reply> {
     pub fn mode(mut self, mode: Mode) -> Self {
         self.configure_message(|task| task.mode = mode);
         self
+    }
+}
+
+impl<I, O: DeserializeOwned> TypedStep<I, O> {
+    pub(crate) fn bound(id: &str, body: impl GraphTask + 'static, effect: Effect) -> Self {
+        Self {
+            signature: PhantomData,
+            node: Node {
+                id: id.into(),
+                version: "1".into(),
+                input: Input::Root,
+                output: Contract::typed::<O>(),
+                next: Transition::End,
+                effect,
+                reviewer: None,
+                task: Arc::new(body),
+            },
+        }
+    }
+    pub fn into_node(self) -> Node {
+        self.node
     }
 }

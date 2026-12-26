@@ -224,18 +224,16 @@ export function Dashboard({
     flows = byKind("workflow"),
     tools = byKind("tool");
   const stats = [
-    { name: "Agents", icon: Bot, count: agents.length },
-    { name: "Workflows", icon: Workflow, count: flows.length },
-    { name: "Tools", icon: Wrench, count: tools.length },
+    { name: "Agents", icon: Bot },
+    { name: "Workflows", icon: Workflow },
+    { name: "Tools", icon: Wrench },
   ];
   return (
     <div className="workbench dashboard">
       <div className="section-title">
         <div>
           <h1>Dashboard</h1>
-          <small>
-            {app.release} · Generation {app.generation}
-          </small>
+          <small>{friendlyName(app.application)}</small>
         </div>
         {rights.execute && agents.some((a) => !a.internal) && (
           <Button
@@ -247,16 +245,13 @@ export function Dashboard({
         )}
       </div>
       <div className="catalog-stats">
-        {stats.map(({ name, icon: Icon, count }) => (
+        {stats.map(({ name, icon: Icon }) => (
           <Card key={name}>
             <RegistryButton variant="ghost" onClick={() => browse(name)}>
               <span className="kind-icon">
                 <Icon />
               </span>
-              <span>
-                {name}
-                <strong>{count}</strong>
-              </span>
+              <span>{name}</span>
               <ArrowUpRight />
             </RegistryButton>
           </Card>
@@ -285,7 +280,7 @@ export function Dashboard({
                     <span className="agent-monogram" aria-hidden="true">
                       {a.id.slice(0, 2).toUpperCase()}
                     </span>
-                    <span>{a.name || label(a.id)}</span>
+                    <span>{a.name || friendlyName(a.id)}</span>
                   </RegistryButton>
                   {rights.execute && !a.internal && (
                     <Button

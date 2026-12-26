@@ -29,6 +29,21 @@ struct RegisteredAgent<'a> {
     tools: Vec<&'a dyn Tool>,
 }
 impl Executor for RegisteredAgent<'_> {
+    fn execute_in(
+        &self,
+        input: &str,
+        context: &agent360_core::Invocation,
+        host: Option<&dyn agent360_core::StepHost>,
+    ) -> agent360_core::ExecutionReport {
+        crate::model_loop::execute_report_in(
+            &self.agent,
+            self.provider,
+            &self.tools,
+            input,
+            context,
+            host,
+        )
+    }
     fn tool_contracts(&self) -> Vec<(agent360_core::ToolDefinition, Option<serde_json::Value>)> {
         self.tools
             .iter()
@@ -78,6 +93,7 @@ impl Executor for RegisteredAgent<'_> {
 /// namespace. `Agent.name` is descriptive; the registered key controls lookup.
 /// This is a synchronous local host, not an HTTP server or durable worker.
 pub struct Application<'a, S> {
+    pub(crate) composition_pin: Option<String>,
     pub(crate) workspace: crate::Workspace,
     pub(crate) converters: BTreeMap<String, std::sync::Arc<dyn crate::messaging::SurfaceConverter>>,
     pub(crate) private_policy: Option<crate::messaging::SharedPolicy>,
@@ -115,6 +131,7 @@ pub struct Application<'a, S> {
 impl<'a, S: RunStore> Application<'a, S> {
     pub fn new(store: S) -> Self {
         Self {
+            composition_pin: None,
             workspace: Default::default(),
             display_application: None,
             converters: Default::default(),
@@ -352,6 +369,22 @@ struct OwnedAgent {
     tools: Vec<std::sync::Arc<dyn Tool>>,
 }
 impl Executor for OwnedAgent {
+    fn execute_in(
+        &self,
+        input: &str,
+        context: &agent360_core::Invocation,
+        host: Option<&dyn agent360_core::StepHost>,
+    ) -> agent360_core::ExecutionReport {
+        let tools: Vec<&dyn Tool> = self.tools.iter().map(AsRef::as_ref).collect();
+        crate::model_loop::execute_report_in(
+            &self.agent,
+            self.provider.as_ref(),
+            &tools,
+            input,
+            context,
+            host,
+        )
+    }
     fn tool_contracts(&self) -> Vec<(agent360_core::ToolDefinition, Option<serde_json::Value>)> {
         self.tools
             .iter()
@@ -392,5 +425,65 @@ impl Executor for OwnedAgent {
             context,
         )
         .result
+    }
+}
+
+/// Explicit per-call input envelope. Chat history may contain text only.
+pub enum AgentInput {
+    Text(String),
+    Messages(Vec<agent360_core::Message>),
+    Structured(serde_json::Value),
+}
+impl<S: RunStore> ComponentHandle<'_, '_, S> {
+    pub fn request<O: serde::de::DeserializeOwned + schemars::JsonSchema + 'static>(
+        &self,
+        input: AgentInput,
+    ) -> Result<O> {
+        self.app.agent_definition(self.key)?;
+        let mut ctx = agent360_core::Invocation::default();
+        let text = match input {
+            AgentInput::Text(t) => t,
+            AgentInput::Messages(mut m) => {
+                if m.len() > 64
+                    || m.iter().enumerate().any(|(i, v)| {
+                        v.role
+                            != if i % 2 == 0 {
+                                agent360_core::Role::User
+                            } else {
+                                agent360_core::Role::Assistant
+                            }
+                            || v.content
+                                .iter()
+                                .any(|c| !matches!(c, agent360_core::ContentBlock::Text { .. }))
+                    })
+                {
+                    return Err(Error("invalid message roles".into()));
+                }
+                let last = m
+                    .pop()
+                    .filter(|v| v.role == agent360_core::Role::User)
+                    .ok_or_else(|| Error("expected user turn".into()))?;
+                ctx.history = m;
+                last.text_content()
+            }
+            AgentInput::Structured(v) => v.to_string(),
+        };
+        let is_text = std::any::TypeId::of::<O>() == std::any::TypeId::of::<String>();
+        if !is_text {
+            let mut schema = schemars::schema_for!(O).to_value();
+            if let Some(obj) = schema.as_object_mut() {
+                obj.remove("$schema");
+            }
+            crate::agent_schema::compile("output", &schema)?;
+            ctx.requested_result = Some(schema);
+        }
+        let answer = self.app.invoke_with_context(self.key, &text, &ctx)?;
+        let bad = || Error("invalid agent result".into());
+        let value = if is_text {
+            serde_json::Value::String(answer)
+        } else {
+            serde_json::from_str(&answer).map_err(|_| bad())?
+        };
+        serde_json::from_value(value).map_err(|_| bad())
     }
 }

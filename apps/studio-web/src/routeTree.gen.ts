@@ -14,7 +14,9 @@ import { Route as ConnectProjectRouteImport } from './routes/connect-project'
 import { Route as StudioIndexRouteImport } from './routes/_studio.index'
 import { Route as StudioAgentsRouteImport } from './routes/_studio.agents'
 import { Route as StudioComponentsRouteImport } from './routes/_studio.components'
+import { Route as StudioMcpServersRouteImport } from './routes/_studio.mcp-servers'
 import { Route as StudioRunsRouteImport } from './routes/_studio.runs'
+import { Route as StudioSettingsRouteImport } from './routes/_studio.settings'
 import { Route as StudioStepsRouteImport } from './routes/_studio.steps'
 import { Route as StudioToolsRouteImport } from './routes/_studio.tools'
 import { Route as StudioTriggeredWorkflowsRouteImport } from './routes/_studio.triggered-workflows'
@@ -46,9 +48,19 @@ const StudioComponentsRoute = StudioComponentsRouteImport.update({
   path: '/components',
   getParentRoute: () => StudioRoute,
 } as any)
+const StudioMcpServersRoute = StudioMcpServersRouteImport.update({
+  id: '/mcp-servers',
+  path: '/mcp-servers',
+  getParentRoute: () => StudioRoute,
+} as any)
 const StudioRunsRoute = StudioRunsRouteImport.update({
   id: '/runs',
   path: '/runs',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioSettingsRoute = StudioSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
   getParentRoute: () => StudioRoute,
 } as any)
 const StudioStepsRoute = StudioStepsRouteImport.update({
@@ -88,7 +100,9 @@ export interface FileRoutesByFullPath {
   '/connect-project': typeof ConnectProjectRoute
   '/agents': typeof StudioAgentsRoute
   '/components': typeof StudioComponentsRoute
+  '/mcp-servers': typeof StudioMcpServersRoute
   '/runs': typeof StudioRunsRouteWithChildren
+  '/settings': typeof StudioSettingsRoute
   '/steps': typeof StudioStepsRoute
   '/tools': typeof StudioToolsRoute
   '/triggered-workflows': typeof StudioTriggeredWorkflowsRoute
@@ -100,7 +114,9 @@ export interface FileRoutesByTo {
   '/connect-project': typeof ConnectProjectRoute
   '/agents': typeof StudioAgentsRoute
   '/components': typeof StudioComponentsRoute
+  '/mcp-servers': typeof StudioMcpServersRoute
   '/runs': typeof StudioRunsRouteWithChildren
+  '/settings': typeof StudioSettingsRoute
   '/steps': typeof StudioStepsRoute
   '/tools': typeof StudioToolsRoute
   '/triggered-workflows': typeof StudioTriggeredWorkflowsRoute
@@ -115,7 +131,9 @@ export interface FileRoutesById {
   '/connect-project': typeof ConnectProjectRoute
   '/_studio/agents': typeof StudioAgentsRoute
   '/_studio/components': typeof StudioComponentsRoute
+  '/_studio/mcp-servers': typeof StudioMcpServersRoute
   '/_studio/runs': typeof StudioRunsRouteWithChildren
+  '/_studio/settings': typeof StudioSettingsRoute
   '/_studio/steps': typeof StudioStepsRoute
   '/_studio/tools': typeof StudioToolsRoute
   '/_studio/triggered-workflows': typeof StudioTriggeredWorkflowsRoute
@@ -131,7 +149,9 @@ export interface FileRouteTypes {
     | '/connect-project'
     | '/agents'
     | '/components'
+    | '/mcp-servers'
     | '/runs'
+    | '/settings'
     | '/steps'
     | '/tools'
     | '/triggered-workflows'
@@ -143,7 +163,9 @@ export interface FileRouteTypes {
     | '/connect-project'
     | '/agents'
     | '/components'
+    | '/mcp-servers'
     | '/runs'
+    | '/settings'
     | '/steps'
     | '/tools'
     | '/triggered-workflows'
@@ -157,7 +179,9 @@ export interface FileRouteTypes {
     | '/connect-project'
     | '/_studio/agents'
     | '/_studio/components'
+    | '/_studio/mcp-servers'
     | '/_studio/runs'
+    | '/_studio/settings'
     | '/_studio/steps'
     | '/_studio/tools'
     | '/_studio/triggered-workflows'
@@ -209,11 +233,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StudioComponentsRouteImport
       parentRoute: typeof StudioRoute
     }
+    '/_studio/mcp-servers': {
+      id: '/_studio/mcp-servers'
+      path: '/mcp-servers'
+      fullPath: '/mcp-servers'
+      preLoaderRoute: typeof StudioMcpServersRouteImport
+      parentRoute: typeof StudioRoute
+    }
     '/_studio/runs': {
       id: '/_studio/runs'
       path: '/runs'
       fullPath: '/runs'
       preLoaderRoute: typeof StudioRunsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/settings': {
+      id: '/_studio/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof StudioSettingsRouteImport
       parentRoute: typeof StudioRoute
     }
     '/_studio/steps': {
@@ -276,7 +314,9 @@ const StudioRunsRouteWithChildren = StudioRunsRoute._addFileChildren(
 interface StudioRouteChildren {
   StudioAgentsRoute: typeof StudioAgentsRoute
   StudioComponentsRoute: typeof StudioComponentsRoute
+  StudioMcpServersRoute: typeof StudioMcpServersRoute
   StudioRunsRoute: typeof StudioRunsRouteWithChildren
+  StudioSettingsRoute: typeof StudioSettingsRoute
   StudioStepsRoute: typeof StudioStepsRoute
   StudioToolsRoute: typeof StudioToolsRoute
   StudioTriggeredWorkflowsRoute: typeof StudioTriggeredWorkflowsRoute
@@ -288,7 +328,9 @@ interface StudioRouteChildren {
 const StudioRouteChildren: StudioRouteChildren = {
   StudioAgentsRoute: StudioAgentsRoute,
   StudioComponentsRoute: StudioComponentsRoute,
+  StudioMcpServersRoute: StudioMcpServersRoute,
   StudioRunsRoute: StudioRunsRouteWithChildren,
+  StudioSettingsRoute: StudioSettingsRoute,
   StudioStepsRoute: StudioStepsRoute,
   StudioToolsRoute: StudioToolsRoute,
   StudioTriggeredWorkflowsRoute: StudioTriggeredWorkflowsRoute,

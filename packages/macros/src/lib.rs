@@ -435,6 +435,89 @@ pub fn project_source(input: TokenStream) -> TokenStream {
     }.into()
 }
 
+// Project declarations call the same typed builder methods as explicit Rust.
+// No scanning, plugin loading or defaults beyond the project source itself.
+struct Declarations {
+    start: Expr,
+    source: Option<Expr>,
+    entries: Vec<(syn::Ident, Punctuated<Expr, Token![,]>, Option<syn::LitStr>)>,
+}
+impl Parse for Declarations {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let start = input.parse()?;
+        let source = if input.peek(Token![,]) {
+            input.parse::<Token![,]>()?;
+            Some(input.parse()?)
+        } else {
+            None
+        };
+        input.parse::<Token![;]>()?;
+        let mut entries = Vec::new();
+        while !input.is_empty() {
+            let method = input.parse()?;
+            let args;
+            syn::parenthesized!(args in input);
+            let params = args.parse_terminated(Expr::parse, Token![,])?;
+            let path = if input.peek(Token![@]) {
+                input.parse::<Token![@]>()?;
+                if input.peek(syn::LitStr) {
+                    Some(input.parse()?)
+                } else {
+                    let module = syn::Path::parse_mod_style(input)?;
+                    let path = module
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    Some(syn::LitStr::new(&format!("{path}.rs"), module.span()))
+                }
+            } else {
+                None
+            };
+            input.parse::<Token![;]>()?;
+            entries.push((method, params, path));
+        }
+        Ok(Self {
+            start,
+            source,
+            entries,
+        })
+    }
+}
+fn declarations(d: Declarations, project: bool) -> Tokens {
+    let start = d.start;
+    let builder = if project {
+        let source = d
+            .source
+            .map(|s| quote!(#s))
+            .unwrap_or_else(|| quote!(::agent360_sdk::project_source!("project.rs")));
+        quote!(::agent360_sdk::Project::builder(#start,#source))
+    } else {
+        if let Some(s) = d.source {
+            return syn::Error::new(s.span(), "register! takes an existing builder")
+                .into_compile_error();
+        }
+        quote!((#start))
+    };
+    let calls = d.entries.into_iter().map(|(method, mut args, path)| {
+        if let Some(p) = path {
+            args.push(syn::parse_quote!(::agent360_sdk::project_source!(#p)))
+        }
+        quote!(.#method(#args))
+    });
+    quote!(#builder #(#calls)*)
+}
+/// Begin an explicit project declaration. The result is a normal ProjectBuilder.
+#[proc_macro]
+pub fn project(input: TokenStream) -> TokenStream {
+    declarations(parse_macro_input!(input as Declarations), true).into()
+}
+/// Add selected registrations to a builder without starting a new project.
+#[proc_macro]
+pub fn register(input: TokenStream) -> TokenStream {
+    declarations(parse_macro_input!(input as Declarations), false).into()
+}
 #[cfg(test)]
 mod tests {
     use super::*;

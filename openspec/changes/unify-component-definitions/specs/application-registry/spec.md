@@ -58,3 +58,28 @@ The system SHALL limit definitions, reverse usage, counts, source metadata and d
 #### Scenario: Compatible registration
 - **WHEN** a project uses legacy typed tools, steps and named executors
 - **THEN** their public keys and discovery order remain stable and registrations without a shared identity are never merged on name similarity
+
+### Requirement: Distinguish reusable triggers from route instances
+The public project and application SHALL expose exactly four primary named collections for agents, workflows, tools and MCP servers. Other reusable definitions SHALL be available in owner context including channel event presets. No separate registry object SHALL be required. Project metadata, individual placements, trigger bindings, installations, filters, schedules, destinations, account selections, grants and run records SHALL stay outside its definition list.
+
+#### Scenario: Reuse a message preset
+- **WHEN** a developer selects Slack Message once and binds it to two agent workflows
+- **THEN** channel wiring shows one preset with two authorized usage links, while the route settings remain separate
+- **AND** selecting the preset alone neither activates ingress nor authorizes a call
+
+#### Scenario: Resolve a project reference
+- **WHEN** a developer looks up an agent, workflow, tool or MCP server by stable name through its project
+- **THEN** the typed result identifies the selected definition and preserves its revision and contracts without requiring a registry object
+- **AND** foreign, wrong-kind or unavailable references fail without disclosing unauthorized entries
+
+### Requirement: Look up live components by name
+The built project and application SHALL return usable handles to their own registered agents, workflows, tools and MCP servers, with reusable step logic available by name in context. Lookups SHALL preserve the actual implementation, scoped revision and callable contract. Metadata discovery SHALL be independent. No lookup SHALL initiate a call, grant permission or open a connection.
+
+#### Scenario: Execute a selected implementation
+- **WHEN** the developer selects an implementation in project.rs, obtains it by type and name and binds it at two authorized placements
+- **THEN** both placements use that implementation with separate usage identities and the same reviewed revision
+- **AND** a wrong kind, missing name, different project or release cannot substitute another implementation
+
+#### Scenario: Reuse an MCP operation
+- **WHEN** two selected servers expose the same operation
+- **THEN** the handle resolves the operation on the chosen server only and requires authorization for that server and its downstream applications before execution

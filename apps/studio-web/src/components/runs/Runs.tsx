@@ -227,19 +227,21 @@ export function matches(run: Run, filter: string, status: string) {
 export function Runs({
   rights,
   initialRun,
+  initialFilter = "",
   tab,
   visit,
   describe,
 }: {
   rights: Rights;
   initialRun?: string;
+  initialFilter?: string;
   tab: string;
   visit: (id?: string, view?: string) => void;
   describe: (title: string) => void;
 }) {
   const [runs, setRuns] = useState<Run[]>([]),
     [trace, setTrace] = useState<Trace>();
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(initialFilter);
   const [status, setStatus] = useState("all");
   const [error, setError] = useState("");
   const visible = runs.filter((r) => matches(r, filter, status));
@@ -429,6 +431,42 @@ export function Runs({
                   <h2>{trace.workflow}</h2>
                   <Status run={trace} />
                 </header>
+                {trace.access && (
+                  <section className="compose-need">
+                    <h3>Execution access</h3>
+                    {"unavailable" in trace.access ? (
+                      <p>Historical service policy unavailable.</p>
+                    ) : (
+                      <>
+                        {trace.access.waiting && (
+                          <p role="status">
+                            Waiting for a personal connection. The initiating
+                            user must connect privately in the original
+                            conversation. Contact a project owner if delivery
+                            failed.
+                          </p>
+                        )}
+                        <details>
+                          <summary>
+                            {trace.access.mode === "user"
+                              ? "Initiating user"
+                              : "Designated system"}{" "}
+                            · Recorded policy
+                          </summary>
+                          {trace.access.assignments.map((a, i) => (
+                            <p key={i}>
+                              {a.path
+                                .map((x) => stage(x.split("/").at(-1)!))
+                                .join(" → ")}{" "}
+                              · {stage(a.service.split("/")[1])} ·{" "}
+                              {stage(a.operation)} · {stage(a.source)}
+                            </p>
+                          ))}
+                        </details>
+                      </>
+                    )}
+                  </section>
+                )}
                 <div className="trace-facts">
                   <span>
                     {formatTime(trace.created_ms)}

@@ -12,13 +12,12 @@ import {
   Activity,
   ArrowRight,
   Bot,
-  Boxes,
+  Cable,
   GitBranch,
   LayoutDashboard,
   LogOut,
   Radio,
   RefreshCw,
-  Server,
   Settings2,
   Workflow,
   Zap,
@@ -46,7 +45,7 @@ import { schemaIssue } from "../schemaRules";
 import { stepLibrary } from "../stepLibrary";
 import { graphForTrigger } from "../triggeredWorkflows";
 import { Appearance } from "./Appearance";
-import { label } from "./Collection";
+import { friendlyName } from "./Collection";
 import { Dashboard } from "./Dashboard";
 import { ManagedStudio, type Discovery } from "./ManagedStudio";
 import { TestRun } from "./agents/ReplyEvidence";
@@ -143,6 +142,8 @@ function selectedTab(
     return "Source";
   if (tab === "test") return "Test";
   if (tab === "versions") return "Versions";
+  if (tab === "access" && ["workflow", "route"].includes(detail.component.kind))
+    return "Access";
   if (tab === "references") return "References";
   return "Settings";
 }
@@ -156,7 +157,9 @@ function useWorkspace() {
     sections.findIndex((x) => x === pathname.replace(/\/$/, "")),
   );
   const search = query.q ?? "";
-  const browser = pathname === "/components" || pathname === "/components/";
+  const browser = ["/components", "/settings", "/mcp-servers"].includes(
+    pathname.replace(/\/$/, ""),
+  );
   const dashboard = pathname === "/";
   const showRuns = pathname === "/runs" || pathname.startsWith("/runs/");
   const traceTab =
@@ -561,7 +564,7 @@ function useWorkspace() {
     c?.kind === "step"
       ? (components.find((i) => i.key === selected)?.definition ??
         JSON.parse(c.id)[1])
-      : label(c?.id ?? "");
+      : friendlyName(c?.id ?? "");
   const binding = components.find(
     (i) => i.key === selected && i.kind === "route",
   );
@@ -608,7 +611,12 @@ function useWorkspace() {
         { label: traceTab },
       );
   } else if (browser) {
-    path.push({ label: "Project" }, { label: "Advanced" });
+    path.push({
+      label: pathname.startsWith("/mcp-") ? "MCP Servers" : "Project Settings",
+    });
+    if (pathname.startsWith("/components"))
+      path.push({ label: "Diagnostic catalog" });
+    else if (query.tab === "apps") path.push({ label: "Connected Apps" });
   } else if (!dashboard) {
     path.push({
       label: selectedGroup.title,
@@ -623,7 +631,7 @@ function useWorkspace() {
           href: address(group, selected, search),
           go: () => visitTab(c.kind === "workflow" ? "Graph" : "Settings"),
         },
-        { label: tab },
+        { label: tab === "References" ? "Where used" : tab },
       );
     }
   }
@@ -654,17 +662,10 @@ function useWorkspace() {
         }
         sidebarFooter={
           <>
-            <Link className="source-link" to="/connect-project">
-              <GitBranch size={15} /> Connect project
-            </Link>
             <div className="workspace-name" title={app.application}>
-              {app.application}
+              {friendlyName(app.application)}
             </div>
-            <small className="workspace-id">
-              <Server size={14} />
-              {app.server} · {app.workspace.tenant} / {app.workspace.project} /{" "}
-              {app.workspace.environment}
-            </small>
+
             <Button
               variant="ghost"
               onClick={() => {
@@ -758,14 +759,12 @@ function useWorkspace() {
                   </a>
                 ),
             )}
-            {(catalog?.project || rights.reviewed_deployment) && (
-              <>
-                <h3>Project</h3>
-                <Link to="/components" search={{}} className="nav">
-                  <Boxes size={17} /> Advanced
-                </Link>
-              </>
-            )}
+            <Link to="/mcp-servers" search={{}} className="nav">
+              <Cable size={17} /> MCP Servers
+            </Link>
+            <Link to="/settings" search={{}} className="nav">
+              <Settings2 size={17} /> Project Settings
+            </Link>
           </>
         }
       >
@@ -869,6 +868,7 @@ export function DashboardPage() {
   );
 }
 export function RunsPage() {
+  const initialFilter = useSession().editor.search;
   const { rights, initialRun, traceTab, runView, setTraceTitle } =
     useSession().runs;
   if (!rights.traces) return <p role="alert">Trace access is required.</p>;
@@ -878,6 +878,7 @@ export function RunsPage() {
     <Runs
       rights={rights}
       initialRun={initialRun}
+      initialFilter={initialFilter}
       tab={traceTab}
       visit={runView}
       describe={setTraceTitle}

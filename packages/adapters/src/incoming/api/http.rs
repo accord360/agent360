@@ -269,6 +269,7 @@ fn router_with_connections<S: RunStore + 'static>(
     if web.is_some() {
         routes = routes
             .route("/v1/chat/actions", post(message_action::<S>))
+            .route("/v1/chat/connections", post(connect_callback::<S>))
             .route(constants::CHAT_ROUTE, post(chat::<S>))
             .route(constants::CHAT_STREAM_ROUTE, post(chat_stream::<S>));
     }
@@ -436,6 +437,42 @@ async fn chat<S: RunStore + 'static>(
 struct MessageAction {
     thread: String,
     token: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivateAction {
+    thread: String,
+    state: String,
+    response: String,
+}
+async fn connect_callback<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+    Json(action): Json<PrivateAction>,
+) -> std::result::Result<StatusCode, ApiError> {
+    let caller = state
+        .identity
+        .verify(&headers)
+        .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
+    crate::observability::spawn_blocking(move || {
+        state.app.connect_callback(
+            &caller,
+            &state.settings.web_surface,
+            &action.thread,
+            &action.state,
+            &action.response,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or_else(|| {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            Error("connection action denied".into()),
+        )
+    })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 async fn message_action<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
@@ -1678,6 +1715,28 @@ async fn accept_slack_action<S: RunStore + 'static>(
                 .as_array()
                 .and_then(|a| a.first())
                 .ok_or_else(|| Error("Slack action missing".into()))?;
+            if action["action_id"] == "agent360_connect" {
+                let reject = || Error("private connection action denied".into());
+                let channel = payload["channel"]["id"]
+                    .as_str()
+                    .filter(|v| v.starts_with('D'))
+                    .ok_or_else(reject)?;
+                let thread = payload["message"]["thread_ts"]
+                    .as_str()
+                    .or_else(|| payload["message"]["ts"].as_str())
+                    .ok_or_else(reject)?;
+                let state = action["value"].as_str().ok_or_else(reject)?;
+                // Opaque Connect challenge only. OAuth responses never travel via Slack.
+                app.connect_callback(
+                    &caller,
+                    &surface,
+                    &json!([team, channel, thread]).to_string(),
+                    state,
+                    "signed_slack_action",
+                )
+                .map_err(|_| reject())?;
+                return Ok(());
+            }
             if action["action_id"] == "agent360_view" {
                 let channel = payload["channel"]["id"]
                     .as_str()

@@ -191,6 +191,18 @@ impl<S: RunStore> Application<'_, S> {
             }
             graph.input.validate(&item.input)?;
         }
+        // Charge each distinct planned child before publishing any dispatchable work.
+        for item in &input.items {
+            let mut edge = context.clone();
+            edge.placement_path.push(item.key.clone());
+            agent360_core::StepHost::reserve_call(
+                self,
+                &edge,
+                &agent360_core::ComponentCall::Workflow {
+                    key: workflow.into(),
+                },
+            )?;
+        }
         let scope = self.plan_scope();
         let key = encode((&context.run_id, &context.step_id))?.to_string();
         let store = self.state()?;

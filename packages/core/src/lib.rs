@@ -35,6 +35,21 @@ pub struct ToolDefinition {
 }
 
 pub trait Tool: Send + Sync {
+    fn binding(&self) -> Option<&composition::BindingContract> {
+        None
+    }
+    /// Declared nested edges. An empty set confers no project access.
+    fn references(&self) -> Vec<ComponentCall> {
+        vec![]
+    }
+    fn invoke_scoped(
+        &self,
+        arguments: Value,
+        context: &Invocation,
+        _project: composition::RunProject<'_>,
+    ) -> Result<Value> {
+        self.invoke_with_context(arguments, context)
+    }
     /// Validate without effects before a batch starts.
     fn validate_input(&self, arguments: &Value) -> Result<()>;
     fn definition(&self) -> ToolDefinition;
@@ -108,6 +123,14 @@ pub use tools::TypedTool;
 /// failures; panics are not caught. Context-aware execution supports cooperative
 /// cancellation and deadlines; async/token-streaming contracts remain deferred.
 pub trait Executor: Send + Sync {
+    fn execute_in(
+        &self,
+        input: &str,
+        context: &Invocation,
+        _host: Option<&dyn StepHost>,
+    ) -> ExecutionReport {
+        self.execute_report(input, context)
+    }
     fn tool_definitions(&self) -> Vec<ToolDefinition> {
         Vec::new()
     }
@@ -148,3 +171,5 @@ pub use capabilities::*;
 pub mod evidence;
 
 pub mod repository;
+
+pub mod composition;

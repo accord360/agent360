@@ -23,7 +23,7 @@ fn typed_project_preserves_release_and_placement_identity() -> Result<()> {
         } else {
             "gtm-agents-demo"
         };
-        assert_eq!(config.runtime.release, format!("{base}-v3"));
+        assert_eq!(config.runtime.release, format!("{base}-v4"));
         let mut graphs = config
             .workflows
             .iter()
@@ -43,7 +43,8 @@ fn typed_project_preserves_release_and_placement_identity() -> Result<()> {
                 GTM_FLOW,
                 HR_FLOW,
                 "lead-audit",
-                "lead-intake"
+                "lead-intake",
+                "qualify-lead"
             ]
             .into()
         );
@@ -57,6 +58,10 @@ fn typed_project_preserves_release_and_placement_identity() -> Result<()> {
                 .collect::<std::collections::BTreeMap<_, _>>();
             assert_eq!(prior.len(), 10);
             for id in &graphs {
+                if *id == "qualify-lead" {
+                    assert!(!prior.contains_key(id));
+                    continue;
+                }
                 let expected = match (*id, old) {
                     (GTM_FLOW | HR_FLOW, "v1") => "2",
                     (GTM_FLOW | HR_FLOW, _) => "3",
@@ -323,8 +328,8 @@ fn source_defaults_are_validated_and_apply_to_all_registrations() -> Result<()> 
 fn lead_pipeline_routes_and_executes_nested_follow_up() -> Result<()> {
     let app = Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
     for (id, budget, expected) in [
-        ("lead-ready", 600, "Demo agenda"),
-        ("lead-nurture", 100, "Review budget"),
+        ("lead-ready", 300, "Demo agenda"),
+        ("lead-nurture", 299, "Review budget"),
     ] {
         let run = app.run_workflow(
             "lead-intake",
@@ -339,8 +344,12 @@ fn lead_pipeline_routes_and_executes_nested_follow_up() -> Result<()> {
             text.starts_with("Internal draft") && text.contains(expected) && text.contains("Acme"),
             "{text}"
         );
-        if budget == 600 {
-            assert!(text.contains("Offline GTM qualification"));
+        let child = app.graph_run(&format!("{id}/main/0:qualify-lead"))?;
+        assert_eq!(child.workflow, "qualify-lead");
+        assert_eq!(child.steps.len(), 1);
+        assert_eq!(child.steps.values().next().unwrap().attempts, 1);
+        if budget == 300 {
+            assert!(text.contains("Verified GTM qualification"));
         }
     }
     Ok(())
@@ -395,7 +404,7 @@ fn catalog_covers_registered_gtm_components_and_excludes_private_settings() -> R
             .keys()
             .filter(|k| k.starts_with("workflow/"))
             .count(),
-        8
+        9
     );
     for name in [
         "notification-batch",
@@ -633,7 +642,7 @@ fn keyed_webhook_resumes_on_original_release() -> Result<()> {
             })
         }
     }
-    for version in ["v1", "v2", "v3"] {
+    for version in ["v1", "v2", "v3", "v4"] {
         let path = std::env::temp_dir().join(format!(
             "notification-upgrade-{version}-{}-{}.sqlite",
             std::process::id(),
@@ -649,7 +658,7 @@ fn keyed_webhook_resumes_on_original_release() -> Result<()> {
             Ok(config)
         };
         let mut config = open()?;
-        if version != "v3" {
+        if version != "v4" {
             use_retired_release(&mut config, version);
         }
         let mut app = Application::from_config(config)?;
@@ -672,7 +681,7 @@ fn keyed_webhook_resumes_on_original_release() -> Result<()> {
             conversation: None,
             payload: json!({"items":items}),
         };
-        if version == "v3" {
+        if matches!(version, "v3" | "v4") {
             let mut bad = event.clone();
             bad.event_id = "denied".into();
             assert_eq!(
@@ -720,7 +729,7 @@ fn keyed_webhook_resumes_on_original_release() -> Result<()> {
         let sent = reopened.graph_run(&success.run_id)?;
         assert_eq!(
             sent.workflow,
-            if version == "v3" {
+            if matches!(version, "v3" | "v4") {
                 "sdk.delivery.slack-notifications"
             } else {
                 "notification-delivery"
@@ -756,7 +765,7 @@ fn keyed_webhook_resumes_on_original_release() -> Result<()> {
             assert_eq!(run.version, if version == "v2" { "2" } else { "1" });
             assert_eq!(
                 run.workflow,
-                if version == "v3" {
+                if matches!(version, "v3" | "v4") {
                     "sdk.notify-group.notification-test"
                 } else {
                     "notification-batch"
@@ -785,11 +794,11 @@ fn keyed_webhook_resumes_on_original_release() -> Result<()> {
 }
 #[test]
 fn reviewed_chat_survives_upgrade_and_delivers_once() -> Result<()> {
-    for version in ["v1", "v2", "v3"] {
+    for version in ["v1", "v2", "v3", "v4"] {
         let previous = version == "v1";
         let store = Arc::new(MemoryRunStore::default());
         let mut config = configuration(store.clone(), true)?;
-        if version != "v3" {
+        if version != "v4" {
             use_retired_release(&mut config, version);
         }
         let caller = VerifiedCaller::new(DEMO_OWNER)?;
@@ -877,7 +886,7 @@ fn graphs_keep_their_answer_step_and_review_policy() -> Result<()> {
         Invocation::default(),
     )?;
     assert_eq!(gtm.status, RunStatus::WaitingForApproval);
-    assert_eq!(gtm.release, "gtm-agents-demo-approval-v3");
+    assert_eq!(gtm.release, "gtm-agents-demo-approval-v4");
     assert_eq!(gtm.version, "3-generation");
     let step_key = "main/1:generate-response";
     let step = &app.graph_run("gtm-review")?.steps[step_key];
@@ -1280,7 +1289,7 @@ fn compiled_git_fixture(changed: bool) -> Result<agent360_sdk::git::Candidate> {
             .find(|(id, _)| id == GTM_FLOW)
             .unwrap()
             .1;
-        *graph = workflows::gtm_flow::workflow(true)?;
+        *graph = workflows::gtm_flow::workflow(true, agent360_sdk::builtins::REPLY)?;
         let index = config.runtime.project_sources.as_mut().unwrap();
         let old = index.components["step-definition/generate-response"][0].clone();
         let moved = "src/agent360_src/steps/reply_text.rs";
@@ -1549,5 +1558,45 @@ fn playground_qualification_reuses_synthetic_context_only_in_draft() -> Result<(
         1
     );
     assert_eq!(app.test_plan(GTM)?, plan);
+    Ok(())
+}
+
+#[test]
+fn one_selected_reply_and_one_assessment_workflow() -> Result<()> {
+    let app = Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
+    let metadata = app.composition_inventory()?;
+    let reply = metadata.reference("step-definition/sdk.reply")?;
+    assert_eq!(
+        metadata.definitions[&reply.key].origin.as_deref(),
+        Some("sdk")
+    );
+    let uses = |key: &str| {
+        metadata
+            .uses
+            .iter()
+            .filter(|e| e.target.key == key)
+            .map(|e| e.owner.key.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(
+        uses(&reply.key),
+        ["workflow/gtm-flow".into(), "workflow/hr-flow".into()].into()
+    );
+    assert_eq!(
+        uses("workflow/qualify-lead"),
+        ["workflow/lead-intake".into(), "tool/qualify_lead".into()].into()
+    );
+    for (budget, yes) in [(300, true), (299, false)] {
+        let outcome = app.studio_test(
+            "tool/qualify_lead",
+            json!({"company":"Synthetic","seats":12,"monthly_budget_usd":budget}),
+            0,
+        )?;
+        assert_eq!(outcome["qualified"], yes);
+    }
+    assert!(
+        app.studio_test("tool/qualify_lead", json!({"qualified":true}), 0)
+            .is_err()
+    );
     Ok(())
 }

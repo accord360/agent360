@@ -50,6 +50,9 @@ pub struct StepContext<'a> {
     references: &'a [ComponentCall],
 }
 impl<'a> StepContext<'a> {
+    pub fn project(&self) -> agent360_core::composition::RunProject<'_> {
+        agent360_core::composition::RunProject::new(self.host, self.invocation, self.references)
+    }
     pub fn new(
         host: &'a dyn StepHost,
         invocation: &'a Invocation,
@@ -190,8 +193,12 @@ pub struct AgentContext<'a> {
     agent: &'a Agent,
     options: &'a AgentOptions,
     tools: RefCell<Vec<ToolExchange>>,
+    host: Option<&'a dyn StepHost>,
 }
 impl AgentContext<'_> {
+    pub fn project(&self) -> AgentProject<'_> {
+        AgentProject(self)
+    }
     pub fn new<'a>(
         agent: &'a Agent,
         options: &'a AgentOptions,
@@ -202,17 +209,19 @@ impl AgentContext<'_> {
             options,
             invocation,
             tools: RefCell::new(vec![]),
+            host: None,
         }
     }
 
     pub fn complete(&self, input: &str) -> Result<String> {
         let tools: Vec<&dyn Tool> = self.options.tools.iter().map(AsRef::as_ref).collect();
-        let report = crate::execute_report_with_context(
+        let report = crate::model_loop::execute_report_in(
             self.agent,
             self.options.provider.as_ref(),
             &tools,
             input,
             self.invocation,
+            self.host,
         );
         self.tools.borrow_mut().extend(report.tools);
         report.result
@@ -242,11 +251,20 @@ impl<I: DeserializeOwned, O: Serialize> Executor for FunctionAgent<I, O> {
         self.execute_report(input, invocation).result
     }
     fn execute_report(&self, input: &str, invocation: &Invocation) -> ExecutionReport {
+        self.execute_in(input, invocation, None)
+    }
+    fn execute_in(
+        &self,
+        input: &str,
+        invocation: &Invocation,
+        host: Option<&dyn StepHost>,
+    ) -> ExecutionReport {
         let context = AgentContext {
             invocation,
             agent: &self.agent,
             options: &self.options,
             tools: RefCell::new(vec![]),
+            host,
         };
         let result = (|| {
             let input = serde_json::from_value(Value::String(input.into()))
@@ -288,5 +306,87 @@ where
             handler,
             marker: PhantomData,
         }),
+    }
+}
+
+/// A handler can only resolve approved placements of this agent. It cannot
+/// request another caller, install a tool or obtain the underlying host.
+pub struct AgentProject<'a>(&'a AgentContext<'a>);
+pub struct AgentUse<'a>(&'a AgentContext<'a>, String);
+impl<'a> AgentProject<'a> {
+    fn select(&self, accept: impl Fn(&dyn Tool) -> bool) -> Result<AgentUse<'a>> {
+        let ctx = self.0;
+        let tools = ctx
+            .options
+            .tools
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<_>>();
+        let allowed = crate::ToolRegistry::new(ctx.agent, &tools, ctx.invocation)?.definitions();
+        let mut matches = tools
+            .into_iter()
+            .filter(|t| allowed.iter().any(|d| d.name == t.definition().name) && accept(*t));
+        let unavailable = || Error("component unavailable or ambiguous".into());
+        let tool = matches.next().ok_or_else(unavailable)?;
+        if matches.next().is_some() {
+            return Err(unavailable());
+        }
+        Ok(AgentUse(ctx, tool.definition().name))
+    }
+    pub fn tool(&self, name: &str) -> Result<AgentUse<'a>> {
+        self.select(|t| t.definition().name == name)
+    }
+    pub fn workflow(&self, name: &str) -> Result<AgentUse<'a>> {
+        self.select(|t| matches!(&t.references()[..],[ComponentCall::Workflow{key}] if key==name))
+    }
+    pub fn agent(&self, name: &str) -> Result<AgentUse<'a>> {
+        self.select(|t| matches!(&t.references()[..],[ComponentCall::Agent{key}] if key==name))
+    }
+    pub fn operation(&self, id: &str, name: &str) -> Result<AgentUse<'a>> {
+        self.select(|t|matches!(&t.references()[..],[ComponentCall::Mcp{server,tool}] if server==id&&tool==name))
+    }
+}
+impl AgentUse<'_> {
+    pub fn call<I: Serialize, O: DeserializeOwned>(&self, input: I) -> Result<O> {
+        let ctx = self.0;
+        let tools = ctx
+            .options
+            .tools
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<_>>();
+        let mut registry = crate::ToolRegistry::new(ctx.agent, &tools, ctx.invocation)?;
+        let count = ctx.tools.borrow().len();
+        if count
+            >= ctx
+                .agent
+                .policy
+                .execution
+                .limits
+                .max_tool_calls
+                .unwrap_or(32)
+                .min(32)
+        {
+            return Err(Error("tool budget exceeded".into()));
+        }
+        let request = crate::ToolCall {
+            id: format!("handler-{count}"),
+            name: self.1.clone(),
+            arguments: serde_json::to_value(input)
+                .map_err(|_| Error("invalid handler input".into()))?,
+        };
+        let call = registry
+            .authorize_batch(vec![request.clone()])?
+            .pop()
+            .ok_or_else(|| Error("missing handler use".into()))?;
+        let receipt = crate::ToolRegistry::invoke_in(call, ctx.host)?;
+        ctx.tools.borrow_mut().push(ToolExchange {
+            call_id: request.id,
+            tool: self.1.clone(),
+            arguments: receipt.request.call.arguments,
+            result: receipt.result.as_ref().ok().cloned(),
+            error: receipt.result.as_ref().err().map(ToString::to_string),
+        });
+        serde_json::from_value(receipt.result?).map_err(|_| Error("invalid handler result".into()))
     }
 }

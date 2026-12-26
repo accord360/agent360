@@ -57,7 +57,7 @@ fn hash(value: &impl serde::Serialize) -> Result<String> {
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(bytes)))
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct Skill {
     pub version: String,
     pub instructions: String,

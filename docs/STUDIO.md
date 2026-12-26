@@ -6,7 +6,7 @@ belong to that server. Closing the browser does not stop a run.
 
 ## Project sources
 
-Open **Connect project** at `/connect-project` to inspect a local or hosted Git revision without signing into a harness. This requires an explicitly configured [source connector](SOURCE_PROVIDERS.md). It runs independently of the existing development writer.
+Open **Project Settings → Project source** at `/connect-project` to inspect a local or hosted Git revision without signing into a harness. This requires an explicitly configured [source connector](SOURCE_PROVIDERS.md). It runs independently of the existing development writer.
 
 ### Submit a Git review
 
@@ -17,6 +17,28 @@ With an authorized hosted project selected, look for **Review access**. Choose a
 If the response is lost, retry the same confirmation. **Review history** shows the last 20 submitted intents for this project and principal. **Check provider** reconciles a recorded head. A pending intent with no recorded head needs the same preview and submission to reconcile. A head changed outside Studio needs a fresh review. The proposed revision is the review branch commit. Merged is the provider's confirmed merge commit. Deployed comes from the independent runtime record and can remain older or unavailable.
 
 After review and merge in the Git service, switch a clean local checkout to the destination branch and run `git pull --ff-only`. No database export is involved. After a developer merges an independent change, use **Refresh** to resolve the new Git revision. Supply fresh verification evidence for that revision before submitting further changes. Rebuild and deploy through the ordinary release process.
+
+## Reuse an agent, tool or workflow
+
+Open **Workflows → Qualify Lead → Where used**. Follow the GTM tool or the
+Lead Intake step. The same workflow can have different mappings and review
+rules in each place. From the caller choose a tool or step, search by purpose,
+then choose a new or existing placement. Preview the input mapping, alias and
+result. Confirm which caller would change before opening the source.
+The preview is temporary. It does not generate Rust or change deployment.
+Apply the intended edits in the caller's source through the usual Git review.
+To change the definition itself, first review all its consumers. Recheck
+mappings after a revision change. Playground tests supported drafts only.
+
+Open **Workflows → Access** for execution policy and **MCP Servers** for
+server operations. **Project Settings → Connected Apps** separates app setup
+from grant readiness. Verify the affected operation and resource before
+reviewing account changes. A User binding can only use approved operation
+exceptions. Personal requests stay private at the originating channel.
+A System binding can use its root, parent or an eligible alternate system
+account. The preview shows affected paths. Apply reviewed policy in project
+source. See [provisioning and recovery](COMPOSITION_ACCESS.md) and the
+[walkthrough](STUDIO_COMPOSITION_ACCEPTANCE.md).
 
 ## Navigation and diagnostics
 
@@ -250,7 +272,7 @@ project's explicit source map.
 
 ### Browse project components
 
-Open [Project → Advanced](http://127.0.0.1:3000/components) in GTM
+Open [Project Settings → Diagnostic catalog](http://127.0.0.1:3000/components) in GTM
 Studio. Search by name, file, workflow or attached agent. Select a group
 to see all entries and bookmark the filtered URL. Open agents, workflows,
 steps and tools in their editors. Under Surfaces, select an attached agent
@@ -329,7 +351,7 @@ authorized. The compiled index and checkout must match for local editing.
 A changed registration needs a new build. Existing version 1 projects can
 still use their original map.
 
-With the **author** role, use **Project → Advanced → Review source** for code and
+With the **author** role, use **Project Settings → Diagnostic catalog → Review source** for code and
 portable JSON. **Agents → Tools**, **Surfaces**, **Settings** and **Versions**
 link to the same review process. A version restore prepares settings and
 instructions for a previous compatible generation. Unsupported changes,
@@ -337,7 +359,7 @@ including a memory implementation change, require a code review. Changes to
 store roles need separate migration review. Raw deletion of mapped definitions
 is disabled. A prompt-only role retains only its Markdown access.
 
-Use **Project → Advanced → Create new, rename or retire a trigger** to review a
+Use **Project Settings → Diagnostic catalog → Create new, rename or retire a trigger** to review a
 standalone webhook or six-field UTC schedule. Select an existing workflow.
 A compatible browser plan can be imported explicitly. Supported imports use
 inherited webhook authentication at `/v1/webhooks/<id>` or UTC cron with
@@ -399,7 +421,7 @@ map are mounted read-only. Only the example's source tree is mounted writable
 on the development writer. Use a checkout writable by the container user.
 Never mount an untrusted checkout or store sensitive material in source files.
 
-1. In [Project → Advanced](http://127.0.0.1:3000/components), verify the repository,
+1. In [Project Settings → Diagnostic catalog](http://127.0.0.1:3000/components), verify the repository,
    project directory, branch, target, commit, environment and running release.
    Build identifies the source inputs to a local build. The deployed commit
    remains unknown until verified deployment provenance is available.
@@ -726,7 +748,7 @@ use the change. See [operator commands and scope](mastra/operators.md).
 
 Dashboard opens the application overview. Open Agents for instructions, model, memory, tools and surfaces. Open Workflows for Definitions, Steps, Triggers or Triggered Workflows. A binding opens its own trigger on the same graph. The original /steps, /triggers and /triggered-workflows bookmarks remain valid. Tools lists reusable tools. Runs & traces opens recorded executions when authorized.
 
-For technical definitions, scoped paths, source review and release controls use Project → Advanced (/components). The overview omits internal inventory categories. Source access still requires an authorized mapping and a separate review.
+For technical definitions, scoped paths, source review and release controls use Project Settings → Diagnostic catalog (/components). The overview omits internal inventory categories. Source access still requires an authorized mapping and a separate review.
 
 ## Try a draft safely
 

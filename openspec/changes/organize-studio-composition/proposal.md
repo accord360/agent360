@@ -6,11 +6,13 @@ An inventory named Advanced forces developers to know internal implementation ca
 
 ## What Changes
 
-- Replace Advanced with a searchable Registry for reusable definitions and Project Settings for source, review, deployment, connections and the technical catalog.
+- Replace Advanced with named Agents, Workflows, Tools and MCP Servers collections and Project Settings for source, review, deployment, connections and the technical catalog.
 - Place tool assignments, skill and MCP access, model and memory choices with agents. Keep steps and bindings within Workflows.
 - Explain transitive requirements and effective access. Configure the trigger's User or System identity. Distinguish Connected Apps, MCP servers and downstream access. Show missing permissions and affected paths. Offer per-placement parent, root or alternate system connections only in System mode. Permit authorized developers to review an exact shared service operation in User mode. Show its origin and limits separately from the initiating user and personal dependencies.
 - Distinguish app and server registration, connection setup and active accounts, including developer-defined integrations.
 - Preserve the isolated Playground, existing editors, run diagnostics, release controls, permissions and bookmarks. Verify accessibility, responsive behavior and task completion against a Mastra fixture.
+
+- Remove standalone Registry navigation. Show reusable events within channel wiring and instances under Workflows.
 
 ## Capabilities
 

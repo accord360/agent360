@@ -49,8 +49,9 @@ mod agent360_src {
         pub(crate) mod gtm_flow;
         pub(crate) mod hr_flow;
         pub(super) mod lead_audit;
-        pub(super) mod lead_intake;
+        pub(crate) mod lead_intake;
         pub(crate) mod lead_qualification_report;
+        pub(crate) mod qualify_lead;
     }
     mod steps {
         mod generate_response;
@@ -66,7 +67,7 @@ mod agent360_src {
         #[path = "qualify_lead.rs"]
         mod handlers;
 
-        pub(crate) use handlers::{LeadInput, qualify_lead};
+        pub(crate) use handlers::{LeadInput, Qualification, qualify_lead};
     }
 
     mod channels {

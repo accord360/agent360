@@ -159,6 +159,7 @@ fn validate_update(current: &RunRecord, run: &RunRecord, sequence: u64) -> Resul
     Ok(())
 }
 mod database;
+mod services;
 pub use database::{PostgresStore, SqliteStore};
 
 mod constants;

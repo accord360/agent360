@@ -17,7 +17,11 @@ pub use model_loop::{
 };
 
 mod application;
-pub use application::{Application, ComponentInfo, ComponentKind};
+pub mod selected;
+pub mod services;
+pub use application::{AgentInput, Application, ComponentHandle, ComponentInfo, ComponentKind};
+#[doc(hidden)]
+pub use catalog::target as component_target;
 
 mod config;
 mod constants;
@@ -92,5 +96,6 @@ pub mod delegation;
 
 pub mod releases;
 
+pub mod inventory;
 pub mod operator;
 pub mod playground;

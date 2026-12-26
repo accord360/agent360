@@ -118,6 +118,18 @@ impl<'a> ProjectBindings<'a> {
             used: BTreeSet::new(),
         }
     }
+    pub(crate) fn require_step(&mut self, name: &str) -> Result<()> {
+        let key = format!("step-definition/{name}");
+        if !self
+            .definitions
+            .iter()
+            .any(|(k, v)| k == &key && matches!(&v.value,Definition::Step(id) if id==name))
+        {
+            return Err(Error(format!("missing selected step: {name}")));
+        }
+        self.used.insert(key);
+        Ok(())
+    }
     pub(super) fn references(self) -> Vec<String> {
         self.used.into_iter().collect()
     }

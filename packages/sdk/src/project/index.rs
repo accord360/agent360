@@ -188,6 +188,18 @@ impl Project {
                         } else {
                             d.source
                         };
+                        for call in node.task.references() {
+                            let target = component_target(call);
+                            if target.starts_with("function/")
+                                || target.starts_with("step-definition/")
+                            {
+                                index
+                                    .references
+                                    .entry(placement.clone())
+                                    .or_default()
+                                    .push(target);
+                            }
+                        }
                         owner(&mut index, &placement, source, Some(SourceWriter::Rust));
                     }
                     continue;

@@ -9,6 +9,9 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSettings {
+    pub selected: crate::selected::Selected,
+    pub composition_budget: usize,
+    pub authored: crate::inventory::Authored,
     /// Source-only development checkout or host-verified release selection.
     pub linked_sources: bool,
     pub local_source: Option<crate::LocalSource>,
@@ -43,6 +46,9 @@ pub struct RuntimeSettings {
 impl Default for RuntimeSettings {
     fn default() -> Self {
         Self {
+            selected: Default::default(),
+            composition_budget: 256,
+            authored: Default::default(),
             linked_sources: false,
             local_source: None,
             binding_revision: None,
@@ -183,6 +189,14 @@ impl<'a, S> ApplicationConfig<'a, S> {
 }
 struct Boxed<'a>(Box<dyn Executor + 'a>);
 impl Executor for Boxed<'_> {
+    fn execute_in(
+        &self,
+        input: &str,
+        context: &Invocation,
+        host: Option<&dyn StepHost>,
+    ) -> agent360_core::ExecutionReport {
+        self.0.execute_in(input, context, host)
+    }
     fn tool_contracts(&self) -> Vec<(agent360_core::ToolDefinition, Option<serde_json::Value>)> {
         self.0.tool_contracts()
     }
@@ -319,6 +333,17 @@ impl<'a, S: RunStore> Application<'a, S> {
         app.initialize_release()?;
         app.index_graphs()?;
         app.persist_triggered_workflows()?;
+        if !app.settings.authored.definitions.is_empty() {
+            app.composition_pin = Some(app.composition_inventory()?.snapshot_id()?);
+        }
+        if !app.settings.selected.plan.services.definitions.is_empty()
+            || !app.settings.selected.plan.routes.is_empty()
+        {
+            app.service_activate()?;
+            app.service_directory()?
+                .project(&app.settings.selected.plan.services)?;
+        }
+        app.retain_inventory()?;
         Ok(app)
     }
     /// Operator-visible startup evidence. It is not a live database probe.
@@ -384,7 +409,13 @@ impl<'a, S: RunStore> Application<'a, S> {
         insert(&mut self.mcp, key.into(), server)
     }
     pub fn mcp_servers(&self) -> Vec<&str> {
-        self.mcp.keys().map(String::as_str).collect()
+        self.mcp
+            .keys()
+            .chain(self.settings.selected.servers.keys())
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
     pub fn register_workflow(&mut self, key: impl Into<String>, graph: Graph) -> Result<()> {
         graph.validate()?;
@@ -501,6 +532,17 @@ impl<'a, S: RunStore> Application<'a, S> {
                     }
                     for call in node.task.references() {
                         self.validate_call(&call, release)?;
+                        if let Some(binding) = node.task.binding() {
+                            self.validate_binding(&call, binding)?
+                        }
+                    }
+                }
+            }
+            for tool in self.tools.values() {
+                for call in tool.references() {
+                    self.validate_call(&call, &self.settings.release)?;
+                    if let Some(binding) = tool.binding() {
+                        self.validate_binding(&call, binding)?
                     }
                 }
             }
@@ -514,7 +556,9 @@ impl<'a, S: RunStore> Application<'a, S> {
                 .components()
                 .iter()
                 .any(|c| c.key == key && c.kind == ComponentKind::Agent),
-            ComponentCall::Tool { key } => self.tools.contains_key(key),
+            ComponentCall::Tool { key } => {
+                self.tools.contains_key(key) || self.settings.selected.bodies.contains_key(key)
+            }
             ComponentCall::Workflow { key } => {
                 !self.sdk_plans.contains_key(key) && self.workflow_at(key, release, false).is_ok()
             }
@@ -536,10 +580,17 @@ impl<'a, S: RunStore> Application<'a, S> {
             ComponentCall::Remember { agent } => {
                 self.memory.is_some() && self.policy(agent).is_some_and(|p| p.long_term.is_some())
             }
+            ComponentCall::ConnectedApp { app, operation } => self
+                .settings
+                .selected
+                .plan
+                .services
+                .get(&format!("connected-app/{app}"))?
+                .contracts
+                .contains_key(operation),
             ComponentCall::Mcp { server, tool } => self
-                .mcp
-                .get(server)
-                .is_some_and(|s| s.tools().is_ok_and(|ts| ts.iter().any(|t| &t.name == tool))),
+                .mcp_server(server)
+                .is_ok_and(|s| s.operation(tool).is_ok()),
         };
         if valid {
             Ok(())
@@ -755,6 +806,9 @@ impl<'a, S: RunStore> Application<'a, S> {
             .ok_or_else(|| Error("checkpoint capability unavailable".into()))?;
         self.recover_notification_history()?;
         let mut results = self.recover_fanouts()?;
+        if self.settings.selected.plan.deployment.connect.is_some() {
+            results.extend(self.recover_connections()?);
+        }
         for (id, state) in store.list(&format!("execution:{}", self.settings.application))? {
             let run: GraphRun =
                 serde_json::from_value(state.value).map_err(|e| Error(e.to_string()))?;
@@ -891,6 +945,108 @@ impl<'a, S: RunStore> Application<'a, S> {
     }
 }
 impl<S: RunStore> StepHost for Application<'_, S> {
+    fn record_use(&self, ctx: &Invocation, target: &ComponentCall) -> Result<()> {
+        self.record_composed_call(ctx, target)
+    }
+    fn read_skill(&self, ctx: &Invocation, id: &str, resource: Option<&str>) -> Result<String> {
+        self.read_skill_resource(ctx, id, resource)
+    }
+    fn services_ready(&self, ctx: &Invocation) -> Result<bool> {
+        self.service_ready(ctx)
+    }
+    fn reserve_call(&self, ctx: &Invocation, target: &ComponentCall) -> Result<()> {
+        ctx.check_control()?;
+        let limit = self.settings.composition_budget.min(4096);
+        if !ctx.durable {
+            return ctx
+                .control
+                .as_ref()
+                .ok_or_else(|| Error("missing execution control".into()))?
+                .charge(limit);
+        }
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .ok_or_else(|| Error("missing composition budget".into()))?;
+        let scope = serde_json::json!([
+            "composition-budget",
+            self.application_key(),
+            ctx.control_root.as_ref().unwrap_or(&ctx.run_id)
+        ])
+        .to_string();
+        let call = crate::git::digest(&(&ctx.run_id, &ctx.step_id, &ctx.placement_path, target))?;
+        for _ in 0..32 {
+            let saved = store.load(&scope, "calls")?;
+            let rev = saved.as_ref().map(|s| s.revision);
+            let mut seen: std::collections::BTreeSet<String> = match saved {
+                Some(v) => serde_json::from_value(v.value)
+                    .map_err(|_| Error("invalid call budget".into()))?,
+                None => Default::default(),
+            };
+            if seen.contains(&call) {
+                return Ok(());
+            }
+            if seen.len() >= limit {
+                return Err(Error("composition call budget exhausted".into()));
+            }
+            seen.insert(call.clone());
+            if store
+                .compare_exchange(&scope, "calls", rev, serde_json::json!(seen))
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        Err(Error("composition budget conflict".into()))
+    }
+    fn tool_plan(
+        &self,
+        ctx: &Invocation,
+        id: &str,
+        write: Option<&agent360_core::ModelResponse>,
+    ) -> Result<Option<agent360_core::ModelResponse>> {
+        if !ctx.durable {
+            return Ok(None);
+        }
+        let denied = || Error("agent proposal conflict".into());
+        let store = self.runtime.store().state_store().ok_or_else(denied)?;
+        let scope = serde_json::json!([
+            "tool-plan.v1",
+            self.application_key(),
+            ctx.run_id,
+            ctx.step_id,
+            ctx.placement_path
+        ])
+        .to_string();
+        if let Some(plan) = write {
+            let value = serde_json::to_value(plan).map_err(|_| denied())?;
+            if value.to_string().len() > 131072 {
+                return Err(denied());
+            }
+            store.compare_exchange(&scope, id, None, value)?;
+            return Ok(None);
+        }
+        store
+            .load(&scope, id)?
+            .map(|r| serde_json::from_value(r.value).map_err(|_| denied()))
+            .transpose()
+    }
+    fn prior_tool(&self, ctx: &Invocation, name: &str) -> Result<Option<&dyn Tool>> {
+        if !ctx.durable || self.settings.selected.prior_tools.is_empty() {
+            return Ok(None);
+        }
+        let release = self.execution_release(&ctx.run_id, ctx)?;
+        if release == self.settings.release {
+            return Ok(None);
+        }
+        Ok(self
+            .settings
+            .selected
+            .prior_tools
+            .get(&(release, name.into()))
+            .map(AsRef::as_ref))
+    }
     fn reply_capability(&self, ctx: &Invocation, shared: bool) -> Result<bool> {
         self.verify_origin(ctx, shared)
     }
@@ -934,7 +1090,11 @@ impl<S: RunStore> StepHost for Application<'_, S> {
     ) -> Result<()> {
         if let Some(generation) = context.config_generation {
             let s = self.snapshot(Some(generation))?;
-            let release = self.execution_release(&context.run_id, context)?;
+            let release = if context.durable {
+                self.execution_release(&context.run_id, context)?
+            } else {
+                self.settings.release.clone()
+            };
             let graph = self.workflow_at(workflow, &release, context.explicit_reply)?;
             self.check_graph_step(&s, graph, node, field, value)?;
         }
@@ -947,18 +1107,22 @@ impl<S: RunStore> StepHost for Application<'_, S> {
         context: &Invocation,
     ) -> Result<agent360_core::TaskOutcome> {
         context.check_control()?;
-        let release = if matches!(
-            target,
-            ComponentCall::FanOut { .. } | ComponentCall::Workflow { .. }
-        ) {
+        let release = if context.durable
+            && matches!(
+                target,
+                ComponentCall::FanOut { .. } | ComponentCall::Workflow { .. }
+            ) {
             self.execution_release(&context.run_id, context)?
         } else {
             self.settings.release.clone()
         };
         self.validate_call(target, &release)?;
+        self.record_use(context, target)?;
         let operation = match target {
             ComponentCall::Agent { .. } => telemetry::AGENT,
-            ComponentCall::Tool { .. } | ComponentCall::Mcp { .. } => telemetry::TOOL,
+            ComponentCall::Tool { .. }
+            | ComponentCall::ConnectedApp { .. }
+            | ComponentCall::Mcp { .. } => telemetry::TOOL,
             ComponentCall::Workflow { .. } | ComponentCall::FanOut { .. } => telemetry::SUBWORKFLOW,
             ComponentCall::Delivery { .. } | ComponentCall::NotificationBatch { .. } => {
                 telemetry::TOOL
@@ -1029,10 +1193,51 @@ impl<S: RunStore> StepHost for Application<'_, S> {
                         Error(run.error.unwrap_or_else(|| "agent graph failed".into()))
                     })?
                 } else {
-                    Value::String(self.invoke_with_context(key, &text, context)?)
+                    let mut caller = context.clone();
+                    caller.waiting_child = Default::default();
+                    let reply = self.invoke_with_context(key, &text, &caller);
+                    let wait = caller
+                        .waiting_child
+                        .lock()
+                        .map_err(|_| Error("call interrupted".into()))?
+                        .take();
+                    if let Some(child_run) = wait {
+                        signal.outcome(telemetry::PAUSED);
+                        return Ok(agent360_core::TaskOutcome::Awaiting { child_run });
+                    }
+                    Value::String(reply?)
                 }
             }
-            ComponentCall::Tool { key } => self.tool(key)?.invoke_with_context(input, context)?,
+            ComponentCall::Tool { key } => {
+                if context.disabled_tools.contains(key) {
+                    return Err(Error("tool unavailable".into()));
+                }
+                let tool = if let Some(previous) = self.prior_tool(context, key)? {
+                    previous
+                } else {
+                    self.settings
+                        .selected
+                        .bodies
+                        .get(key)
+                        .or_else(|| self.tools.get(key))
+                        .ok_or_else(|| Error("tool unavailable".into()))?
+                        .as_ref()
+                };
+                let edges = tool.references();
+                let mut nested = context.clone();
+                if nested.composition_revision.is_some() || nested.service_revision.is_some() {
+                    nested.placement_path.push(format!(
+                        "{}/{}",
+                        crate::component_target(target.clone()),
+                        key.rsplit('/').next().unwrap_or(key)
+                    ));
+                }
+                tool.invoke_scoped(
+                    input,
+                    &nested,
+                    agent360_core::composition::RunProject::new(self, &nested, &edges),
+                )?
+            }
             ComponentCall::Model { provider, model } => {
                 let request = ModelRequest {
                     control: context.control.clone(),
@@ -1077,11 +1282,32 @@ impl<S: RunStore> StepHost for Application<'_, S> {
                     )
                 })?
             }
-            ComponentCall::Mcp { server, tool } => self.mcp[server].invoke(
-                tool,
-                input,
-                &format!("{}/{}", context.run_id, context.step_id),
-            )?,
+            ComponentCall::ConnectedApp { app, operation } => {
+                self.protected_call(&format!("connected-app/{app}"), operation, input, context)?
+            }
+            ComponentCall::Mcp { server, tool }
+                if self
+                    .settings
+                    .selected
+                    .plan
+                    .services
+                    .definitions
+                    .contains_key(&format!("mcp-server/{server}")) =>
+            {
+                self.protected_call(&format!("mcp-server/{server}"), tool, input, context)?
+            }
+            ComponentCall::Mcp { server, tool } => self
+                .settings
+                .selected
+                .servers
+                .get(server)
+                .or_else(|| self.mcp.get(server))
+                .ok_or_else(|| Error("server unavailable".into()))?
+                .invoke(
+                    tool,
+                    input,
+                    &format!("{}/{}", context.run_id, context.step_id),
+                )?,
             ComponentCall::Delegate { parent, target } => Value::String(
                 self.delegate(
                     parent,

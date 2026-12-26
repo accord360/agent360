@@ -61,3 +61,22 @@ The SDK SHALL offer reply to origin, notify group, memory recall, workspace list
 #### Scenario: Inspect safely
 - **WHEN** a draft uses a built-in with live effects
 - **THEN** only authorized simulation runs and missing fixtures cannot activate real actions
+
+### Requirement: Audit all GTM component selections at the project root
+GTM project.rs SHALL explicitly select each SDK built-in separately from local definitions and pass registered handles into consumers. Graphs, macros and blanket packs SHALL NOT implicitly install dependencies or grant access.
+
+#### Scenario: Follow a reply from registration to both flows
+- **WHEN** a developer inspects GTM project.rs and follows the SDK Reply selection
+- **THEN** the contextual workflow and step views show one SDK origin with links to the registered GTM and HR workflow placements and both can reply to their verified origin under ordinary policy
+
+#### Scenario: Remove or omit a selection
+- **WHEN** a registered workflow references an omitted SDK entry
+- **THEN** project validation identifies the missing dependency before dispatch and all other unselected entries remain undiscoverable and unusable
+
+### Requirement: Select Slack Message once
+The SDK SHALL offer a reusable Slack Message trigger preset without installing a channel, granting access or starting a listener.
+
+#### Scenario: Reuse a message preset
+- **WHEN** a developer selects Slack Message once and binds it to two agent workflows
+- **THEN** channel wiring shows one preset with two authorized usage links, while the route settings remain separate
+- **AND** selecting the preset alone neither activates ingress nor authorizes a call

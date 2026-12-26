@@ -14,6 +14,14 @@ pub(crate) fn step(id: &str, task: impl GraphTask + 'static, next: Transition) -
         reviewer: None,
     }
 }
+pub(crate) fn transform<I, O, F>(id: &str, next: Transition, apply: F) -> Node
+where
+    I: serde::de::DeserializeOwned + 'static,
+    O: serde::Serialize + 'static,
+    F: Fn(I) -> agent360_sdk::Result<O> + Send + Sync + 'static,
+{
+    step(id, agent360_sdk::TypedTask::new(apply), next)
+}
 pub(crate) fn graph(name: &str, input: Contract, steps: Vec<Node>) -> Graph {
     Graph {
         id: name.into(),

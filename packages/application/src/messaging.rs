@@ -514,11 +514,14 @@ impl<S: RunStore> Application<'_, S> {
             workflow,
             translate: Ok,
         };
-        for (release, flow) in previous {
+        for (release, flow) in &previous {
+            if flow == &id {
+                continue;
+            }
             check(self.recovery.contains_key(&(release.clone(), flow.clone())))?;
             check(
                 self.retired_hooks
-                    .insert((release, trigger.clone()), binding(flow))
+                    .insert((release.clone(), trigger.clone()), binding(flow.clone()))
                     .is_none(),
             )?;
         }
@@ -536,7 +539,7 @@ impl<S: RunStore> Application<'_, S> {
         self.sdk_plans.insert(
             id.clone(),
             Graph {
-                id,
+                id: id.clone(),
                 version: "1".into(),
                 start: node.id.clone(),
                 max_steps: 1,
@@ -545,6 +548,25 @@ impl<S: RunStore> Application<'_, S> {
                 nodes: BTreeMap::from([(node.id.clone(), node)]),
             },
         );
+        for (release, flow) in previous {
+            if flow != id {
+                continue;
+            }
+            let graph = self.sdk_plans[&id].clone();
+            check(
+                self.retired_hooks
+                    .insert((release.clone(), trigger.clone()), binding(flow.clone()))
+                    .is_none(),
+            )?;
+            check(
+                self.recovery
+                    .insert((release.clone(), flow), graph)
+                    .is_none(),
+            )?;
+            self.recovery
+                .entry((release, delivery.clone()))
+                .or_insert_with(|| delivery_graph(sink.clone()));
+        }
         if !shared_child {
             self.sdk_plans
                 .entry(delivery)

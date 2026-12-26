@@ -1068,3 +1068,43 @@ fn shared_generation_excludes_private_memory() -> Result<()> {
     assert_eq!(answer.messages[1].content["ui"]["root"]["text"], "safe");
     Ok(())
 }
+
+#[test]
+fn digest_review_twice_sends_once_per_recipient() -> Result<()> {
+    let mut app = app(WorkflowBuilder::new("flow").then(reply("reply")).build()?)?;
+    let sink = Arc::new(Sink::default());
+    app.bind_notification_transport("sales", "slack", "T", sink.clone())?;
+    let alice = app.ensure_user(&caller())?.user_id;
+    let bob = app
+        .bind_surface_user(&VerifiedCaller::new("bob")?, "slack", "T", "U2")?
+        .user_id;
+    let recipients = vec![alice, bob];
+    let digest = builtins::digest(
+        "reports",
+        "sales",
+        builtins::NOTIFY_GROUP,
+        "reminders",
+        recipients,
+        "service",
+    )?;
+    app.register_workflow("reports", digest)?;
+    let r = app.run_workflow(
+        "reports",
+        "send-digest",
+        json!("records"),
+        Invocation {
+            caller: "service".into(),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(r.status, RunStatus::WaitingForApproval, "{:?}", r.error);
+    assert!(sink.0.lock().unwrap().is_empty());
+    assert!(app.decide(&r.id, "main/2:send", &caller(), true).is_err());
+    app.decide(&r.id, "main/2:send", &VerifiedCaller::new("service")?, true)?;
+    app.resume_workflow(&r.id)?;
+    app.resume_pending()?;
+    let sent = app.resume_workflow(&r.id)?;
+    assert_eq!(sent.status, RunStatus::Succeeded, "{:?}", sent.error);
+    assert_eq!(sink.0.lock().unwrap().len(), 2);
+    Ok(())
+}

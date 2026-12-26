@@ -61,3 +61,43 @@ The GTM agent and lead intake SHALL use the same versioned qualification workflo
 #### Scenario: Review without requalifying
 - **WHEN** a later sales review receives a verified qualification within that intake
 - **THEN** review reuses the result without a second evaluation and rejects mismatched or caller-forged evidence
+
+### Requirement: Simplify everyday SDK authoring
+The SDK SHALL support concise optional declarations for project components while preserving explicit builders, stable identities, project policy and source ownership. GTM SHALL demonstrate reduced agent, workflow, step, tool and trigger boilerplate without hiding its business logic.
+
+#### Scenario: Compare explicit and concise declarations
+- **WHEN** a developer builds equivalent definitions both ways
+- **THEN** graph transitions, contracts, dependencies, source mapping, model budgets and trigger authorization remain equivalent
+
+#### Scenario: Migrate the GTM project
+- **WHEN** GTM and HR use the concise project helpers and the demo follow-up graph executes
+- **THEN** HR remains web-only, GTM retains Slack and verified follow-up, and both parallel branches join in the same order with the same result
+
+#### Scenario: Choose macro or builder per declaration
+- **WHEN** a developer lists selections in the project-level macro in project.rs and uses optional registration syntax for each registrable kind including all seven families, tool and step presets, bindings, triggers and supporting resources
+- **THEN** each explicit declaration passes through the same typed builder, validation, grants, discovery and source mapping as the non-macro form
+- **AND** declaring or importing helpers alone installs nothing and carries no credential material
+
+### Requirement: Author trigger presets independently
+Macro and builder registration SHALL distinguish reusable trigger definitions from concrete route configuration without changing legacy identities.
+
+#### Scenario: Reuse a message preset
+- **WHEN** a developer selects Slack Message once and binds it to two agent workflows
+- **THEN** channel wiring shows one preset with two authorized usage links, while the route settings remain separate
+- **AND** selecting the preset alone neither activates ingress nor authorizes a call
+
+### Requirement: Compose selected named bodies
+The SDK SHALL bind named tools and reusable step bodies in either role alongside named agents and workflows without copying graph control or implicitly selecting dependencies.
+
+#### Scenario: One selection in two contexts
+- **WHEN** project.rs selects a named step implementation and a named tool once each
+- **THEN** each implementation can be called through a workflow step and an agent tool with its own placement permissions
+- **AND** no extra top-level collection or registration is necessary
+
+### Requirement: Resolve components from a running call
+The host SHALL pass read-only scoped project access from the initiating call through every nested call. Resolution SHALL use the same pinned implementations, approved placements, subject, narrowed limits, operation policy and trace ancestry. Retry and resume SHALL reconstruct access from durable pins without a process-global project, mutable application or user-provided credential fields.
+
+#### Scenario: Resolve inside a nested call
+- **WHEN** a user agent invokes a workflow whose step calls a tool after resume
+- **THEN** the step can resolve and execute the original authorized tool via its context and the child trace carries the parent path and original subject
+- **AND** access to a sibling binding, unapproved tool or newer project revision is denied before invocation
