@@ -2,6 +2,19 @@
 
 ## ADDED Requirements
 
+### Requirement: Select named observability in the project
+The project SHALL explicitly select its named typed Observability configuration. Its source SHALL own enablement, signal choices, sampling, safe redaction and bounded export settings. The SDK SHALL initialize and stop the pipeline on both hosts without manual project hooks. Credentials SHALL remain outside the declaration and inspection data.
+
+#### Scenario: Trace nested execution and recovery
+- **WHEN** a selected configuration traces an agent invoking a workflow and tool, then retrying or resuming
+- **THEN** authorized Studio users see correlated spans and logs with root identity and distinct attempts, bounded aggregate metrics remain accurate under sampling and no previously completed effect is replayed
+- **AND** untrusted callers cannot view another project's diagnostics, set privileged context or expose bodies and secrets
+
+#### Scenario: Validate and disable the configuration
+- **WHEN** two configurations compete, sampling is invalid or an unsafe exporter is requested
+- **THEN** startup fails safely before accepting work
+- **AND** disabled collection starts no exporters, required redaction cannot be weakened and shutdown leaves host-owned resources intact
+
 ### Requirement: Configure diagnostics once across hosts
 The SDK SHALL expose typed optional tracing, logs and metrics settings shared by default and supplied hosts. Lifecycle management SHALL avoid duplicate subscribers and exports, respect host ownership, preserve scoped Studio evidence and keep telemetry overhead and shutdown bounded. No exporter or personal data collection SHALL be implicitly enabled by project selection.
 

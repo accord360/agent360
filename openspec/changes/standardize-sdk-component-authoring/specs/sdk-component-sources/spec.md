@@ -15,6 +15,11 @@ Each named component SHALL provide its settings and validation at its source. Th
 - **THEN** trimming preserves tool and result pairs, GTM respects thread scope and neither user nor agent can read the other's history
 - **AND** persistent facts, semantic reads, indexing and automatic writes stay off until individually selected and authorized
 
+#### Scenario: Select memory without granting access
+- **WHEN** the project selects GTM and HR memories and each agent references its own selection by name
+- **THEN** each memory declaration owns its short-term history and separately disabled long-term settings, with no automatic read or write grant
+- **AND** missing, foreign, unselected or unauthorized references fail before reading history or storing knowledge
+
 #### Scenario: Exercise independent memory permissions
 - **WHEN** an authorized caller can recall but cannot write persistent facts with a configured retention bound
 - **THEN** only in-scope unexpired records are readable and writes, deleted records, foreign history and unauthorized retrieval remain blocked

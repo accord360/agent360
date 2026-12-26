@@ -18,6 +18,10 @@ Studio SHALL expose each authorized trigger and workflow association through Whe
 ### Requirement: Use the same concepts in Studio and the SDK
 Studio SHALL display the author-facing concepts from the SDK guide consistently in contextual editors, pickers, usage links, diagnostics and source review. Labels SHALL distinguish reusable definitions, configured placements, runtime instances and unavailable historical versions without changing stable references.
 
+#### Scenario: Inspect derived memory tools
+- **WHEN** an authorized editor checks project inspection and an agent's effective tools
+- **THEN** both views identify memory-derived Recall or Store, the originating AgentMemory, allowed operations and access restrictions without prompting manual registration or exposing facts
+
 #### Scenario: Identify shared tools and sandboxes
 - **WHEN** an editor inspects an agent tool, the same tool in a workflow and the isolated renderer
 - **THEN** Studio labels the shared item Tool in both contexts and presents Sandbox with its limits and network setting in one place

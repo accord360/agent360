@@ -27,7 +27,8 @@ The table gives the primary public spelling for new code and Studio wording. The
 | `RuntimeWorkspace` | `#[workspace]` → `AgentWorkspace`, `workspace` | Workspaces | Distinguish from catalog Workspace (tenant scope) and isolation::Workspace (backend). |
 | `SandboxPolicy`, `SandboxHandle`, `isolation::Sandbox` | `#[sandbox]` → `Sandbox`, `sandbox` | Sandbox | Network access, timeout and resource bounds are settings on Sandbox. Keep the runtime handle and executor internal to the binding. Retire the previous declaration name without an alias. |
 | `(String, ChatSurface)`, `surface` | `#[channel]` → `AgentChannel`, `channel` | Channels | Preserve surface keys and kinds. Avoid transport Channel and session Channel collisions. |
-| `ProjectTrigger`, `Trigger`, `TriggerPreset`, `triggers` | `#[trigger]` → `WorkflowTrigger`, `trigger` | Triggers / Triggered Workflows | Trigger remains an engine event. The channel names its selected preset. The only route syntax at project level is an inline pair. |
+| `ProjectTrigger`, `Trigger`, `TriggerPreset`, `triggers` | `#[trigger]` → `WorkflowTrigger`, `trigger` | Triggers | Select the SDK user message, user action, webhook or cron type and configure it at the owner. A trigger alone has no workflow destination. |
+| `TriggeredWorkflow` | `triggered_workflow(name => workflow)` | Triggered Workflows | Link one already selected configured trigger to one selected workflow. Preserve route identity and policy. |
 | `NotificationRoute` plus `NotificationWebhook` | `#[notification]` → `NotificationRoute`, `notification` | Notifications | Keep recipient intent separate from runtime Notification and incoming trigger. The declaration names the selected trigger and channel and owns the audience policy. |
 | `ReplyPolicy`, `channels/replies.rs` | retain `ReplyPolicy` under `AgentChannel` | Reply policy | Preserve origin rules independently of the Reply operation. |
 | `ModelProcessor`, `Processor`, continuation resource | `#[processor]` → `AgentProcessor`, `processor` | Processors / Verified follow-up | Adapt the relevant typed hook. Preserve existing Processor trait and ModelProcessor backend. Follow-up is agent behavior. |
@@ -38,6 +39,7 @@ The table gives the primary public spelling for new code and Studio wording. The
 | `Callable<I,O>`, `ProjectBindings` | `Callable<I,O>`, `Bindings` for advanced resolution | Use as tool / Use as step | Keep typed call mappings. SDK supplies the scoped resolver. |
 | `Skill`, `ConnectedApp` | retain typed values, `skill`, `connected_app` | Skills / Connected Apps | Preserve explicit grants and app-specific operations. |
 | `McpServerDefinition`, `agent360_sdk::McpServer` | `#[mcp_server]` → `authoring::McpServer`, `mcp_server` | MCP Server / MCP Servers | Qualify the runtime interface as `agent360_sdk::McpServer`. Preserve server-qualified operations and independent downstream grants. Retire the old declaration name. |
+| `init_from_env`, `start_telemetry` | `#[observability]` → `Observability`, `observability` | Observability | One selected configuration owns sampling and safe signal settings. SDK owns lifecycle. |
 | `ProjectSource`, `ProjectResource`, `SourceWriter` | derived source location, derived settings and reviewed route pair spans | Project source / Diagnostic catalog | Keep trusted extension metadata available to custom authors. Eliminate raw metadata records from ordinary projects. |
 
 Use `agent360_sdk::authoring` for the new surface and selective prelude exports. Check root, prelude, attribute and downstream import collisions before stabilizing. Import `agent360_sdk::authoring::Tool` in author code. Execution adapters use the fully qualified trait and keep core metadata internal. Only identical representations may use temporary re-exports. Use checked conversions for changed contracts and keep stable builder escapes. See migration gates below.
@@ -63,11 +65,20 @@ project.resource_workflow(move |b| workflows::lead_qualification_report::bound_w
 
 ```rust
 project! { APPLICATION_KEY;
-    // Selected SDK operations and channel event
+    // Selected SDK operations
     step(builtins::CALL_AGENT);
     step(builtins::REPLY);
     step(builtins::NOTIFY_GROUP);
-    channel_event(builtins::SLACK_MESSAGE);
+    step(builtins::CONDITIONAL);
+    step(builtins::PARALLEL);
+    step(builtins::COLLECT);
+    step(builtins::FOR_EACH);
+    step(builtins::ITERATE);
+
+    trigger(builtins::CRON);
+    trigger(builtins::USER_MESSAGE);
+    trigger(builtins::USER_ACTION);
+    trigger(builtins::WEBHOOK);
 
     // Independent project exports
     model_profile(gtm_model);
@@ -75,6 +86,7 @@ project! { APPLICATION_KEY;
     model_profile(flash_36);
     model_profile(hr_model);
     storage(primary_storage);
+    observability(gtm_signals);
     memory(gtm_memory);
     memory(hr_memory);
     channel(web);
@@ -98,14 +110,18 @@ project! { APPLICATION_KEY;
     sandbox(report_builder);
     workflow(lead_qualification_report);
 
+    trigger(daily_capacity);
+    trigger(gtm_webhook);
+    trigger(lead_import);
+    trigger(discount_request);
     trigger(notification_test);
     notification(slack_notifications);
 
-    // Select each trigger and its one workflow together.
-    trigger(daily_capacity => capacity_plan);
-    trigger(gtm_webhook => gtm_flow);
-    trigger(lead_import => lead_audit);
-    trigger(discount_request => discount_review);
+    // Associate already selected endpoints.
+    triggered_workflow(daily_capacity => capacity_plan);
+    triggered_workflow(gtm_webhook => gtm_flow);
+    triggered_workflow(lead_import => lead_audit);
+    triggered_workflow(discount_request => discount_review);
 }.build()
 ```
 
@@ -190,6 +206,7 @@ agent360_src/
   model_profiles/           defaults.rs, gtm_model.rs, hr_model.rs, flash_35.rs, flash_36.rs
   memory/                   gtm_memory.rs, hr_memory.rs
   storage/                  primary.rs
+  observability/            gtm_signals.rs
   tables/                   leads.rs, lead_qualifications.rs
   workspaces/               lead_reports.rs
   sandboxes/                report_builder.rs
@@ -207,7 +224,7 @@ agent360_src/
   fixtures/                 only referenced offline providers and synthetic cases
 ```
 
-Keep the verified follow-up handler with the GTM agent (private helpers may stay in a supporting module outside agents). Preserve prompts, evidence boundaries and diagnostics. Move reusable guard hooks into processors only when explicitly selected. No file in agents other than prompts and agent exports. Agent selection never implicitly picks a profile, tool or Slack installation.
+Keep the verified follow-up handler with the GTM agent (private helpers may stay in a supporting module outside agents). Preserve prompts, evidence boundaries and diagnostics. Move reusable guard hooks into processors only when explicitly selected. No file in agents other than prompts and agent exports. Agent selection never implicitly picks a profile, ordinary tool or Slack installation.
 
 **Named resources** replace `table()`, `storage()`, `memory()` and separate hand-registered plans. The annotation supplies the sole stable key. The author retains the row schemas, relation predicate, storage roles and policy.
 
@@ -231,7 +248,24 @@ fn primary_storage() -> ApplicationStorage {
 
 #[memory(name = "gtm-memory")]
 fn gtm_memory() -> AgentMemory {
-    AgentMemory::history(8).thread_scoped().storage("primary")
+    AgentMemory::new("primary")
+        .short_term(ShortTerm::history(8).thread_scoped())
+        .long_term(LongTerm::off())
+}
+
+#[memory(name = "hr-memory")]
+fn hr_memory() -> AgentMemory {
+    AgentMemory::new("primary")
+        .short_term(ShortTerm::history(8))
+        .long_term(LongTerm::off())
+}
+
+// Illustrative replacement for LongTerm::off() in an authorized project only.
+fn approved_knowledge() -> LongTerm {
+    LongTerm::facts::<ApprovedFact>()
+        .scope(Scope::project_user_agent_thread())
+        .read(true).write_after_reply(false)
+        .retention_days(30).max_entries(50)
 }
 ```
 
@@ -239,26 +273,28 @@ fn gtm_memory() -> AgentMemory {
 
 Use the same named factories for `lead_reports() -> AgentWorkspace` and `report_builder() -> Sandbox`. Report declarations request typed tables, scoped workspace and sandbox by name. Move schema provisioning out of `bound_workflow` into reviewed activation. Preserve `Related<Lead>`, operation IDs, single evaluation, durable receipts and authorization on both tables. Only `lead-qualification-report/render-report` receives a render capability. Keep `json-pretty-v1`, no network, 512/1024 byte input/output bounds, 1000 ms timeout, 900 s TTL, ownership and revocation checks. Explicitly verify disabled, mock and isolated real renderer paths with synthetic data.
 
+**Memory-provided tools.** The only exception to individual tool selection is a memory explicitly chosen in the project, referenced by the agent and configured for long-term operations. `approved_knowledge()` above supplies Recall only. With `.read(false).write_after_reply(true)` it supplies Store only. Enabling both supplies both, while GTM and HR get neither by default. Never select these derived uses again in `project.rs`. A manually supplied same-name tool or duplicate binding fails with its owning path. Check eligibility during compilation and intersect with live subject, scope, resource, operation and placement rights at discovery and again before execution. Studio and project inspection distinguish conditional availability from effective authority and show the owning AgentMemory and agent path. Never expose another user's grants or facts. Validate typed facts and limits. Stage Store until successful completion, recheck policy and commit once using a scoped run, placement and tool-call key. A cancelled or failed reply cannot persist a new fact. Expiry, deletion or revocation prevent access and retries cannot resurrect data.
+
 **Profiles** depend on [add-named-model-profiles](../add-named-model-profiles/design.md). Its illustrative `models::gemini_flash` spelling can lower through the existing binding internally. Expose `model_profiles/defaults.rs` for shared options and independently named exports for `gtm-model`, `hr-model` and reviewed alternatives. Keep default Gemini 3.1 Flash-Lite, default-only Minimal thinking, 1024 output tokens, environment override behavior, 3.5 Flash-Lite and 3.6 Flash choices, separate fixture/gtm and fixture/hr. Respect compatible evidence and per-agent allowlists. Effective calls use the tightest approved limit including live 4 or fixture 8 ceiling. No implicit capability or test permission from a profile. The profile proposal owns evidence, eligibility UI, pinning and migrations. This proposal owns naming, exports and GTM consumption.
 
 ### 5. Put routing in one place
 
-`trigger(daily_capacity => capacity_plan)` selects a named trigger and references an explicitly selected workflow. Resolve the Rust symbols to stable IDs, never guess by string conversion. Singular `trigger(notification_test)` selects the separately named opt-in webhook consumed by the notification route. It is not a fifth workflow pair. Inbound Web and Slack bindings remain agent and channel concerns. Existing triggered workflow identities and per-route subject configuration are preserved. No separate binding directory, second registration object, reverse map or editable destinations file.
+`triggered_workflow(daily_capacity => capacity_plan)` connects two previously selected endpoints. The named trigger must itself reference one selected SDK type. Resolve the Rust symbols to stable IDs, never guess by string conversion. Singular `trigger(notification_test)` selects the separately named opt-in webhook consumed by the notification route. It is not a fifth workflow pair. Inbound Web and Slack bindings remain agent and channel concerns. Existing triggered workflow identities and per-route subject configuration are preserved. No separate binding directory, second registration object, reverse map or editable destinations file.
 
 ```rust
 #[trigger(name = "daily-capacity")]
 fn daily_capacity() -> WorkflowTrigger {
-    WorkflowTrigger::cron("0 0 9 * * *").timezone(reviewed_zone())
+    builtins::CRON.schedule("0 0 9 * * *").timezone(reviewed_zone())
 }
 
 #[trigger(name = "gtm-webhook")]
 fn gtm_webhook() -> WorkflowTrigger {
-    WorkflowTrigger::webhook().verify(gtm_request_policy())
+    builtins::WEBHOOK.verify(gtm_request_policy())
 }
 
 #[channel(name = SLACK)]
 fn slack() -> AgentChannel {
-    AgentChannel::slack().event(builtins::SLACK_MESSAGE).replies(private_slack)
+    AgentChannel::slack().replies(private_slack)
 }
 
 #[notification(name = "slack-notifications")]
@@ -267,6 +303,8 @@ fn slack_notifications() -> NotificationRoute {
         .trigger("notification-test").allow_sender(DEMO_OWNER).limit(16)
 }
 ```
+
+SDK trigger types supply mechanics. Slack's normal incoming event requires the selected `builtins::USER_MESSAGE`. Slack-specific settings stay on the channel. A selected `builtins::USER_ACTION` enables no interaction by itself. Daily Capacity configures `builtins::CRON` with its reviewed schedule. Each of the distinct GTM webhook, lead import, discount request and notification test declarations references the same selected `builtins::WEBHOOK` with independent verification, filter and sender rules. A missing or mismatched SDK type is an error even when the file exists. A configured trigger contains no workflow target. A Triggered Workflow alone connects it to a workflow. Reject a workflow pair passed to the standalone `trigger` selector. Customize it on the channel with `.event(custom_event)`. GTM references Slack directly. Derive the existing typed trigger metadata and per-agent usage edges during validation. No separate Slack-specific event selection is needed. Reject incompatible channel kinds or duplicate event identities. Inbound metadata confers no installation, listener, authorization, Reply or delivery rights.
 
 Preserve current schedule semantics when no explicit zone exists. Trigger settings own predicates, verification and reviewed route policy, including original target discriminator, identity and authorized account choices. The pair alone identifies its destination. Verify these exact migrations from `triggers/routes.json`.
 
@@ -299,6 +337,31 @@ fn gtm_flow(ctx: &Bindings) -> Result<Workflow<String, Reply>> {
 ```
 
 The compiled Call Agent placement defaults to reconciliation for uncertain external effects. Refuse `Pure` for a model-capable use. Require transport evidence before allowing idempotent retry. Preserve release, model profile, typed request/result, allowed tools, approval subject, command receipt, step path and consumed budget. Retry verified pre-send failures only within limits. Reuse recorded completion after interruption. Reconcile ambiguous provider acceptance before any further dispatch. Replies have independent receipts. No raw provider error, history or secret in diagnostics.
+
+**Workflow controls.** Each operation is explicitly selected above. The SDK supplies typed placements. The workflow supplies topology, local functions and limits. Check the selected operation at build time even when a branch would be skipped.
+
+```rust
+// Lead Intake, one outcome for a given assessment.
+let next = ctx.conditional("qualified", |q: &Qualification| q.qualified)?
+    .when_true(prepare_brief).otherwise(nurture);
+
+// Demo Follow Up, two named paths and a typed join.
+let parts = ctx.parallel("sales-context")?
+    .branch("Agenda", demo_agenda).branch("Discovery", discovery_questions);
+let draft = parts.then(ctx.collect("assemble", |ordered: Vec<String>| {
+    Ok(ordered.join("\\n"))
+})?);
+
+// Lead Audit, one result per input, indexed errors retained.
+let audit = ctx.for_each("audit", audit_row)?
+    .max_items(64).concurrency(3).collect_errors();
+
+// Capacity Plan, a bounded repeat with an explicit stop predicate.
+let days = ctx.iterate("estimate-day", estimate_next_day)?
+    .while_true(|plan: &Plan| plan.next_day <= 5).max_iterations(5);
+```
+
+A Conditional runs exactly one path with compatible output. Parallel schedules independent paths under a shared budget. Collect validates all required results and assembles them in declared order regardless of completion order. For Each maps a bounded input list by stable index with fail-fast or collected errors. Iterate evaluates the predicate before the first and every subsequent pass, including the final check. A false initial predicate returns the seed. A still-true predicate at the bound fails explicitly. Keep capacity's days 1–5, total 18, original placement identities and prior pinned range plans. Persist decisions, per-branch and per-index completion, loop position and receipts. Reject zero concurrency, missing join inputs, invalid limits and type mismatches. Cancellation stops new admissions, reconciles uncertain effects and never repeats finished work after recovery.
 
 Extend existing typed builders for local map, named conditional, parallel join, list/range iteration, nested use, review and finish. SDK owns lowering to Graph, typed validation, deterministic branch order and input source selection. No generic default `Pure` for external actions. Preserve behavior against golden traces of all seven consumers of `steps/graph.rs`.
 
@@ -350,6 +413,20 @@ fn main() -> agent360_sdk::Result<()> {
 }
 ```
 
+**Named observability.** `observability(gtm_signals)` selects this declaration. Neither a server hook nor a process-wide initializer is needed in project code.
+
+```rust
+#[observability(name = "gtm-signals")]
+fn gtm_signals() -> Observability {
+    Observability::new().enabled(true)
+        .logs(SafeJson).traces(Sample::Ratio(0.25)).metrics(Bounded)
+        .redact(Redaction::Strict).export_if_bound("private-otlp")
+        .queue_capacity(1024).flush_timeout_ms(1500)
+}
+```
+
+Reject duplicate selections, invalid sampling, unbounded settings and raw secrets. The deployment supplies the optional private endpoint and credentials, may narrow collection and cannot weaken mandatory redaction. A disabled configuration does not create exporters. In both hosts the SDK owns initialization, correlation and bounded shutdown of its pipeline, leaving a supplied subscriber intact. Propagate trusted context across agent, workflow, tool and nested calls. Keep root identity on retries and resume with distinct attempt spans linked to the saved operation without replaying prior signals. Provide scoped Studio run details and aggregate measures without exposing payloads or credential material. Unselected or disabled tracing produces no fabricated evidence.
+
 **Default path.** The starter supplies this entire `src/main.rs`. After authoring `src/agent360_src/project.rs` use `cargo run -- start-api` in the project. Existing package-qualified and Compose entry points keep their arguments. This is a proposed single macro invocation, with no separate server CLI installation or Studio process in the binary.
 
 ```rust
@@ -368,12 +445,9 @@ async fn mount(host: MyAdapter, verifier: TrustedVerifier) -> Result<()> {
         .authenticate(verifier)
         .middleware(ValidateLocale)
         .route(Route::post::<Estimate, Quote>("/quote", quote).require("quotes.read"));
-    let signals = ObservabilitySettings::default()
-        .logs(SafeJson).traces(Sample::All).metrics(Bounded)
-        .use_host_subscriber();
     Launcher::new(agent360_sdk::compiled_project!())
         .server(settings)
-        .observability(signals)
+        .use_host_subscriber()
         .serve_with(host).await
 }
 ```
@@ -388,7 +462,7 @@ async fn mount(host: MyAdapter, verifier: TrustedVerifier) -> Result<()> {
 | `configure_runtime`, `project(&Models::Fixture, false)` for storage, overlay and fixture data | Named storage factory, logical dependencies, authorized offline examples | Prepare one validated plan. Open and check each required role once, reuse supplied stores, release only owned resources, and reject missing durable capabilities. Provisioning requires separate approval. |
 | `launch`, local environment helpers, Studio credentials and Slack setup | Channel modes, authorized origins, scoped policies | Preserve explicit shell precedence and existing local Studio-only ignored-file behavior. Retain private generated-token lifecycle, reject chat token reuse. Keep Compose admin on `/studio-ipc/admin.sock` and refuse sharing that standalone socket across workspace projects. Never arm live Slack, providers, external writers or reports from detection of a key. |
 | `recovery`, previous graph constructors, retired versions and test demo | Current workflow behavior, declared history transformations and intentional demo use cases | Verify persisted work before activation, migrate or drain safely. Keep a fixture-only demo command with no real delivery. Port example-specific tests out of deleted modules. |
-| `init_from_env`, telemetry guard, process lifetime | No deployment subscriber in a component | SDK default process or explicit host owns runtime, cancellation, logging, optional exporters and bounded flush. Custom hosts keep their existing subscriber. |
+| `init_from_env`, telemetry guard, process lifetime | Named Observability settings | SDK manages the selected pipeline, cancellation, logging, optional exporters and bounded flush in either host. Custom hosts keep their existing subscriber. |
 
 **Ordering and failure rules**
 

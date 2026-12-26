@@ -10,6 +10,21 @@ GTM SHALL explicitly select SDK and project declarations in one project file. It
 - **THEN** it contains only necessary imports and declaration framing, named selections and inline pairs, with no settings overrides, runtime conditions, loaders, configuration closures, role conversions, handlers or channel bindings
 - **AND** no separate triggered workflow folder, editable destination file or reverse registration is needed and selection alone enables no listener, delivery, store provisioning or grants
 
+#### Scenario: Select Slack once
+- **WHEN** GTM references the explicitly selected Slack channel
+- **THEN** the channel supplies its typed incoming message event and supports an explicit channel-local override using the selected user message type without a second Slack-specific preset
+- **AND** incompatible event kinds fail validation, metadata retains each authorized usage path and no connection, grant, listener, reply or delivery occurs without independent verified activation
+
+#### Scenario: Distinguish a trigger from its workflow destination
+- **WHEN** an author explicitly selects the SDK CRON, WEBHOOK, USER_MESSAGE and USER_ACTION types, then selects named uses of the required types
+- **THEN** the configured trigger owns schedule or verification settings and has no workflow destination without a `triggered_workflow(name => workflow)` pair
+- **AND** a standalone `trigger(name)` cannot accept a workflow destination and selection alone activates no listener or grant
+
+#### Scenario: Require all selections before wiring
+- **WHEN** Daily Capacity references CRON and multiple independent named triggers reference WEBHOOK
+- **THEN** each pair requires both a selected configured trigger and workflow plus a selected underlying SDK type, preserving each trigger's distinct settings and identity
+- **AND** a missing or incompatible type, raw type used as an endpoint, missing configured use or unselected destination fails without installation or execution, including channel use without USER_MESSAGE
+
 #### Scenario: Preserve all four existing routes
 - **WHEN** the migrated project resolves daily-capacity, gtm-webhook, lead-import and discount-request
 - **THEN** their destinations are capacity-plan, gtm-flow, lead-audit and discount-review respectively with existing trigger filters, identities, connection choices, durable routing keys and approval checks intact
