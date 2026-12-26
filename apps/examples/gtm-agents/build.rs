@@ -23,7 +23,7 @@ fn walk(root: &Path, files: &mut BTreeMap<String, String>) {
         if relative.contains("/agents/") && !relative.contains("/prompts/") {
             let text = fs::read_to_string(&path).unwrap();
             assert!(
-                text.contains("#[agent360_sdk::agent") && name.ends_with(".rs"),
+                text.contains("pub(crate) fn agent() -> ProjectAgent") && name.ends_with(".rs"),
                 "agent file must export an agent"
             );
         }

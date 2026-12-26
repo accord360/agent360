@@ -522,7 +522,7 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>()
         };
         let default = workflows(&base);
-        assert_eq!(default.len(), 8);
+        assert_eq!(default.len(), 9);
         let key = format!("workflow/{ID}");
         let mut nine = workflows(&enabled);
         assert!(nine.remove(&key));
@@ -819,8 +819,9 @@ mod tests {
             }
         }
         let qualified = app
-            .tool(QUALIFY_LEAD)?
-            .invoke(synthetic()["lead"].clone())?;
+            .execute_workflow("qualify-lead", synthetic()["lead"].clone(), ctx.clone())?
+            .output
+            .ok_or_else(unavailable)?;
         assert_eq!(qualified["qualified"], true);
         let caller = VerifiedCaller::new(DEMO_OWNER)?;
         for (agent, query) in [

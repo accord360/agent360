@@ -3065,6 +3065,84 @@ async fn registry_http_matches_scoped_sdk_and_masks_hidden_keys() {
     };
     assert_eq!(get("", "invalid").await.0, 401);
     let allowed = BTreeSet::from(["agent/sales".into()]);
+    let query = agent360_application::inventory::Browse::default();
+    let expected = app
+        .browse_registry(DiscoveryScope::Only(&allowed), false, &query)
+        .unwrap();
+    let service = async |method: &str| {
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/admin/services")
+                    .method(method)
+                    .header("authorization", "Bearer fixture")
+                    .header("x-sales-only", "true")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"trigger":"tick","workflow":"flow","revision":"old"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    };
+    assert_eq!(service("POST").await.status(), 403);
+    let scoped = service("GET").await;
+    let state: Value =
+        serde_json::from_slice(&to_bytes(scoped.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(state, json!({"assign":false,"routes":[],"services":[]}));
+    assert_eq!(expected["items"].as_array().unwrap().len(), 1);
+    for scope in [
+        DiscoveryScope::All,
+        DiscoveryScope::Only(&allowed),
+        DiscoveryScope::Only(&BTreeSet::new()),
+    ] {
+        let cli = agent360_adapters::incoming::cli::definitions_json(&app, scope, "{}").unwrap();
+        assert_eq!(cli, app.browse_registry(scope, false, &query).unwrap());
+    }
+    let full = app
+        .browse_registry(
+            DiscoveryScope::All,
+            false,
+            &agent360_application::inventory::Browse {
+                key: Some("agent/sales".into()),
+                direction: Some("incoming".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        full["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["target"]["key"] == "agent/sales")
+    );
+    for (token, status) in [("Bearer fixture", 200), ("invalid", 401)] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/admin/definitions")
+                    .header("authorization", token)
+                    .header("x-sales-only", "true")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), status);
+        if status == 200 {
+            assert_eq!(
+                serde_json::from_slice::<Value>(
+                    &to_bytes(response.into_body(), 16384).await.unwrap()
+                )
+                .unwrap(),
+                expected
+            );
+        }
+    }
     let local = app.registry(DiscoveryScope::Only(&allowed));
     let full = app.registry(DiscoveryScope::All);
     let workflow = full.resolve("workflow/sales-flow").unwrap();

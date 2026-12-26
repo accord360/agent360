@@ -81,6 +81,18 @@ export type Execution =
       sources: Record<string, string[]> | null;
     };
 export type Trace = Run & {
+  access?:
+    | { unavailable: true }
+    | {
+        mode: string;
+        waiting: boolean;
+        assignments: {
+          service: string;
+          operation: string;
+          path: string[];
+          source: string;
+        }[];
+      };
   execution?: Execution;
   pinned_settings?:
     | { commit: string; settings: string; limits: Record<string, number> }

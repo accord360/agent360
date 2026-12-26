@@ -22,6 +22,13 @@ impl<S: RunStore> Application<'_, S> {
                 )?;
             }
             resuming = true;
+            if saved.release == self.settings.release
+                && saved.context.composition_revision.is_some()
+                && saved.context.composition_revision != self.composition_pin
+            {
+                return Err(Error("composition revision unavailable".into()));
+            }
+            context.composition_revision = saved.context.composition_revision;
             context.release_pin = saved.context.release_pin;
             context.config_generation = saved.context.config_generation;
             context.control_root = saved.context.control_root;
@@ -39,6 +46,17 @@ impl<S: RunStore> Application<'_, S> {
             } else {
                 context.control_root = None;
             }
+        }
+        if let Some(pin) = &context.composition_revision {
+            if self.composition_pin.as_ref() != Some(pin)
+                && !resuming
+                && (!context.durable
+                    || self.execution_release(&context.run_id, context)? == self.settings.release)
+            {
+                return Err(Error("composition revision unavailable".into()));
+            }
+        } else if !resuming {
+            context.composition_revision = self.composition_pin.clone();
         }
         self.admit_release(id, context, resuming)?;
         self.pin(context)?;

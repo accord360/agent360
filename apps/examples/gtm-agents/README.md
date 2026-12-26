@@ -711,3 +711,19 @@ tests do not populate **Runs & traces**. That view shows recorded runs
 available to the connected caller.
 
 See [Workspace selection and storage](../../../docs/WORKSPACE_STORAGE.md) for the registered primary factory, multi-project grants, durable bindings and verification steps.
+
+### Follow one definition across the project
+
+Open `src/agent360_src/project.rs`. The SDK selections come first. Both message
+workflows resolve Reply through `p.reply()?`. Removing that selection prevents
+assembly. The Slack Message event is wired only to GTM. HR remains web-only.
+Common budgets come from project settings with the host ceiling applied.
+The HR model uses the normal loop. GTM retains its verified follow-up handler.
+
+In release v4, `assess-lead` runs inside `qualify-lead`. The agent calls that workflow
+as `qualify_lead` and lead intake calls it as a child. Sales review receives the
+result with the qualification tool disabled. Try twelve seats at a monthly USD budget
+of 300 and 299 in the offline fixture. The first produces a demo plan and the second
+a budget review. Follow the intake step's child run to inspect the single assessment.
+Retain the v1–v3 recovery definitions until old checkpoints and receipts drain.
+Regenerate the Studio index after changing source and use check-sources before review.

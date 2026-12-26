@@ -35,6 +35,9 @@
     "fixtures/models": [
       "src/agent360_src/models/offline.rs"
     ],
+    "function/assess-lead": [
+      "src/agent360_src/tools/qualify_lead.rs"
+    ],
     "memory-policy/gtm-memory": [
       "src/agent360_src/memory/gtm_memory.rs"
     ],
@@ -118,6 +121,12 @@
     ],
     "step-definition/internal-draft": [
       "src/agent360_src/steps/internal_draft.rs"
+    ],
+    "step-definition/sdk.notify-group": [
+      "src/agent360_src/project.rs"
+    ],
+    "step-definition/sdk.reply": [
+      "src/agent360_src/project.rs"
     ],
     "step/[\"batch-follow-up\",\"collect-plans\"]": [
       "src/agent360_src/workflows/batch_follow_up.rs"
@@ -206,6 +215,9 @@
     "step/[\"lead-intake\",\"sales-review\"]": [
       "src/agent360_src/workflows/lead_intake.rs"
     ],
+    "step/[\"qualify-lead\",\"assess\"]": [
+      "src/agent360_src/workflows/qualify_lead.rs"
+    ],
     "storage/primary": [
       "src/agent360_src/storage/primary.rs"
     ],
@@ -236,6 +248,9 @@
     "trigger-definition/lead-import": [
       "src/agent360_src/triggers/lead_import.rs"
     ],
+    "trigger-preset/slack-message": [
+      "src/agent360_src/project.rs"
+    ],
     "trigger/notification-test": [
       "src/agent360_src/notifications/slack.rs"
     ],
@@ -262,6 +277,9 @@
     ],
     "workflow/lead-intake": [
       "src/agent360_src/workflows/lead_intake.rs"
+    ],
+    "workflow/qualify-lead": [
+      "src/agent360_src/workflows/qualify_lead.rs"
     ],
     "workspace/lead-reports": [
       "src/agent360_src/workspaces/lead_reports.rs"
@@ -299,6 +317,15 @@
       "schema": {},
       "writer": null,
       "read_only": "Offline provider implementations"
+    },
+    "function/assess-lead": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
     },
     "memory-policy/gtm-memory": {
       "version": 1,
@@ -520,6 +547,24 @@
       "writer": "rust",
       "read_only": null
     },
+    "step-definition/sdk.notify-group": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "step-definition/sdk.reply": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
     "storage/primary": {
       "version": 1,
       "references": [],
@@ -684,6 +729,15 @@
       "writer": "rust",
       "read_only": null
     },
+    "trigger-preset/slack-message": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
     "workspace/lead-reports": {
       "version": 1,
       "references": [],
@@ -763,6 +817,7 @@
     "step/[\"lead-intake\",\"prepare-brief\"]": "rust",
     "step/[\"lead-intake\",\"qualify-lead\"]": "rust",
     "step/[\"lead-intake\",\"sales-review\"]": "rust",
+    "step/[\"qualify-lead\",\"assess\"]": "rust",
     "surface/slack": "rust",
     "surface/web": "rust",
     "tool/qualify_lead": "rust",
@@ -774,7 +829,8 @@
     "workflow/gtm-flow": "rust",
     "workflow/hr-flow": "rust",
     "workflow/lead-audit": "rust",
-    "workflow/lead-intake": "rust"
+    "workflow/lead-intake": "rust",
+    "workflow/qualify-lead": "rust"
   },
   "references": {
     "agent/gtm": [
@@ -811,6 +867,15 @@
     ],
     "step/[\"lead-intake\",\"internal-draft\"]": [
       "step-definition/internal-draft"
+    ],
+    "step/[\"qualify-lead\",\"assess\"]": [
+      "function/assess-lead"
+    ],
+    "workflow/gtm-flow": [
+      "step-definition/sdk.reply"
+    ],
+    "workflow/hr-flow": [
+      "step-definition/sdk.reply"
     ]
   }
 }

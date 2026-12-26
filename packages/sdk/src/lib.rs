@@ -25,7 +25,7 @@ pub use bootstrap::{
 
 extern crate self as agent360_sdk;
 pub use agent360_macros::{
-    agent, agent_registration, project_source, step, tool, typed_tool, workflow,
+    agent, agent_registration, project, project_source, register, step, tool, typed_tool, workflow,
 };
 
 pub mod authoring;
@@ -46,7 +46,7 @@ pub use agent360_core::{
     FanOutInput, FanOutItem, FanOutOptions, FanOutReport,
 };
 
-pub use agent360_core::{RunRecord, StepHost, StoreCaps, TaskOutcome, VersionedState};
+pub use agent360_core::{McpServer, RunRecord, StepHost, StoreCaps, TaskOutcome, VersionedState};
 
 pub use agent360_core::{Notification, NotificationConversation, ResolvedNotification};
 
@@ -89,3 +89,14 @@ pub use agent360_adapters::connections;
 pub use agent360_adapters::operator_client;
 
 pub mod sources;
+
+pub use project::{
+    AppAdapter, AppOperation, AppRequirement, ChatSurfaceKind, ConnectedApp, McpServerDefinition,
+    TriggerPreset,
+};
+mod binding;
+pub use agent360_core::composition::{RunComponent, RunProject};
+pub use binding::Callable;
+pub mod composition;
+pub use composition::{DefinitionRef, Function, Occurrence, UseRef, UseRole};
+pub mod builtins;

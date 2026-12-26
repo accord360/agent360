@@ -13,12 +13,12 @@ pub(crate) fn hr_flow(input: String) -> Result<String> {
 
 use agent360_sdk::{Effect, Graph, WorkflowBuilder};
 
-pub(crate) fn workflow() -> Result<Graph> {
+pub(crate) fn workflow(reply: agent360_sdk::builtins::Reply) -> Result<Graph> {
     WorkflowBuilder::new(HR_FLOW)
         .version("3")
         .then(hr_flow::step(Effect::Pure))
         .then(steps::generate_response(crate::constants::HR))
-        .then(agent360_sdk::messaging::reply("reply").text())
+        .then(reply.text("reply"))
         .max_steps(8)
         .build()
 }

@@ -4,7 +4,11 @@ use super::{
     settings::defaults, storage, tables, tools, triggers, workflows, workspaces,
 };
 use crate::constants::*;
-use agent360_sdk::{Project, ProjectResource, Result, SourceWriter, project_source};
+use agent360_sdk::{
+    Project, ProjectAgent, ProjectResource, Result, SourceWriter,
+    builtins::{NOTIFY_GROUP, REPLY, SLACK_MESSAGE},
+    project_source,
+};
 use serde_json::json;
 
 // Bootstrap needs these roles before it can open the selected store.
@@ -34,167 +38,71 @@ pub(crate) fn declare_bound(
     let mut routes = triggers::routes::load()?;
     let (web, web_surface) = channels::web();
     let (slack, slack_surface) = channels::slack();
-    let project = Project::builder(APPLICATION_KEY, project_source!("project.rs"))
-        .model(
-            GTM_MODEL,
-            models.gtm(),
-            project_source!("models/gemini_flash.rs"),
-        )
-        .model(
-            HR_MODEL,
-            models.hr(),
-            project_source!("models/gemini_flash.rs"),
-        )
-        .memory(
-            memory::gtm_memory::memory(),
-            project_source!("memory/gtm_memory.rs"),
-        )
-        .memory(
-            memory::hr_memory::memory(),
-            project_source!("memory/hr_memory.rs"),
-        )
-        .tool(
-            tools::qualify_lead::register(),
-            project_source!("tools/qualify_lead.rs"),
-        )
-        .surface(&web, web_surface, project_source!("channels/web.rs"))
-        .surface(&slack, slack_surface, project_source!("channels/slack.rs"))
-        .model_processor(
-            "lead-qualification",
-            processors::lead_qualification::guard,
-            project_source!("processors/lead_qualification.rs"),
-        )
-        .resource(processors::verified_follow_up::definition())
-        .reply_policy(
-            "replies",
-            channels::replies::private(models.live()),
-            project_source!("channels/replies.rs"),
-        )
-        .agent(agents::gtm::agent(models, limits.gtm))
-        .agent(agents::hr::agent(models, limits.hr))
-        .named_step(
-            "generate-response",
-            "Generate Response",
-            project_source!("steps/generate_response.rs"),
-        )
-        .step("internal-draft", project_source!("steps/internal_draft.rs"))
-        .workflow(
-            workflows::gtm_flow::workflow(approval)?,
-            project_source!("workflows/gtm_flow.rs"),
-        )
-        .workflow(
-            workflows::hr_flow::workflow()?,
-            project_source!("workflows/hr_flow.rs"),
-        )
-        .workflow(
-            workflows::lead_intake::workflow(approval),
-            project_source!("workflows/lead_intake.rs"),
-        )
-        .workflow(
-            workflows::demo_follow_up::workflow(),
-            project_source!("workflows/demo_follow_up.rs"),
-        )
-        .workflow(
-            workflows::batch_follow_up::workflow(),
-            project_source!("workflows/batch_follow_up.rs"),
-        )
-        .workflow(
-            workflows::capacity_plan::workflow(),
-            project_source!("workflows/capacity_plan.rs"),
-        )
-        .workflow(
-            workflows::lead_audit::workflow(),
-            project_source!("workflows/lead_audit.rs"),
-        )
-        .workflow(
-            workflows::discount_review::workflow(),
-            project_source!("workflows/discount_review.rs"),
-        )
-        .triggers(triggers::daily_capacity::trigger(&mut routes)?)
-        .triggers(triggers::gtm_webhook::trigger(&mut routes)?)
-        .triggers(triggers::lead_import::trigger(&mut routes)?)
-        .triggers(triggers::discount_request::trigger(&mut routes)?)
-        .notification(
-            notifications::slack::route(),
-            notifications::slack::webhook(),
-            project_source!("notifications/slack.rs"),
-        )
-        .registered_storage(
-            STORAGE,
-            storage::primary::plan(reporting),
-            project_source!("storage/primary.rs"),
-        )
-        .table(tables::leads::table(), project_source!("tables/leads.rs"))
-        .table(
-            tables::lead_qualifications::table(),
-            project_source!("tables/lead_qualifications.rs"),
-        )
-        .workspace(
-            workspaces::lead_reports::workspace(),
-            project_source!("workspaces/lead_reports.rs"),
-        )
-        .sandbox(
-            sandboxes::report_builder::policy(),
-            project_source!("sandboxes/report_builder.rs"),
-        )
-        .resource(defaults::limits())
-        .resource(defaults::settings())
-        .resource(triggers::routes::registrations())
-        .resource(triggers::routes::destinations())
-        .resource(
-            ProjectResource::new(
-                "registration",
-                "loader",
-                project_source!("triggers/routes.rs"),
-                json!({}),
-            )
-            .writer(SourceWriter::Rust),
-        )
-        .resource(
-            ProjectResource::new(
-                "settings",
-                "loader",
-                project_source!("settings/defaults.rs"),
-                json!({}),
-            )
-            .writer(SourceWriter::Rust),
-        )
-        .resource(
-            ProjectResource::new(
-                "fixtures",
-                "inputs",
-                project_source!("settings/inputs.rs"),
-                json!({}),
-            )
-            .writer(SourceWriter::Rust),
-        )
-        .resource(
-            ProjectResource::new(
-                "fixtures",
-                "models",
-                project_source!("models/offline.rs"),
-                json!({}),
-            )
-            .read_only("Offline provider implementations"),
-        )
-        .resource(
-            ProjectResource::new(
-                "recovery",
-                "legacy",
-                project_source!("steps/legacy.rs"),
-                json!({}),
-            )
-            .read_only("Retained for prior release recovery"),
-        )
-        .resource(
-            ProjectResource::new(
-                "registration",
-                "graph",
-                project_source!("steps/graph.rs"),
-                json!({}),
-            )
-            .writer(SourceWriter::Rust),
-        );
+    let configure = |agent: ProjectAgent, limit| {
+        agent
+            .uses("settings", "limits")
+            .max_model_calls(limit)
+            .model_call_ceiling(models.ceiling())
+            .studio_models(models.alternatives())
+            .test_model()
+    };
+    let project = agent360_sdk::project! { APPLICATION_KEY;
+        // Explicit SDK selections. Only the placements below activate a capability.
+        reply(REPLY) @ project;
+        notify_group(NOTIFY_GROUP) @ project;
+        channel_event(SLACK_MESSAGE) @ project;
+
+        // Project components.
+        model(GTM_MODEL, models.gtm()) @ models::gemini_flash;
+        model(HR_MODEL, models.hr()) @ models::gemini_flash;
+        memory(memory::gtm_memory::memory()) @ memory::gtm_memory;
+        memory(memory::hr_memory::memory()) @ memory::hr_memory;
+        function(agent360_sdk::Function::new("assess-lead","Assess monthly seat pricing",tools::qualify_lead)) @ tools::qualify_lead;
+        workflow(workflows::qualify_lead::workflow()?) @ workflows::qualify_lead;
+        tool(workflows::qualify_lead::callable().as_tool(QUALIFY_LEAD,"Assess team size and budget using example seat pricing.")) @ tools::qualify_lead;
+        model_processor("lead-qualification", processors::lead_qualification::guard) @ processors::lead_qualification;
+        resource(processors::verified_follow_up::definition());
+        agent(configure(agents::gtm::agent(), limits.gtm));
+        agent(configure(agents::hr::agent(), limits.hr));
+        named_step("generate-response", "Generate Response") @ steps::generate_response;
+        step("internal-draft") @ steps::internal_draft;
+        resource_workflow(move |p| workflows::gtm_flow::workflow(approval, p.reply()?)) @ workflows::gtm_flow;
+        resource_workflow(|p| workflows::hr_flow::workflow(p.reply()?)) @ workflows::hr_flow;
+        workflow(workflows::lead_intake::workflow(approval)) @ workflows::lead_intake;
+        workflow(workflows::demo_follow_up::workflow()) @ workflows::demo_follow_up;
+        workflow(workflows::batch_follow_up::workflow()) @ workflows::batch_follow_up;
+        workflow(workflows::capacity_plan::workflow()) @ workflows::capacity_plan;
+        workflow(workflows::lead_audit::workflow()) @ workflows::lead_audit;
+        workflow(workflows::discount_review::workflow()) @ workflows::discount_review;
+
+        // Channel installation, routes and project-specific policy.
+        surface(&web, web_surface) @ channels::web;
+        surface(&slack, slack_surface) @ channels::slack;
+        bind_message(SLACK_MESSAGE, GTM, &slack);
+        reply_policy("replies", channels::replies::private(models.live())) @ channels::replies;
+        triggers(triggers::daily_capacity::trigger(&mut routes)?);
+        triggers(triggers::gtm_webhook::trigger(&mut routes)?);
+        triggers(triggers::lead_import::trigger(&mut routes)?);
+        triggers(triggers::discount_request::trigger(&mut routes)?);
+        notification(notifications::slack::route(), notifications::slack::webhook()) @ notifications::slack;
+
+        // Runtime resources and editable settings.
+        registered_storage(STORAGE, storage::primary::plan(reporting)) @ storage::primary;
+        table(tables::leads::table()) @ tables::leads;
+        table(tables::lead_qualifications::table()) @ tables::lead_qualifications;
+        workspace(workspaces::lead_reports::workspace()) @ workspaces::lead_reports;
+        sandbox(sandboxes::report_builder::policy()) @ sandboxes::report_builder;
+        resource(defaults::limits());
+        resource(defaults::settings());
+        resource(triggers::routes::registrations());
+        resource(triggers::routes::destinations());
+        resource(ProjectResource::new("registration","loader",project_source!("triggers/routes.rs"),json!({})).writer(SourceWriter::Rust));
+        resource(ProjectResource::new("settings","loader",project_source!("settings/defaults.rs"),json!({})).writer(SourceWriter::Rust));
+        resource(ProjectResource::new("fixtures","inputs",project_source!("settings/inputs.rs"),json!({})).writer(SourceWriter::Rust));
+        resource(ProjectResource::new("fixtures","models",project_source!("models/offline.rs"),json!({})).read_only("Offline provider implementations"));
+        resource(ProjectResource::new("recovery","legacy",project_source!("steps/legacy.rs"),json!({})).read_only("Retained for prior release recovery"));
+        resource(ProjectResource::new("registration","graph",project_source!("steps/graph.rs"),json!({})).writer(SourceWriter::Rust));
+    };
     let project = routes.finish(project);
     let source = project_source!("workflows/lead_qualification_report.rs");
     if reporting {

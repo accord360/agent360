@@ -44,7 +44,14 @@ impl<S: RunStore> Application<'_, S> {
             "tool" => {
                 let tool = &self.tools[id];
                 tool.validate_input(&input)?;
-                tool.invoke(input)
+                let mut context = context;
+                self.prepare_control("", &mut context)?;
+                let calls = tool.references();
+                tool.invoke_scoped(
+                    input,
+                    &context,
+                    agent360_core::composition::RunProject::new(self, &context, &calls),
+                )
             }
             "agent" => {
                 let config = &snapshot.components[key].config;

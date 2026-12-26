@@ -1,6 +1,6 @@
 import { useSession } from "../components/Studio";
 import { DeploymentPanel } from "../components/project/DeploymentPanel";
-function Advanced() {
+function Diagnostics() {
   const { rights, app } = useSession().editor;
   return (
     <>
@@ -17,5 +17,5 @@ import { createFileRoute } from "@tanstack/react-router";
 import { ProjectBrowser } from "../components/project/ProjectBrowser";
 
 export const Route = createFileRoute("/_studio/components")({
-  component: Advanced,
+  component: Diagnostics,
 });

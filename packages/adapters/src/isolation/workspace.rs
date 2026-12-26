@@ -82,6 +82,10 @@ impl Workspace {
         })
     }
     /// Borrowed handles cannot outlive the mount or overlap a commit.
+    pub fn list(&self, grant: &Grant) -> Result<Vec<&str>> {
+        grant.check(&self.scope, "read")?;
+        Ok(self.files.keys().map(String::as_str).collect())
+    }
     pub fn open<'a>(&'a self, grant: &Grant, path: &str) -> Result<&'a str> {
         grant.check(&self.scope, "read")?;
         self.files.get(path).map(String::as_str).ok_or_else(denied)

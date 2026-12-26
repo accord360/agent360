@@ -77,6 +77,11 @@ impl StudioAccess {
 }
 pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
     Router::new()
+        .route("/v1/admin/definitions", get(definitions::<S>))
+        .route(
+            "/v1/admin/services",
+            get(services::<S>).post(review_access::<S>),
+        )
         .route("/v1/admin/harness-metrics", get(harness_metrics::<S>))
         .route("/v1/admin/runs", get(runs::<S>))
         .route("/v1/admin/runs/{id}/trace", get(trace::<S>))
@@ -223,6 +228,50 @@ struct Page {
 #[derive(Deserialize)]
 struct RegistryQuery {
     key: Option<String>,
+}
+
+async fn services<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+) -> Reply {
+    let a = access(&state, &headers)?;
+    query(move || {
+        use agent360_application::DiscoveryScope;
+        state.app.services_overview(
+            a.components
+                .as_ref()
+                .map_or(DiscoveryScope::All, DiscoveryScope::Only),
+            a.edit && a.preview && a.publish,
+        )
+    })
+    .await
+}
+async fn review_access<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+    Json(review): Json<agent360_application::services::PolicyReview>,
+) -> Reply {
+    let a = access(&state, &headers)?;
+    if !a.edit || !a.preview || !a.publish || a.components.is_some() {
+        return Err(forbidden());
+    }
+    query(move || state.app.preview_policy(&review)).await
+}
+async fn definitions<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+    axum::extract::Query(request): axum::extract::Query<agent360_application::inventory::Browse>,
+) -> Reply {
+    let viewer = access(&state, &headers)?;
+    query(move || {
+        use agent360_application::DiscoveryScope;
+        let scope = viewer
+            .components
+            .as_ref()
+            .map_or(DiscoveryScope::All, DiscoveryScope::Only);
+        state.app.browse_registry(scope, false, &request)
+    })
+    .await
 }
 
 async fn registry<S: RunStore + 'static>(

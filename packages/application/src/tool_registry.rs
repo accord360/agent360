@@ -46,7 +46,8 @@ impl<'a> ToolRegistry<'a> {
             if name.trim().is_empty() || !names.insert(name.clone()) {
                 return Err(Error("blank or duplicate tool name".into()));
             }
-            if !agent.policy.execution.tools.allows(name)
+            if context.disabled_tools.contains(name)
+                || !agent.policy.execution.tools.allows(name)
                 || context
                     .model_override
                     .as_ref()
@@ -147,6 +148,12 @@ impl<'a> ToolRegistry<'a> {
 
     /// Recheck the live approval at the effect boundary, then consume the call.
     pub fn invoke(call: AuthorizedCall<'_>) -> Result<ToolReceipt> {
+        Self::invoke_in(call, None)
+    }
+    pub(crate) fn invoke_in(
+        call: AuthorizedCall<'_>,
+        host: Option<&dyn agent360_core::StepHost>,
+    ) -> Result<ToolReceipt> {
         let AuthorizedCall {
             request,
             entry,
@@ -159,43 +166,85 @@ impl<'a> ToolRegistry<'a> {
             return Err(Error("tool approval required".into()));
         }
         context.check_control()?;
-        let result = entry
-            .tool
-            .invoke_with_context(request.call.arguments.clone(), context)
-            .map_err(|error| {
-                if !agent.policy.execution.processors.is_empty()
-                    && agent360_core::StopReason::from_error(&error).is_none()
+        let result = match host {
+            None => entry
+                .tool
+                .invoke_with_context(request.call.arguments.clone(), context),
+            Some(host) => {
+                let tool = host
+                    .prior_tool(context, &request.call.name)?
+                    .unwrap_or(entry.tool);
+                tool.validate_input(&request.call.arguments)?;
+                let edges = tool.references();
+                let mut child = context.clone();
+                child
+                    .placement_path
+                    .push(format!("agent/{}/{}", request.agent, request.call.name));
+
+                if !edges.is_empty() {
+                    let id = crate::git::digest(&(
+                        &request.agent,
+                        &request.call.name,
+                        &request.call.id,
+                        &request.call.arguments,
+                    ))?;
+                    child.step_id = format!("{}:call-{}", request.step_id, &id[..24]);
+                }
+                host.record_use(
+                    &child,
+                    &agent360_core::ComponentCall::Tool {
+                        key: request.call.name.clone(),
+                    },
+                )?;
+                if child.composition_revision.is_some() || child.service_revision.is_some() {
+                    child
+                        .placement_path
+                        .push(format!("tool/{0}/{0}", request.call.name));
+                }
+                child.requested_result = None;
+                child.history.clear();
+                child.model_override = None;
+                if child.placement_path.len() > 32 {
+                    return Err(Error("composition depth exceeded".into()));
+                }
+                let scoped = agent360_core::composition::RunProject::new(host, &child, &edges);
+                tool.invoke_scoped(request.call.arguments.clone(), &child, scoped)
+            }
+        }
+        .map_err(|error| {
+            if !agent.policy.execution.processors.is_empty()
+                && agent360_core::StopReason::from_error(&error).is_none()
+            {
+                Error("tool execution failed".into())
+            } else {
+                error
+            }
+        })
+        .and_then(|mut value| {
+            let validate = |v: &serde_json::Value| {
+                if entry
+                    .output
+                    .as_ref()
+                    .is_some_and(|schema| !schema.is_valid(v))
                 {
-                    Error("tool execution failed".into())
-                } else {
-                    error
+                    return Err(Error("invalid tool output".into()));
                 }
-            })
-            .and_then(|mut value| {
-                let validate = |v: &serde_json::Value| {
-                    if entry
-                        .output
-                        .as_ref()
-                        .is_some_and(|schema| !schema.is_valid(v))
-                    {
-                        return Err(Error("invalid tool output".into()));
-                    }
-                    Ok(())
-                };
+                Ok(())
+            };
+            validate(&value)?;
+            let processors = &agent.policy.execution.processors;
+            if !processors.is_empty() {
+                processors.process(
+                    crate::Stage::ToolResult,
+                    &agent.model,
+                    Some(&request.call.name),
+                    &mut value,
+                    context,
+                )?;
                 validate(&value)?;
-                let processors = &agent.policy.execution.processors;
-                if !processors.is_empty() {
-                    processors.process(
-                        crate::Stage::ToolResult,
-                        &agent.model,
-                        Some(&request.call.name),
-                        &mut value,
-                        context,
-                    )?;
-                    validate(&value)?;
-                }
-                Ok(value)
-            });
+            }
+            Ok(value)
+        });
         Ok(ToolReceipt { request, result })
     }
 }

@@ -13,7 +13,7 @@ pub(crate) fn gtm_flow(input: String) -> Result<String> {
 
 use agent360_sdk::{Effect, Graph, WorkflowBuilder};
 
-pub(crate) fn workflow(approval: bool) -> Result<Graph> {
+pub(crate) fn workflow(approval: bool, reply: agent360_sdk::builtins::Reply) -> Result<Graph> {
     WorkflowBuilder::new(GTM_FLOW)
         .version("3")
         .then(gtm_flow::step(Effect::Pure))
@@ -21,7 +21,7 @@ pub(crate) fn workflow(approval: bool) -> Result<Graph> {
             steps::generate_response(crate::constants::GTM)
                 .review_if(approval, crate::constants::DEMO_OWNER),
         )
-        .then(agent360_sdk::messaging::reply("reply").text())
+        .then(reply.text("reply"))
         .max_steps(8)
         .build()
 }

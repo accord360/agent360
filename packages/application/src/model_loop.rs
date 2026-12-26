@@ -63,6 +63,7 @@ impl<'a> AgentLoop<'a> {
             &invocation,
             limits,
             input.output_schema.as_ref(),
+            None,
         )
     }
     pub fn new(
@@ -138,12 +139,24 @@ pub fn execute_report_with_context(
     input: &str,
     invocation: &agent360_core::Invocation,
 ) -> agent360_core::ExecutionReport {
+    execute_report_in(agent, provider, tools, input, invocation, None)
+}
+
+pub(crate) fn execute_report_in(
+    agent: &Agent,
+    provider: &dyn ModelProvider,
+    tools: &[&dyn Tool],
+    input: &str,
+    invocation: &agent360_core::Invocation,
+    host: Option<&dyn agent360_core::StepHost>,
+) -> agent360_core::ExecutionReport {
     let outcome = run_turn(
         &AgentLoop::new(agent, provider, tools),
         input,
         invocation,
         TurnLimits::default(),
-        None,
+        invocation.requested_result.as_ref(),
+        host,
     );
     agent360_core::ExecutionReport {
         result: outcome.result,
@@ -157,6 +170,7 @@ fn run_turn(
     invocation: &agent360_core::Invocation,
     limits: TurnLimits,
     output_schema: Option<&serde_json::Value>,
+    host: Option<&dyn agent360_core::StepHost>,
 ) -> TurnOutcome {
     use agent360_core::{AgentPhase, AgentProgress, StopReason, telemetry};
     let AgentLoop {
@@ -241,16 +255,25 @@ fn run_turn(
         };
         let instructions = process_text(crate::Stage::Context, instructions)?;
         let mut registry = crate::ToolRegistry::new(agent, tools, invocation)?;
-        let mut request = ModelRequest::new(
-            &agent.model,
-            vec![
-                Message::text(Role::System, instructions),
-                Message::text(Role::User, input),
-            ],
-        );
+        let mut messages = vec![Message::text(Role::System, instructions)];
+        for item in &invocation.history {
+            messages.push(Message::text(
+                item.role,
+                process_text(crate::Stage::Input, item.text_content())?,
+            ));
+        }
+        messages.push(Message::text(Role::User, input));
+        let prompt_index = messages.len() - 1;
+        let mut request = ModelRequest::new(&agent.model, messages);
         request.tools = registry.definitions();
         request.control = invocation.control.clone();
         request.options = (*agent.model_options).clone();
+        if invocation.requested_result.is_some() {
+            request
+                .options
+                .required_operations
+                .push(agent360_core::ModelOperation::StructuredOutput);
+        }
         let models = agent
             .max_model_calls
             .min(limits.max_model_calls.unwrap_or(usize::MAX));
@@ -261,7 +284,7 @@ fn run_turn(
             }
             // Apply the model gate to the effective user message before each request.
             if !processors.is_empty()
-                && let ContentBlock::Text { text } = &mut request.messages[1].content[0]
+                && let ContentBlock::Text { text } = &mut request.messages[prompt_index].content[0]
             {
                 *text = process_text(crate::Stage::Model, std::mem::take(text))?;
             }
@@ -276,7 +299,21 @@ fn run_turn(
             invocation.check_control()?;
             remaining -= 1;
             model_calls += 1;
-            let mut response = {
+            let durable =
+                host.filter(|_| invocation.durable && tools.iter().any(|t| t.binding().is_some()));
+            let key = if durable.is_some() {
+                crate::git::digest(&(&agent.name, turn, &request))?
+            } else {
+                String::new()
+            };
+            let prior = durable
+                .map(|h| h.tool_plan(invocation, &key, None))
+                .transpose()?
+                .flatten();
+            let replay = prior.is_some();
+            let mut response = if let Some(saved) = prior {
+                saved
+            } else {
                 telemetry::observe_model(telemetry::MODEL, |_| {
                     let result = provider.complete_checked(&request)?;
                     model_finish_reason = Some(result.finish_reason);
@@ -320,6 +357,31 @@ fn run_turn(
             remaining -= calls.len();
             remaining_tools -= calls.len();
             let checked = registry.authorize_batch(calls)?;
+            if !replay && let Some(host) = durable {
+                host.tool_plan(invocation, &key, Some(&response))?;
+            }
+            if let Some(host) = host
+                && invocation.service_revision.is_some()
+            {
+                // Preflight the whole selected batch before any external effect.
+                let mut ready = true;
+                for call in &checked {
+                    let mut selected = invocation.clone();
+                    let name = &call.request().call.name;
+                    selected
+                        .placement_path
+                        .push(format!("agent/{}/{name}", agent.name));
+                    ready &= host.services_ready(&selected)?;
+                    selected.placement_path.push(format!("tool/{name}/{name}"));
+                    ready &= host.services_ready(&selected)?;
+                }
+                if !ready {
+                    invocation
+                        .waiting_connection
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    return Err(Error("waiting for connection".into()));
+                }
+            }
             // Carry only approved, processed arguments into subsequent model requests.
             let arguments = response.content.iter_mut().filter_map(|block| match block {
                 ContentBlock::ToolCall { arguments, .. } => Some(arguments),
@@ -336,8 +398,16 @@ fn run_turn(
                 invocation.check_control()?;
                 let mut signal = execution.child(telemetry::TOOL);
                 let _scope = signal.enter_context();
-                let receipt = crate::ToolRegistry::invoke(call)
+                let receipt = crate::ToolRegistry::invoke_in(call, host)
                     .inspect_err(|_| signal.reason(telemetry::Reason::Forbidden))?;
+                if invocation
+                    .waiting_child
+                    .lock()
+                    .map_err(|_| Error("call interrupted".into()))?
+                    .is_some()
+                {
+                    return Err(Error("waiting for authorized child".into()));
+                }
                 let crate::ToolCall {
                     id,
                     name,

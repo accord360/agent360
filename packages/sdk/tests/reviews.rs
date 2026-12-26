@@ -621,8 +621,8 @@ fn definition_placements_topology_and_registration_parity() -> Reply<()> {
     );
     let registration = repo.change(
         ENTRY,
-        "\"fixtures\",\n                \"inputs\"",
-        "\"fixtures\",\n                \"examples\"",
+        "\"fixtures\",\"inputs\"",
+        "\"fixtures\",\"examples\"",
     );
     let mut index: Value = serde_json::from_slice(&repo.files[INDEX]).unwrap();
     for key in ["components", "resources"] {

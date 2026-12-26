@@ -92,7 +92,8 @@ pub struct ProjectAgent {
     pub(super) memory: Option<String>,
     tools: Vec<String>,
     pub(super) processors: Vec<String>,
-    policy: AgentPolicy,
+    pub(super) policy: AgentPolicy,
+    preset: Option<&'static str>,
     max_calls: Option<usize>,
     call_ceiling: Option<usize>,
     pub(super) route: Option<String>,
@@ -112,6 +113,7 @@ impl ProjectAgent {
             tools: vec![],
             processors: vec![],
             policy: Default::default(),
+            preset: None,
             max_calls: None,
             call_ceiling: None,
             route: None,
@@ -121,6 +123,10 @@ impl ProjectAgent {
             test_model: false,
         }
     }
+    pub(crate) fn preset(mut self, prefix: &'static str) -> Self {
+        self.preset = Some(prefix);
+        self
+    }
     /// Use a registered message workflow in place of the implicit SDK local chat.
     pub fn on_message(
         mut self,
@@ -129,6 +135,12 @@ impl ProjectAgent {
     ) -> Self {
         self.route = Some(workflow.into());
         self.handler = Some(handler);
+        self
+    }
+    /// Bind the ordinary model loop without a pass-through handler.
+    pub fn message_flow(mut self, workflow: &str) -> Self {
+        self.route = Some(workflow.into());
+        self.handler = None;
         self
     }
     pub fn display_name(mut self, name: &str) -> Self {
@@ -235,10 +247,10 @@ impl ProjectAgent {
                 .push(move |stage, frame: Frame<'_>| processor.apply(stage, frame));
         }
         let mut agent = AgentBuilder::new(&self.id)
-            .instructions(if self.handler.is_some() {
-                self.prompt.text.trim_end()
-            } else {
-                self.prompt.text
+            .instructions(match self.preset {
+                Some(instructions) => format!("{instructions}\n{}", self.prompt.text),
+                None if self.route.is_some() => self.prompt.text.trim_end().to_owned(),
+                None => self.prompt.text.to_owned(),
             })
             .model(model)
             .policy(policy);
@@ -312,6 +324,7 @@ fn lookup<'a>(
 }
 
 pub struct ProjectBuilder {
+    pub(super) extensions: super::extensions::Extensions,
     id: String,
     source: ProjectSource,
     pub(super) declarations: Vec<(String, Declaration)>,
@@ -574,8 +587,18 @@ impl ProjectBuilder {
                 Definition::Trigger(t) => {
                     lookup(&declarations, key, &format!("workflow/{}", t.workflow))?;
                 }
+                Definition::Notification(..) => {
+                    lookup(&declarations, key, "step-definition/sdk.notify-group")?;
+                }
                 Definition::Workflow(graph) => {
                     for node in graph.nodes.values() {
+                        if let Some(s) = agent360_application::messaging::builtin(node) {
+                            lookup(
+                                &declarations,
+                                key,
+                                &format!("step-definition/{}", s.kind.id()),
+                            )?;
+                        }
                         if !valid_id(&node.id) {
                             return Err(Error(format!(
                                 "invalid step identity in {key}: {}",
@@ -594,7 +617,10 @@ impl ProjectBuilder {
                 _ => {}
             }
         }
+        self.extensions.validate()?;
         let project = Project {
+            instance: Arc::new(()),
+            extensions: self.extensions,
             id: self.id,
             declarations,
             agents,
@@ -709,6 +735,8 @@ fn valid_id(id: &str) -> bool {
 
 /// A validated, immutable registration plan. It never scans a directory for components.
 pub struct Project {
+    instance: Arc<()>,
+    pub(super) extensions: super::extensions::Extensions,
     pub(super) id: String,
     pub(super) source: ProjectSource,
     pub(super) declarations: BTreeMap<String, Declaration>,
@@ -721,9 +749,23 @@ impl Project {
         ProjectBuilder {
             id: id.into(),
             source,
+            extensions: Default::default(),
             declarations: vec![],
             factories: vec![],
         }
+    }
+    pub fn function(&self, id: &str) -> Result<&dyn Tool> {
+        self.extensions
+            .functions
+            .get(id)
+            .map(AsRef::as_ref)
+            .ok_or_else(|| Error("unknown function".into()))
+    }
+    pub fn skill(&self, id: &str) -> Result<&isolation::Skill> {
+        self.extensions
+            .skills
+            .get(id)
+            .ok_or_else(|| Error("unknown skill".into()))
     }
     pub fn source_path(&self) -> &str {
         self.source.path
@@ -738,7 +780,7 @@ impl Project {
     fn builder_for_host(&self) -> ApplicationBuilder {
         let mut builder = ApplicationBuilder::new(&self.id);
         for agent in &self.agents {
-            if self.agent(&agent.agent.name).route.is_none() {
+            if self.agent_config(&agent.agent.name).route.is_none() {
                 builder = builder.agent(agent.clone());
             }
         }
@@ -753,7 +795,7 @@ impl Project {
         }
         builder
     }
-    fn agent(&self, id: &str) -> &ProjectAgent {
+    fn agent_config(&self, id: &str) -> &ProjectAgent {
         let Definition::Agent(a) = &self.declarations[&format!("agent/{id}")].value else {
             unreachable!()
         };
@@ -779,9 +821,11 @@ impl Project {
         mut config: ApplicationConfig<'static, S>,
     ) -> Result<ApplicationConfig<'static, S>> {
         config.runtime.source_defaults = self.reviewed_settings()?;
+        config.runtime.authored = self.authored()?;
+        config.runtime.selected = self.selected()?;
         for built in &self.agents {
             let id = &built.agent.name;
-            let agent = self.agent(id);
+            let agent = self.agent_config(id);
             if let (Some(limit), Some(ceiling)) = (agent.max_calls, agent.call_ceiling) {
                 config
                     .runtime
@@ -798,8 +842,11 @@ impl Project {
                     .providers
                     .push((agent.model.clone(), built.provider.clone()));
             }
-            if let (Some(flow), Some(handler)) = (&agent.route, agent.handler) {
-                let mut registration = handler(built.clone().into_options());
+            if let Some(flow) = &agent.route {
+                let mut registration = match agent.handler {
+                    Some(handler) => handler(built.clone().into_options()),
+                    None => built.clone().registration(),
+                };
                 if registration.key() != id {
                     return Err(Error(format!("handler identity mismatch: {id}")));
                 }
@@ -884,8 +931,166 @@ impl Project {
         };
         Host::from_config(self.config(Arc::new(store))?)
     }
+    /// Offline upgrade report. No deployment secrets, accounts or connection attempts.
+    pub fn execution_report(&self) -> Result<serde_json::Value> {
+        let config = self.config(Arc::new(MemoryRunStore::default()))?;
+        let index = self
+            .inspection_host()?
+            .application()
+            .composition_inventory()?;
+        let plan = &config.runtime.selected.plan;
+        let mut report = vec![];
+        for route in &config.triggered_workflows {
+            let manifest = plan.compile(&index, &route.workflow)?;
+            let user = config
+                .triggers
+                .iter()
+                .any(|(id, t)| id == &route.trigger && matches!(t, Trigger::UserMessage));
+            let policy = plan
+                .routes
+                .get(&(route.trigger.clone(), route.target.clone()));
+            let decision = match policy {
+                None if manifest.needs.is_empty() => {
+                    if user {
+                        "verified user, no service access"
+                    } else {
+                        "legacy, no service access"
+                    }
+                }
+                None => "policy required",
+                Some(p)
+                    if user != (p.mode == services::Mode::User)
+                        || p.assignments(&manifest).is_err() =>
+                {
+                    "review incompatible policy"
+                }
+                Some(_) => "recheck deployment assignments",
+            };
+            report.push(serde_json::json!({"trigger":route.trigger,"workflow":route.workflow,"target":route.target,"decision":decision,"requirements":manifest.needs.len()}));
+        }
+        Ok(serde_json::json!(report))
+    }
+    /// Inspect requirements without accepting triggers or activating any accounts.
+    pub fn service_manifest(&self, workflow: &str) -> Result<services::Manifest> {
+        self.service_plan()?.compile(
+            &self
+                .inspection_host()?
+                .application()
+                .composition_inventory()?,
+            workflow,
+        )
+    }
     /// Catalog validation uses a scratch store, never the registered factory.
     pub(super) fn inspection_host(&self) -> Result<Host<Arc<MemoryRunStore>>> {
-        Host::from_config(self.config(Arc::new(MemoryRunStore::default()))?)
+        let mut config = self.config(Arc::new(MemoryRunStore::default()))?;
+        config.runtime.selected.plan.routes.clear();
+        config.runtime.selected.plan.access.clear();
+        Host::from_config(config)
+    }
+}
+
+/// The selected agent retains its actual model, tools and optional handler.
+/// Bind to an installed host to preserve its state, policy and release.
+pub struct SelectedAgent<'a> {
+    project: &'a Project,
+    built: &'a BuiltAgent,
+}
+impl SelectedAgent<'_> {
+    pub fn definition(&self) -> &Agent {
+        &self.built.agent
+    }
+    pub fn bind<'host, 'r, S: RunStore>(
+        &self,
+        host: &'host Application<'r, S>,
+    ) -> Result<ComponentHandle<'host, 'r, S>> {
+        if host.application_name() != self.project.id
+            || !host.from_selection(&self.project.instance)
+        {
+            return Err(Error("agent unavailable in this project".into()));
+        }
+        host.agent(&self.built.agent.name)
+    }
+}
+impl Project {
+    pub fn agents(&self) -> impl Iterator<Item = SelectedAgent<'_>> {
+        self.agents.iter().map(|built| SelectedAgent {
+            project: self,
+            built,
+        })
+    }
+    pub fn agent(&self, id: &str) -> Result<SelectedAgent<'_>> {
+        self.agents()
+            .find(|a| a.built.agent.name == id)
+            .ok_or_else(|| Error("agent unavailable".into()))
+    }
+    pub fn workflows(&self) -> impl Iterator<Item = &Graph> {
+        self.declarations.values().filter_map(|d| match &d.value {
+            Definition::Workflow(g) => Some(g),
+            _ => None,
+        })
+    }
+    pub fn workflow(&self, id: &str) -> Result<&Graph> {
+        self.workflows()
+            .find(|g| g.id == id)
+            .ok_or_else(|| Error("workflow unavailable".into()))
+    }
+    pub fn tools(&self) -> impl Iterator<Item = &dyn Tool> {
+        self.declarations.values().filter_map(|d| match &d.value {
+            Definition::Tool(t) => Some(t.as_ref()),
+            _ => None,
+        })
+    }
+    pub fn tool(&self, id: &str) -> Result<&dyn Tool> {
+        match self
+            .declarations
+            .get(&format!("tool/{id}"))
+            .map(|d| &d.value)
+        {
+            Some(Definition::Tool(t)) => Ok(t.as_ref()),
+            _ => Err(Error("tool unavailable".into())),
+        }
+    }
+    pub fn step(&self, id: &str) -> Result<&dyn Tool> {
+        self.extensions
+            .steps
+            .get(id)
+            .map(AsRef::as_ref)
+            .ok_or_else(|| Error("step body unavailable".into()))
+    }
+    pub fn mcp_servers(&self) -> impl Iterator<Item = &str> {
+        self.extensions.servers.keys().map(String::as_str)
+    }
+    pub fn mcp_server(&self, id: &str) -> Result<selected::Server<'_>> {
+        let (key, server) = self
+            .extensions
+            .servers
+            .get_key_value(id)
+            .ok_or_else(|| Error("server unavailable".into()))?;
+        Ok(selected::Server::new(key, server.as_ref()))
+    }
+    fn selected(&self) -> Result<selected::Selected> {
+        Ok(selected::Selected {
+            plan: self.service_plan()?,
+            instance: self.instance.clone(),
+            prior_tools: Default::default(),
+            bodies: self
+                .extensions
+                .steps
+                .iter()
+                .map(|(k, t)| (format!("step-definition/{k}"), t.clone()))
+                .chain(
+                    self.extensions
+                        .functions
+                        .iter()
+                        .map(|(k, t)| (format!("function/{k}"), t.clone())),
+                )
+                .collect(),
+            servers: self
+                .extensions
+                .servers
+                .iter()
+                .map(|(k, t)| (k.clone(), t.clone() as Arc<dyn agent360_core::McpServer>))
+                .collect(),
+        })
     }
 }

@@ -1,7 +1,12 @@
 //! Source layout for a new Studio project. This module never initializes or changes Git.
 use std::{fs, io, path::Path};
 
+mod extensions;
 mod index;
+pub use extensions::{
+    AppAdapter, AppOperation, AppRequirement, ChatSurfaceKind, ConnectedApp, McpServerDefinition,
+    TriggerPreset,
+};
 mod review;
 mod state;
 pub use state::{ProjectMemory, ProjectStorage};
@@ -9,7 +14,7 @@ mod registry;
 mod resources;
 pub use registry::{
     ModelProcessor, Project, ProjectAgent, ProjectBuilder, ProjectResource, ProjectSource,
-    ProjectTrigger, ReplyPolicy,
+    ProjectTrigger, ReplyPolicy, SelectedAgent,
 };
 pub use resources::*;
 

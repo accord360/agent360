@@ -8,7 +8,13 @@ use agent360_sdk::{ComponentCall, Effect, Input, tasks::CallTask};
 use agent360_sdk::{Contract, Graph, Transition, TypedTask};
 use serde_json::Value;
 use std::sync::Arc;
+pub(crate) fn previous(approval: bool) -> Graph {
+    compose(approval, true)
+}
 pub(crate) fn workflow(approval: bool) -> Graph {
+    compose(approval, false)
+}
+fn compose(approval: bool, legacy: bool) -> Graph {
     let mut agent = step(
         "sales-review",
         CallTask(ComponentCall::Agent { key: GTM.into() }),
@@ -27,6 +33,20 @@ pub(crate) fn workflow(approval: bool) -> Graph {
         Transition::Next(agent.id.clone()),
     );
     brief.input = Input::Root;
+    if !legacy {
+        agent = agent360_sdk::Callable::<String, String>::agent(GTM)
+            .disable_tool(QUALIFY_LEAD)
+            .node("sales-review", agent.next, Effect::Idempotent);
+        agent.reviewer = approval.then(|| DEMO_OWNER.into());
+        brief = step(
+            "prepare-brief",
+            TypedTask::new(|result: crate::agent360_src::tools::Qualification| {
+                serde_json::to_string(&result)
+                    .map_err(|_| agent360_sdk::Error("invalid assessment".into()))
+            }),
+            Transition::Next(agent.id.clone()),
+        );
+    }
     let mut plan = step(
         "demo-plan",
         CallTask(ComponentCall::Workflow {
@@ -35,14 +55,20 @@ pub(crate) fn workflow(approval: bool) -> Graph {
         Transition::End,
     );
     plan.effect = Effect::Idempotent;
-    graph(
+    let mut flow = graph(
         "lead-intake",
         Contract::typed::<LeadInput>(),
         vec![
             step(
                 "qualify-lead",
-                CallTask(ComponentCall::Tool {
-                    key: QUALIFY_LEAD.into(),
+                CallTask(if legacy {
+                    ComponentCall::Tool {
+                        key: QUALIFY_LEAD.into(),
+                    }
+                } else {
+                    ComponentCall::Workflow {
+                        key: super::qualify_lead::ID.into(),
+                    }
                 }),
                 Transition::Route {
                     allowed: vec![brief.id.clone(), "nurture".into()],
@@ -73,5 +99,10 @@ pub(crate) fn workflow(approval: bool) -> Graph {
             ),
             draft(),
         ],
-    )
+    );
+    if !legacy {
+        flow.version = "2".into();
+        flow.nodes.get_mut("qualify-lead").unwrap().effect = Effect::Idempotent;
+    }
+    flow
 }

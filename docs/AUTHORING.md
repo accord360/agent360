@@ -489,3 +489,99 @@ rejects larger sets. It checks scope, expiry and read grants before embedding
 and revisions and visibility again before returning results. No vectors or
 private facts appear in the public source manifest. See the offline examples
 in [the SDK project tests](../packages/sdk/tests/project.rs).
+
+## Reusable functions
+
+A function has fixed Rust input and output types. Calling it directly runs local code.
+Registering a tool view gives the same logic a name for that particular placement.
+Registration does not grant access.
+
+```rust
+let twice = Function::new("double", "Double the supplied number", |n: u32| Ok(n * 2));
+assert_eq!(twice.call(3)?, 6);
+let registered = twice.as_tool("double_count");
+let project = builder.tool(registered, project_source!("tools/double.rs")).build()?;
+```
+
+A `DefinitionRef` identifies one authored version, a `UseRef` links it to an owner and
+placement, and an `Occurrence` identifies one call. A retry keeps the invocation ID
+and advances the attempt. A second call gets a new invocation ID.
+
+## Named project components
+
+Start with a built project and its scoped host. `project.agent("writer")?.bind(host.application())?`
+returns an executable for that project. With the host in hand, use
+`host.application().agent("writer")?.execute("hello")?` with the Executor trait imported.
+A project lookup alone never opens a store. Named workflow and tool lookups borrow the
+real graph and tool. Select an operation with `project.mcp_server("search")?.operation("find")?`.
+Use the returned reference as a declared task dependency. Authentication and server-specific
+grants happen at execution. An explicitly public transport cannot declare downstream apps.
+
+For forward references during assembly, choose `Callable::<Input, Output>::workflow("review")`.
+Each call to `.as_tool("review_record", "Review a record")` or
+`.as_step("check", Effect::Idempotent)` creates a separate placement. The same syntax
+works for agent, function, tool and step. Use step_body to select reusable logic.
+Use step or named_step for existing graph definition identities. A graph wait,
+transition or reviewer belongs to its workflow. Map per-use data with typed
+`.map(input_fn, output_fn)`, keep transformations pure and narrow the use with
+`.disable_tool(name)` or `.max_depth(n)`. The application validates each target
+against its typed boundary. Typed agent results require verified StructuredOutput
+capability on the chosen provider. See packages/sdk/tests/bindings.rs for parallel
+text and record calls, incompatible projections and a restart after approval.
+
+During a handler, `ctx.project().workflow("review")?` resolves a configured use.
+A step receives only its declared references and an agent receives only its authorized tools.
+The standard model loop, approvals and processors govern tool calls. A tool implementation can
+declare references and implement invoke_scoped for the corresponding run-scoped access.
+Use the existing run ID, step path, parent link and pending child ID to follow a suspended
+operation in Runs & traces. Resolve historical uses against the saved composition snapshot.
+
+### Explicit declaration shorthand
+
+Before, an ordinary placement looked like
+`.workflow(workflows::demo_follow_up::workflow(), project_source!("workflows/demo_follow_up.rs"))`.
+Inside `project! { APPLICATION_KEY; ... }` the same declaration is
+`workflow(workflows::demo_follow_up::workflow()) @ workflows::demo_follow_up;`.
+The optional suffix supplies just the source argument. A quoted path handles exceptional
+ownership. `register! { builder; ... }` continues any existing builder. Neither form
+scans modules or imports a pack. Removing the prefix and using ordinary method calls
+retains exactly the same validation.
+
+| Selection | Typed methods available inside either macro |
+| --- | --- |
+| Named agents, tools and workflows | agent, tool, workflow, resource_workflow |
+| Named functions and step bodies | function, bound_function, step_body, step, named_step |
+| Skills and integrations | skill, app_adapter, connected_app, mcp_server with explicitly declared operations |
+| Channel wiring | surface, channel_event, bind_message, triggers, notification, reply_policy |
+| SDK messaging | reply, notify_group |
+| Runtime resources | model, memory, processor, model_processor, storage, registered_storage, table, workspace, sandbox, resource |
+
+The typed `#[agent]`, `#[workflow]`, `#[tool]` and `#[step]` helpers remain optional.
+Importing a constructor confers no permission. The project file owns selection and each
+module owns its code. Keep account values, deployment settings and credentials outside definitions.
+
+### Choosing SDK components
+
+`builtins::CATALOG` lists options without activating anything. Use
+`agent(builtins::summary("brief", "local", source, prompt))` or
+`agent(builtins::extractor("collect", "local", source, prompt))` after selecting the
+model. Select a fixed extractor with
+`bound_function("parse", builtins::extract::<Record>("collect"), source)`.
+Bind it through `Callable::<String, Record>::function("parse")`.
+Each binding pins its schema and limits. The model must have tested structured
+output support. Provider failure or invalid output stops downstream actions.
+
+Select `reply(REPLY)`, `notify(source)` or `notify_group(NOTIFY_GROUP)` individually.
+Resolve `p.notify_group()?` for a digest with an authorized sink, two to sixteen
+unique recipients and an explicit reviewer. Reply requires a verified reply origin.
+Select memory recall with a host reader restricted to the invocation's caller and
+agent. Select each workspace tool separately with a scoped, revocable grant resolver.
+Writes also require a writable mount and explicit patch review. Studio drafts use
+simulated effects. Neither registration nor a preceding shared lookup supplies grants.
+
+Select Calendar through `app_adapter(driver)` and
+`connected_app(builtins::calendar(driver_id)?, source)`. Select Scheduling separately
+with `mcp_server(builtins::scheduling(endpoint_ref)?, source)`. Supply only logical
+references. Server and downstream app access are authorized separately. Remove
+placements before deleting a selection, rebuild and review the use list, then
+drain pinned releases before retiring adapters or credentials.

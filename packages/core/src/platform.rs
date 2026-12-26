@@ -71,6 +71,24 @@ pub trait StateStore: Send + Sync {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Invocation {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placement_path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_revision: Option<String>,
+    #[serde(skip)]
+    pub waiting_connection: Arc<std::sync::atomic::AtomicBool>,
+    #[serde(skip)]
+    pub waiting_child: Arc<std::sync::Mutex<Option<String>>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub disabled_tools: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_remaining: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition_revision: Option<String>,
+    #[serde(skip)]
+    pub requested_result: Option<Value>,
+    #[serde(skip)]
+    pub history: Vec<crate::Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_surface: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +181,10 @@ pub enum ComponentCall {
         parent: String,
         target: String,
     },
+    ConnectedApp {
+        app: String,
+        operation: String,
+    },
     Mcp {
         server: String,
         tool: String,
@@ -189,6 +211,31 @@ pub enum TaskOutcome {
     Failed { error: String, output: Value },
 }
 pub trait StepHost: Send + Sync {
+    fn read_skill(&self, _: &Invocation, _: &str, _: Option<&str>) -> Result<String> {
+        Err(Error("skill unavailable".into()))
+    }
+    fn services_ready(&self, _: &Invocation) -> Result<bool> {
+        Ok(true)
+    }
+    fn record_use(&self, _: &Invocation, _: &ComponentCall) -> Result<()> {
+        Ok(())
+    }
+    /// Record the tool proposal of a composing agent before dispatch, so an
+    /// interrupted child cannot cause a different proposal on resume.
+    fn reserve_call(&self, ctx: &Invocation, _target: &ComponentCall) -> Result<()> {
+        ctx.check_control()
+    }
+    fn tool_plan(
+        &self,
+        _: &Invocation,
+        _: &str,
+        _: Option<&crate::ModelResponse>,
+    ) -> Result<Option<crate::ModelResponse>> {
+        Ok(None)
+    }
+    fn prior_tool(&self, _: &Invocation, _: &str) -> Result<Option<&dyn crate::Tool>> {
+        Ok(None)
+    }
     fn reply_capability(&self, _: &Invocation, _: bool) -> Result<bool> {
         Err(Error("no reply origin".into()))
     }
@@ -228,6 +275,9 @@ pub trait StepHost: Send + Sync {
 /// Explicitly trusted pure handler with no host, credentials, or invocation context.
 pub type IsolatedHandler = fn(Value) -> Result<Value>;
 pub trait GraphTask: Send + Sync + std::any::Any {
+    fn binding(&self) -> Option<&crate::composition::BindingContract> {
+        None
+    }
     /// Public integer settings. Each declared value is both the default and the upper bound.
     fn parameter_limits(&self) -> std::collections::BTreeMap<String, u64> {
         Default::default()

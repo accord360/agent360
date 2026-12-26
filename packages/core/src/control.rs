@@ -40,6 +40,7 @@ pub fn unix_time_ms() -> u64 {
 #[derive(Debug, Clone, Default)]
 pub struct ExecutionControl {
     cancelled: Arc<AtomicBool>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
     pub deadline_unix_ms: Option<u64>,
 }
 impl ExecutionControl {
@@ -48,6 +49,15 @@ impl ExecutionControl {
             deadline_unix_ms,
             ..Self::default()
         }
+    }
+    pub fn charge(&self, limit: usize) -> Result<()> {
+        self.check()?;
+        self.calls
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < limit).then_some(n + 1)
+            })
+            .map(|_| ())
+            .map_err(|_| Error("composition call budget exhausted".into()))
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);

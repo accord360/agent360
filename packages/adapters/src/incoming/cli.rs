@@ -82,6 +82,16 @@ impl CliConfig {
         }
     }
 }
+/// Render a trusted local operator's authorized view with the same contract as HTTP.
+pub fn definitions_json<S: RunStore>(
+    app: &Application<'_, S>,
+    scope: agent360_application::DiscoveryScope<'_>,
+    raw: &str,
+) -> Result<serde_json::Value> {
+    let request = serde_json::from_str(raw)
+        .map_err(|_| Error("expected a definitions query object".into()))?;
+    app.browse_registry(scope, false, &request)
+}
 impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
     fn start(self, app: &Application<'_, S>) -> Result<()> {
         agent360_core::telemetry::observe(agent360_core::telemetry::CLI, || {
@@ -91,6 +101,16 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
             let arguments = &parsed.args;
             let command = arguments.first().map(String::as_str).unwrap_or("help");
             match command {
+                "definitions" => {
+                    println!(
+                        "{}",
+                        definitions_json(
+                            app,
+                            agent360_application::DiscoveryScope::All,
+                            arguments.get(1).map_or("{}", String::as_str)
+                        )?
+                    );
+                }
                 "group-help" if parsed.grouped => {
                     if parsed.json {
                         println!("{}", json!({"usage":arguments[1]}));
@@ -113,7 +133,7 @@ impl<S: RunStore> CliAdapter<Application<'_, S>> for CliConfig {
                     println!("{}", json!({(arguments[1].as_str()):keys}));
                 }
                 "help" | "--help" | "-h" => println!(
-                    "Agent360 application CLI\n  agents | workflows | runs  (use GROUP --help, append --json for scripts)\nLegacy commands:\n  list [agents|workflows|tools|mcp-servers|surfaces|triggers]\n  agent <key> <text>\n  workflow <key> <run-id> <json>\n  message <agent> <event-id> <thread> <text>\n  children <parent-run-id> [offset] [limit]\n  retry-child <parent-run-id> <child-run-id>\n  cancel <run-id>\n  inspect <run-id>\n  approve <run-id> <step> <allow|deny>"
+                    "Agent360 application CLI\n  definitions [JSON_QUERY]\n  agents | workflows | runs  (use GROUP --help, append --json for scripts)\nLegacy commands:\n  list [agents|workflows|tools|mcp-servers|surfaces|triggers]\n  agent <key> <text>\n  workflow <key> <run-id> <json>\n  message <agent> <event-id> <thread> <text>\n  children <parent-run-id> [offset] [limit]\n  retry-child <parent-run-id> <child-run-id>\n  cancel <run-id>\n  inspect <run-id>\n  approve <run-id> <step> <allow|deny>"
                 ),
                 "list" => match arguments.get(1).map(String::as_str) {
                     None => {

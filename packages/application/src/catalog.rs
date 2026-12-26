@@ -60,16 +60,22 @@ fn editable(mut d: Descriptor, properties: Value) -> Descriptor {
     d.schema = json!({"type":"object","additionalProperties":false,"properties":properties});
     d
 }
-fn target(call: ComponentCall) -> String {
+pub fn target(call: ComponentCall) -> String {
     match call {
         ComponentCall::Agent { key } | ComponentCall::Delegate { target: key, .. } => {
             format!("agent/{key}")
+        }
+        ComponentCall::Tool { key }
+            if key.starts_with("function/") || key.starts_with("step-definition/") =>
+        {
+            key
         }
         ComponentCall::Tool { key } => format!("tool/{key}"),
         ComponentCall::Workflow { key } | ComponentCall::FanOut { workflow: key, .. } => {
             format!("workflow/{key}")
         }
         ComponentCall::Model { provider, .. } => format!("provider/{provider}"),
+        ComponentCall::ConnectedApp { app, .. } => format!("connected-app/{app}"),
         ComponentCall::Mcp { server, .. } => format!("mcp/{server}"),
         ComponentCall::Remember { agent } => format!("memory/{agent}"),
         ComponentCall::Delivery { sink } => format!("delivery/{sink}"),
@@ -273,7 +279,17 @@ impl<S: RunStore> Application<'_, S> {
                     "step",
                     &id,
                     json!({"version":node.version,"approval":node.reviewer.is_some(),"effect":node.effect,"next":next,"output":node.output.name}),
-                    node.task.references().into_iter().map(target).collect(),
+                    node.task
+                        .references()
+                        .into_iter()
+                        .map(target)
+                        .filter(|k| {
+                            !self.settings.selected.bodies.contains_key(k)
+                                && !k.strip_prefix("mcp/").is_some_and(|id| {
+                                    self.settings.selected.servers.contains_key(id)
+                                })
+                        })
+                        .collect(),
                 );
                 if let Some(control) = crate::control(node) {
                     step.config["control"] = json!(control);
@@ -1030,6 +1046,11 @@ impl<S: RunStore> Application<'_, S> {
             .load(agent360_core::telemetry::TRACE_SCOPE, &key)?
             .and_then(|v| serde_json::from_value(v.value).ok());
         let mut detail = run_summary(&run, true);
+        if run.context.service_revision.is_some() {
+            detail["access"] = self
+                .recorded_access(&run)
+                .unwrap_or_else(|_| json!({"unavailable":true}));
+        }
         detail["events"] = json!(run.events);
         detail["execution"] = self.release_detail(&run, caller);
         detail["controls"] = json!(control_summary(&run));

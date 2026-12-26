@@ -368,6 +368,12 @@ pub fn run_graph(
             || run.workflow != graph.id
             || run.version != graph.version
             || run.release != release
+            || run.context.service_revision != context.service_revision
+            || run.context.placement_path != context.placement_path
+            || run.context.disabled_tools != context.disabled_tools
+            || run.context.depth_remaining != context.depth_remaining
+            || (run.context.composition_revision.is_some()
+                && run.context.composition_revision != context.composition_revision)
             || run.context.release_pin != context.release_pin
             || run.context.release_graph != context.release_graph
             || run.input != input
@@ -474,7 +480,11 @@ pub fn run_graph(
                     .steps
                     .values()
                     .any(|s| !s.pending_children.is_empty() && s.output.is_none());
-                r.status = if children {
+                let connecting = r
+                    .steps
+                    .values()
+                    .any(|s| s.status == "waiting_for_connection");
+                r.status = if children || connecting {
                     RunStatus::Paused
                 } else {
                     RunStatus::WaitingForApproval
@@ -482,7 +492,9 @@ pub fn run_graph(
                 event(
                     r,
                     "",
-                    if children {
+                    if connecting {
+                        "waiting_for_connection"
+                    } else if children {
                         "waiting_for_children"
                     } else {
                         "waiting_for_approval"
@@ -659,6 +671,29 @@ fn walk(
             // A completed JSON null round-trips as None through Option<Value>.
             (record.output.unwrap_or(Value::Null), decision)
         } else {
+            let mut context = session.snapshot().context;
+            context.run_id = session.snapshot().id;
+            context.step_id = path.clone();
+            if context.composition_revision.is_some() || context.service_revision.is_some() {
+                context
+                    .placement_path
+                    .push(format!("workflow/{}/{}", graph.id, node.id));
+            }
+            if context.service_revision.is_some() && !host.services_ready(&context)? {
+                session.update(|r| {
+                    let step = r
+                        .steps
+                        .get_mut(&path)
+                        .ok_or_else(|| Error("missing step".into()))?;
+                    if step.status == constants::RUNNING {
+                        return Err(Error("interrupted action requires reconciliation".into()));
+                    }
+                    step.status = "waiting_for_connection".into();
+                    event(r, &path, "waiting_for_connection");
+                    Ok(())
+                })?;
+                return Ok(None);
+            }
             if record.status == constants::RUNNING && node.effect == Effect::Reconcile {
                 return Err(Error(format!(
                     "ambiguous effect requires reconciliation: {path}"
@@ -690,12 +725,10 @@ fn walk(
                 event(r, &path, constants::RUNNING);
                 Ok(())
             })?;
-            let mut context = session.snapshot().context;
             session.check_control()?;
-            context.run_id = session.snapshot().id;
-            context.step_id = path.clone();
             context.attempt = session.snapshot().steps[&path].attempts as u32;
             context.trace = Some(step_signal.context());
+            context.waiting_connection = Default::default();
             let mut task_failed = false;
             let mut failure_output = None;
             let attempted_output = match host
@@ -754,6 +787,26 @@ fn walk(
                 }
                 Err(error) => Err(error),
             };
+            if context
+                .waiting_connection
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                session.update(|r| {
+                    let step = r
+                        .steps
+                        .get_mut(&path)
+                        .ok_or_else(|| Error("missing step".into()))?;
+                    step.status = "waiting_for_connection".into();
+                    if let Some(attempt) = step.attempt_history.last_mut() {
+                        attempt.outcome = constants::PAUSED.into();
+                        attempt.finished_unix_ms = Some(unix_ms());
+                    }
+                    event(r, &path, "waiting_for_connection");
+                    Ok(())
+                })?;
+                step_signal.outcome(telemetry::PAUSED);
+                return Ok(None);
+            }
             let classified_failure = failure_output.is_some();
             let concrete_output =
                 failure_output.or_else(|| attempted_output.as_ref().ok().cloned());
@@ -1204,6 +1257,12 @@ pub fn enqueue_graph(
             || run.plan.as_ref().is_some_and(|p| p != &plan)
             || run.version != graph.version
             || run.release != release
+            || run.context.service_revision != context.service_revision
+            || run.context.placement_path != context.placement_path
+            || run.context.disabled_tools != context.disabled_tools
+            || run.context.depth_remaining != context.depth_remaining
+            || (run.context.composition_revision.is_some()
+                && run.context.composition_revision != context.composition_revision)
             || run.context.release_pin != context.release_pin
             || run.context.release_graph != context.release_graph
             || run.input != input

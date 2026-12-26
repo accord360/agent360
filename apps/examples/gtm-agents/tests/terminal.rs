@@ -76,7 +76,7 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
             .len(),
         64
     );
-    assert_eq!(saved["release"], "gtm-agents-demo-v3");
+    assert_eq!(saved["release"], "gtm-agents-demo-v4");
     let step = &saved["steps"]["main/1:generate-response"];
     assert_eq!(step["node"], "generate-response");
     let attempt = &step["attempt_history"][0];
@@ -234,7 +234,7 @@ fn inspect_sources_exposes_contracts_without_runtime_data() {
     let entries = &manifest["entries"];
     for (kind, count) in [
         ("agent", 2),
-        ("workflow", 8),
+        ("workflow", 9),
         ("tool", 1),
         ("memory-policy", 2),
     ] {
@@ -250,6 +250,7 @@ fn inspect_sources_exposes_contracts_without_runtime_data() {
             count
         );
     }
+    assert_eq!(entries["workflow/qualify-lead"]["section"], "components");
     assert_eq!(entries["prompt/gtm"]["section"], "settings");
     assert_eq!(entries["fixtures/models"]["section"], "system");
     assert_eq!(entries["trigger/user-message"]["section"], "system");

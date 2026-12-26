@@ -1,5 +1,7 @@
 # Studio agent Playground acceptance
 
+For the current navigation and reuse checks see the [composition walkthrough](STUDIO_COMPOSITION_ACCEPTANCE.md). The observations below describe the earlier Playground build.
+
 ## What the walkthrough proves
 
 On 26 December 2026 we exercised the in-progress `build-studio-agent-playground` branch based on `f72fc10` against two disposable Compose projects. Agent360 used the GTM fixture, local developer identity, PostgreSQL 17 and private Studio transport. Mastra Studio displayed version 1.91.0 with CLI 1.44.1, the editor, observability, LibSQL, memory, a one-step workflow and a local mock language model. Neither fixture required a production account. Outbound browser requests were blocked. The two Studio apps ran on different loopback ports.

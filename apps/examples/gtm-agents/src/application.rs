@@ -248,7 +248,7 @@ fn configure_runtime(
         (false, true) => "gtm-agents-demo-approval",
         (false, false) => "gtm-agents-demo",
     };
-    staged.runtime.release = format!("{base}-v3");
+    staged.runtime.release = format!("{base}-v4");
     recovery(&mut staged, base, require_approval)?;
     *config = staged;
     Ok(())
@@ -257,6 +257,7 @@ fn configure_runtime(
 fn recovery(config: &mut LaunchConfig, base: &str, require_approval: bool) -> Result<()> {
     let previous = format!("{base}-v1");
     let v2 = format!("{base}-v2");
+    let v3 = format!("{base}-v3");
     config.recovery.push((
         previous.clone(),
         workflows::gtm_flow::previous(require_approval)?,
@@ -269,14 +270,44 @@ fn recovery(config: &mut LaunchConfig, base: &str, require_approval: bool) -> Re
         .push(workflows::gtm_flow::generate(require_approval)?);
     config.generation_only.push(workflows::hr_flow::generate()?);
     notifications::slack::recover(config, &previous, &v2)?;
+    // Older agents used the tool directly. Only a persisted checkpoint can resolve this path.
+    for release in [&previous, &v2, &v3] {
+        let (name, tool) = crate::agent360_src::tools::qualify_lead::register();
+        config
+            .runtime
+            .selected
+            .prior_tools
+            .insert((release.clone(), name), tool);
+    }
     config.retired_generation.extend(
         config
             .generation_only
             .iter()
             .map(|graph| (v2.clone(), graph.clone())),
     );
+    config.retired_generation.extend(
+        config
+            .generation_only
+            .iter()
+            .map(|g| (v3.clone(), g.clone())),
+    );
+    for hook in &mut config.notification_webhooks {
+        hook.previous
+            .push((v3.clone(), format!("sdk.notify-group.{}", hook.trigger)));
+    }
     // Unchanged workflows may also have in-flight runs under the previous release.
     for (id, graph) in &config.workflows {
+        if id == workflows::qualify_lead::ID {
+            continue;
+        }
+        let old;
+        let graph = if id == "lead-intake" {
+            old = workflows::lead_intake::previous(require_approval);
+            &old
+        } else {
+            graph
+        };
+        config.recovery.push((v3.clone(), graph.clone()));
         if id == workflows::lead_qualification_report::ID {
             continue;
         }
@@ -298,25 +329,37 @@ fn use_previous_release(config: &mut LaunchConfig) {
 }
 #[cfg(test)]
 fn use_retired_release(config: &mut LaunchConfig, version: &str) {
-    let release = config.runtime.release.trim_end_matches("v3").to_owned() + version;
+    let release = config.runtime.release.trim_end_matches("v4").to_owned() + version;
     config.runtime.release = release.clone();
     config.runtime.project_sources = None;
-    config.notification_webhooks.clear();
-    config
-        .triggers
-        .push(("notification-test".into(), Trigger::Webhook));
-    config.triggered_workflows.push(TriggeredWorkflow {
-        trigger: "notification-test".into(),
-        target: None,
-        workflow: "notification-batch".into(),
-        translate: Ok,
-    });
+    if version == "v3" {
+        for hook in &mut config.notification_webhooks {
+            hook.previous.clear();
+        }
+    } else {
+        config.notification_webhooks.clear();
+        config
+            .triggers
+            .push(("notification-test".into(), Trigger::Webhook));
+        config.triggered_workflows.push(TriggeredWorkflow {
+            trigger: "notification-test".into(),
+            target: None,
+            workflow: "notification-batch".into(),
+            translate: Ok,
+        });
+    }
     config.workflows = config
         .recovery
         .drain(..)
         .filter(|(r, _)| r == &release)
         .map(|(_, graph)| (graph.id.clone(), graph))
         .collect();
+    config
+        .tools
+        .retain(|(id, _)| id != crate::constants::QUALIFY_LEAD);
+    config
+        .tools
+        .push(crate::agent360_src::tools::qualify_lead::register());
     config.retired_generation.clear();
     if version == "v1" {
         config.generation_only.clear();

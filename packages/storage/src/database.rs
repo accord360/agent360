@@ -139,12 +139,20 @@ impl StateStore for SqliteStore {
             let text = serde_json::to_string(&value).map_err(err)?;
             let state_id = serde_json::to_string(&(scope, key)).map_err(err)?;
             let connection = self.connection.lock().map_err(err)?;
+            let tx = crate::services::applies(scope)
+                .then(|| connection.unchecked_transaction())
+                .transpose()
+                .map_err(err)?;
             let count=match expected {
             None=>connection.execute("INSERT INTO agent360_state(scope,key,revision,value,state_id) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(scope,key) DO NOTHING",(scope,key,revision as i64,&text,&state_id)),
             Some(old)=>connection.execute("UPDATE agent360_state SET revision=?3,value=?4 WHERE scope=?1 AND key=?2 AND revision=?5",(scope,key,revision as i64,&text,old as i64)),
         }.map_err(err)?;
             if count != 1 {
                 return Err(Error("stale state revision".into()));
+            }
+            if let Some(tx) = tx {
+                crate::services::sqlite(&tx, key, &value)?;
+                tx.commit().map_err(err)?;
             }
             Ok(revision)
         })
@@ -299,13 +307,18 @@ impl StateStore for PostgresStore {
             let text = serde_json::to_string(&value).map_err(err)?;
             let state_id = serde_json::to_string(&(scope, key)).map_err(err)?;
             let mut client = self.client.lock().map_err(err)?;
+            let mut tx = client.transaction().map_err(err)?;
             let count=match expected {
-            None=>client.execute("INSERT INTO agent360_state(scope,key,revision,value,state_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope,key) DO NOTHING",&[&scope,&key,&revision,&text,&state_id]),
-            Some(old)=>client.execute("UPDATE agent360_state SET revision=$3,value=$4 WHERE scope=$1 AND key=$2 AND revision=$5",&[&scope,&key,&revision,&text,&(old as i64)]),
+            None=>tx.execute("INSERT INTO agent360_state(scope,key,revision,value,state_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope,key) DO NOTHING",&[&scope,&key,&revision,&text,&state_id]),
+            Some(old)=>tx.execute("UPDATE agent360_state SET revision=$3,value=$4 WHERE scope=$1 AND key=$2 AND revision=$5",&[&scope,&key,&revision,&text,&(old as i64)]),
         }.map_err(err)?;
             if count != 1 {
                 return Err(Error("stale state revision".into()));
             }
+            if crate::services::applies(scope) {
+                crate::services::postgres(&mut tx, key, &value)?;
+            }
+            tx.commit().map_err(err)?;
             Ok(revision as u64)
         })
     }
