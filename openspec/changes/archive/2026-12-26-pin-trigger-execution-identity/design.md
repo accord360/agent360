@@ -34,7 +34,7 @@ Pin the policy and shared connection identity at admission. Resolve personal acc
 
 ### Relational connection model
 
-[Change 4](../declare-skill-and-mcp-access/design.md#persist-registrations-and-requirement-edges) owns the registration tables. This change adds four distinct tables. The diagram shows the two alternative targets of each config. Exactly one target is mandatory.
+[Change 4](../2026-12-26-declare-skill-and-mcp-access/design.md#persist-registrations-and-requirement-edges) owns the registration tables. This change adds four distinct tables. The diagram shows the two alternative targets of each config. Exactly one target is mandatory.
 
 ```mermaid
 erDiagram

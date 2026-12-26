@@ -24,4 +24,4 @@ An inventory named Advanced forces developers to know internal implementation ca
 
 ## Impact
 
-Depends on changes 1–6 in the [series](../unify-component-definitions/design.md#delivery-order-and-ownership) and the completed `build-studio-agent-playground` navigation delta. This is a Studio and typed gateway change. It adds no independent credential manager or write authority.
+Depends on changes 1–6 in the [series](../2026-12-26-unify-component-definitions/design.md#delivery-order-and-ownership) and the completed `build-studio-agent-playground` navigation delta. This is a Studio and typed gateway change. It adds no independent credential manager or write authority.
