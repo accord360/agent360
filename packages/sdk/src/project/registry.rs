@@ -1,6 +1,15 @@
 //! Explicit, project-local composition. Only validated declarations reach a host.
+mod agent;
+mod inputs;
+pub use inputs::AgentSettings;
+pub(crate) mod call_agent;
+pub use call_agent::generation_only;
+mod roles;
+mod routing;
 use super::resources::{Binding, Factory};
 use crate::*;
+pub use agent::{AgentChannel, AgentProcessor, LlmAgent};
+pub use routing::{Notification, TriggerKind, WebhookAccess, WorkflowTrigger};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -97,7 +106,7 @@ pub struct ProjectAgent {
     max_calls: Option<usize>,
     call_ceiling: Option<usize>,
     pub(super) route: Option<String>,
-    handler: Option<fn(AgentOptions) -> AgentRegistration<'static>>,
+    handler: Option<agent::Handler>,
     display: Option<String>,
     pub(super) resources: Vec<String>,
     pub(super) test_model: bool,
@@ -134,7 +143,7 @@ impl ProjectAgent {
         handler: fn(AgentOptions) -> AgentRegistration<'static>,
     ) -> Self {
         self.route = Some(workflow.into());
-        self.handler = Some(handler);
+        self.handler = Some(agent::Handler::Registration(handler));
         self
     }
     /// Bind the ordinary model loop without a pass-through handler.
@@ -229,6 +238,18 @@ impl ProjectAgent {
             let Definition::Memory(memory) = get("memory-policy", key)? else {
                 unreachable!()
             };
+            if let Some(facts) = &memory.facts {
+                for name in facts.names() {
+                    if declarations.contains_key(&format!("tool/{name}"))
+                        || self.tools.iter().any(|n| n == name)
+                    {
+                        return Err(Error(format!(
+                            "agent/{}/memory/{key}: conflicting tool/{name}",
+                            self.id
+                        )));
+                    }
+                }
+            }
             memory.apply(&mut policy);
         }
         for key in &self.processors {
@@ -289,14 +310,14 @@ pub(super) enum Definition {
     ModelProcessor(ModelProcessor),
     ReplyPolicy(ReplyPolicy),
     Storage(ProjectStorage, Option<crate::StoragePlan>),
-    Trigger(ProjectTrigger),
+    Trigger(ProjectTrigger, bool),
     Notification(NotificationRoute, messaging::NotificationWebhook),
     Agent(Box<ProjectAgent>),
     Tool(Arc<dyn Tool>),
     Model(Box<Model>),
     Surface(ChatSurface),
     Workflow(Graph),
-    Step(String),
+    Step(String, bool),
     Processor(Arc<dyn Processor>),
     Memory(ProjectMemory),
     Resource(ProjectResource),
@@ -323,14 +344,41 @@ fn lookup<'a>(
     })
 }
 
+type LateSelection = Box<dyn FnOnce(ProjectBuilder, &dyn std::any::Any) -> Result<ProjectBuilder>>;
 pub struct ProjectBuilder {
+    route_locations: RouteLocations,
+    workflow_symbols: BTreeMap<&'static str, &'static str>,
+    pub(crate) signals: Option<crate::Observability>,
+    pending: Vec<(&'static str, LateSelection)>,
     pub(super) extensions: super::extensions::Extensions,
     id: String,
     source: ProjectSource,
     pub(super) declarations: Vec<(String, Declaration)>,
+    pub(crate) optional_workflows: BTreeMap<&'static str, crate::authoring::OptionalWorkflow>,
+    workflow_inputs: BTreeMap<&'static str, Box<dyn std::any::Any>>,
+    review: bool,
+    routing: routing::Routing,
+    pub(crate) table_plan: Option<crate::StoragePlan>,
     pub(super) factories: Vec<(Factory, ProjectSource)>,
 }
+type RouteLocations = BTreeMap<&'static str, (u32, &'static str, &'static str)>;
 impl ProjectBuilder {
+    #[doc(hidden)]
+    pub fn pair_source(
+        mut self,
+        id: &'static str,
+        line: u32,
+        trigger: &'static str,
+        target: &'static str,
+    ) -> Self {
+        self.route_locations.insert(id, (line, trigger, target));
+        self
+    }
+    #[doc(hidden)]
+    pub fn workflow_source(mut self, id: &'static str, symbol: &'static str) -> Self {
+        self.workflow_symbols.insert(id, symbol);
+        self
+    }
     fn add(mut self, kind: &str, id: &str, source: ProjectSource, value: Definition) -> Self {
         self.declarations
             .push((format!("{kind}/{id}"), Declaration { source, value }));
@@ -405,7 +453,7 @@ impl ProjectBuilder {
                 "trigger",
                 &route.id.clone(),
                 route.source,
-                Definition::Trigger(route),
+                Definition::Trigger(route, false),
             );
         }
         self
@@ -441,7 +489,24 @@ impl ProjectBuilder {
             "step-definition",
             id,
             source,
-            Definition::Step(definition.into()),
+            Definition::Step(definition.into(), false),
+        )
+    }
+    pub(crate) fn selected_builtin(self, id: &'static str, source: Option<ProjectSource>) -> Self {
+        let source = source.unwrap_or(self.source);
+        self.add(
+            "step-definition",
+            id,
+            source,
+            Definition::Step(
+                if id == call_agent::KEY {
+                    call_agent::SCHEMA
+                } else {
+                    id
+                }
+                .into(),
+                true,
+            ),
         )
     }
     pub fn workflow(self, graph: Graph, source: ProjectSource) -> Self {
@@ -461,23 +526,132 @@ impl ProjectBuilder {
         )
     }
 
-    /// Stage every component and exercise the normal application validation on a
-    /// private memory store. No user store or previously installed host is mutated.
-    pub fn build(mut self) -> Result<Project> {
+    pub(crate) fn on_binding<T: 'static>(
+        mut self,
+        name: &'static str,
+        resolve: impl FnOnce(Self, &T) -> Result<Self> + 'static,
+    ) -> Self {
+        self.pending.push((
+            name,
+            Box::new(move |project, input| {
+                let value = input
+                    .downcast_ref::<T>()
+                    .ok_or_else(|| Error(format!("{name}: wrong deployment binding")))?;
+                resolve(project, value)
+            }),
+        ));
+        self
+    }
+
+    /// Resolve only the references explicitly requested by the selected components.
+    pub fn bind_deployment<T: 'static>(mut self, input: &T) -> Result<Self> {
+        for (_, select) in std::mem::take(&mut self.pending) {
+            self = select(self, input)?;
+        }
+        Ok(self)
+    }
+    pub fn application_key(&self) -> &str {
+        &self.id
+    }
+    /// Read the selected storage policy before opening a store or building a graph.
+    pub fn startup_storage(&self, tables: bool) -> Result<crate::StoragePlan> {
+        let mut plans = self.declarations.iter().filter_map(|(_, d)| match d.value {
+            Definition::Storage(_, plan) => Some(plan),
+            _ => None,
+        });
+        let base = plans
+            .next()
+            .flatten()
+            .ok_or_else(|| Error("a selected storage plan is required".into()))?;
+        if plans.next().is_some() {
+            return Err(Error("ambiguous storage plans".into()));
+        }
+        let plan = if tables {
+            self.table_plan
+                .filter(|p| p.id == base.id)
+                .ok_or_else(|| Error("missing table storage plan".into()))?
+        } else {
+            base
+        };
+        plan.validate()?;
+        Ok(plan)
+    }
+
+    /// Trusted host input for one explicitly selected, opt-in workflow. It is
+    /// consumed once during assembly, never serialized into a source record.
+    pub fn with_workflow_input<T: 'static>(mut self, name: &'static str, input: T) -> Result<Self> {
+        if self.workflow_inputs.insert(name, Box::new(input)).is_some() {
+            return Err(Error(format!("duplicate workflow input: {name}")));
+        }
+        Ok(self)
+    }
+    pub fn require_review(mut self, required: bool) -> Self {
+        self.review |= required;
+        self
+    }
+    /// Exercise application validation on a private store. Explicitly supplied
+    /// initialization runs only after all selections and source metadata validate.
+    pub fn build(self) -> Result<Project> {
+        self.assemble(None)
+    }
+
+    /// Reject drift before any explicitly permitted initialization can run.
+    pub fn build_verified(self, hashes: &BTreeMap<String, String>) -> Result<Project> {
+        self.assemble(Some(hashes))
+    }
+
+    fn assemble(mut self, evidence: Option<&BTreeMap<String, String>>) -> Result<Project> {
+        if let Some((name, _)) = self.pending.first() {
+            return Err(Error(format!("{name}: missing deployment binding")));
+        }
         if !valid_id(&self.id)
             || self.id.contains('.')
             || self.source.path != "src/agent360_src/project.rs"
         {
             return Err(Error("invalid project ID or project.rs owner".into()));
         }
+        let mut inactive = std::collections::BTreeSet::new();
+        for (name, prepare) in std::mem::take(&mut self.optional_workflows) {
+            let input = self.workflow_inputs.remove(name);
+            if input.is_none() {
+                inactive.insert(name);
+            }
+            self = prepare(self, input)?;
+        }
+        if let Some(name) = self.workflow_inputs.keys().next() {
+            return Err(Error(format!("unselected optional workflow: {name}")));
+        }
         ProjectBindings::new(&self.id, &self.declarations).validate()?;
+        let mut setup = vec![];
+        let mut scopes = BTreeMap::new();
         let mut workflow_resources = BTreeMap::new();
         for (factory, source) in std::mem::take(&mut self.factories) {
             let mut bindings = ProjectBindings::new(&self.id, &self.declarations);
+            bindings.review = self.review;
             let graph = factory(&mut bindings)?;
-            workflow_resources.insert(format!("workflow/{}", graph.id), bindings.references());
+            scopes.insert(graph.id.clone(), bindings.scope.clone());
+            setup.append(&mut bindings.setup);
+            let references = bindings.references();
+            if !references.is_empty() {
+                workflow_resources.insert(format!("workflow/{}", graph.id), references);
+            }
             self = self.workflow(graph, source);
         }
+        if let Some(plan) = self.table_plan
+            && workflow_resources
+                .values()
+                .flatten()
+                .any(|key| key.starts_with("table/"))
+        {
+            for (_, d) in &mut self.declarations {
+                if let Definition::Storage(store, binding) = &mut d.value
+                    && store.id == plan.id
+                {
+                    *binding = Some(plan);
+                }
+            }
+        }
+        self = self.resolve_routes()?;
         let mut declarations = BTreeMap::new();
         let mut sources = BTreeMap::new();
         let mut step_keys = BTreeMap::new();
@@ -547,6 +721,9 @@ impl ProjectBuilder {
                     ext = match resource.writer {
                         Some(SourceWriter::Json | SourceWriter::Trigger) => ".json",
                         Some(SourceWriter::Settings) => "/settings/studio.json",
+                        Some(SourceWriter::RoutePair) => {
+                            return Err(Error("route editing requires a compiled pair".into()));
+                        }
                         Some(SourceWriter::Rust) => ".rs",
                         Some(SourceWriter::Markdown) => {
                             return Err(Error(format!("Markdown requires a prompt: {key}")));
@@ -554,19 +731,24 @@ impl ProjectBuilder {
                         None => "",
                     };
                 }
-                Definition::Step(name) => {
+                Definition::Step(name, builtin) => {
+                    if (id.starts_with("sdk.") || name.starts_with("sdk.")) && !builtin {
+                        return Err(Error(format!("reserved SDK step identity: {id}")));
+                    }
                     if name.trim().is_empty()
                         || step_keys.insert(name.clone(), key.clone()).is_some()
                     {
                         return Err(Error(format!("invalid or duplicate shared step: {name}")));
                     }
                 }
-                Definition::Trigger(t) => {
+                Definition::Trigger(t, inline) => {
                     if !matches!(t.trigger, Trigger::Cron { .. } | Trigger::Webhook) {
                         return Err(Error(format!("invalid trigger {key}")));
                     }
-                    check(t.routes, ".json")?;
-                    ext = ".json";
+                    if !inline {
+                        check(t.routes, ".json")?;
+                        ext = ".json";
+                    }
                 }
                 Definition::Agent(agent) => check(agent.prompt, ".md")?,
                 Definition::Tool(tool) if tool.definition().name != id => {
@@ -580,17 +762,59 @@ impl ProjectBuilder {
             }
         }
         validate_construction(&declarations)?;
+        // Resolve provider ceilings by model owner after all forward references are collected.
+        let limits: BTreeMap<_, _> = declarations
+            .iter()
+            .filter_map(|(key, d)| match &d.value {
+                Definition::Model(model) => model
+                    .deployment
+                    .as_ref()
+                    .map(|limits| (key.clone(), limits.clone())),
+                _ => None,
+            })
+            .collect();
+        for d in declarations.values_mut() {
+            if let Definition::Agent(agent) = &mut d.value
+                && let Some((ceiling, alternatives)) =
+                    limits.get(&format!("model-choice/{}", agent.model))
+            {
+                agent.call_ceiling = Some(agent.call_ceiling.map_or(*ceiling, |c| c.min(*ceiling)));
+                if agent.policy.studio_models.is_empty() {
+                    agent.policy.studio_models = alternatives.clone();
+                } else if !agent.policy.studio_models.is_subset(alternatives) {
+                    return Err(Error("unapproved model alternative".into()));
+                }
+            }
+        }
         let mut agents = vec![];
         for (key, entry) in &declarations {
             match &entry.value {
                 Definition::Agent(agent) => agents.push(agent.resolve(&declarations)?),
-                Definition::Trigger(t) => {
-                    lookup(&declarations, key, &format!("workflow/{}", t.workflow))?;
+                Definition::Trigger(t, inline) => {
+                    let target = lookup(&declarations, key, &format!("workflow/{}", t.workflow))?;
+                    if *inline
+                        && matches!(t.trigger, Trigger::Cron { .. })
+                        && let Definition::Workflow(graph) = target
+                    {
+                        graph
+                            .input
+                            .validate(&serde_json::json!({"scheduled_at":0}))
+                            .map_err(|_| {
+                                Error(format!(
+                                    "{key}: workflow/{} must accept a scheduled_at timestamp",
+                                    t.workflow
+                                ))
+                            })?;
+                    }
                 }
                 Definition::Notification(..) => {
                     lookup(&declarations, key, "step-definition/sdk.notify-group")?;
                 }
                 Definition::Workflow(graph) => {
+                    call_agent::validate(graph, scopes.get(&graph.id))?;
+                    if inactive.contains(graph.id.as_str()) {
+                        return Err(Error(format!("duplicate inactive workflow: {}", graph.id)));
+                    }
                     for node in graph.nodes.values() {
                         if let Some(s) = agent360_application::messaging::builtin(node) {
                             lookup(
@@ -618,7 +842,11 @@ impl ProjectBuilder {
             }
         }
         self.extensions.validate()?;
+        roles::validate(&declarations, &self.extensions)?;
         let project = Project {
+            route_locations: self.route_locations,
+            workflow_symbols: self.workflow_symbols,
+            signals: self.signals,
             instance: Arc::new(()),
             extensions: self.extensions,
             id: self.id,
@@ -628,7 +856,14 @@ impl ProjectBuilder {
             workflow_resources,
             source: self.source,
         };
-        project.source_index()?;
+        if let Some(hashes) = evidence {
+            project.compiled_sources(hashes)?;
+        } else {
+            project.source_index()?;
+        }
+        for init in setup {
+            init()?;
+        }
         Ok(project)
     }
 }
@@ -735,6 +970,9 @@ fn valid_id(id: &str) -> bool {
 
 /// A validated, immutable registration plan. It never scans a directory for components.
 pub struct Project {
+    pub(super) route_locations: RouteLocations,
+    pub(super) workflow_symbols: BTreeMap<&'static str, &'static str>,
+    signals: Option<crate::Observability>,
     instance: Arc<()>,
     pub(super) extensions: super::extensions::Extensions,
     pub(super) id: String,
@@ -750,8 +988,17 @@ impl Project {
             id: id.into(),
             source,
             extensions: Default::default(),
+            pending: vec![],
+            route_locations: Default::default(),
+            workflow_symbols: Default::default(),
+            signals: None,
             declarations: vec![],
             factories: vec![],
+            table_plan: None,
+            optional_workflows: Default::default(),
+            workflow_inputs: Default::default(),
+            review: false,
+            routing: Default::default(),
         }
     }
     pub fn function(&self, id: &str) -> Result<&dyn Tool> {
@@ -801,6 +1048,9 @@ impl Project {
         };
         a
     }
+    pub fn observability(&self) -> Option<crate::Observability> {
+        self.signals
+    }
     pub fn storage_plan(&self) -> Option<crate::StoragePlan> {
         self.declarations.values().find_map(|d| match d.value {
             Definition::Storage(_, plan) => plan,
@@ -844,7 +1094,19 @@ impl Project {
             }
             if let Some(flow) = &agent.route {
                 let mut registration = match agent.handler {
-                    Some(handler) => handler(built.clone().into_options()),
+                    Some(agent::Handler::Registration(handler)) => {
+                        handler(built.clone().into_options())
+                    }
+                    Some(agent::Handler::Message(handler, description)) => {
+                        function_authoring::function_agent(
+                            function_authoring::component_metadata::<String, String>(
+                                id,
+                                description,
+                            ),
+                            built.clone().into_options(),
+                            handler,
+                        )
+                    }
                     None => built.clone().registration(),
                 };
                 if registration.key() != id {
@@ -866,7 +1128,7 @@ impl Project {
                         return Err(Error("multiple private reply policies".into()));
                     }
                 }
-                Definition::Trigger(t) => {
+                Definition::Trigger(t, _) => {
                     config.triggers.push((id.into(), t.trigger.clone()));
                     config.triggered_workflows.push(TriggeredWorkflow {
                         trigger: id.into(),

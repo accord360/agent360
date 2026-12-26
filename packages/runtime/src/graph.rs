@@ -36,12 +36,7 @@ pub enum Input {
     Previous,
     Named(BTreeMap<String, String>),
 }
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub enum Effect {
-    Pure,
-    Idempotent,
-    Reconcile,
-}
+pub use agent360_core::composition::Effect;
 #[derive(Clone)]
 pub struct Node {
     pub id: String,
@@ -124,6 +119,17 @@ impl Graph {
         for (id, node) in &self.nodes {
             if id != &node.id || node.version.is_empty() {
                 return Err(Error("invalid node identity/version".into()));
+            }
+            if node.task.tracks_model_attempt() && node.effect != Effect::Reconcile {
+                return Err(Error("Call Agent requires reconciliation".into()));
+            }
+            if let Some((body, limit)) = node.task.repeat_limit()
+                && (limit == 0
+                    || limit > self.max_steps.saturating_sub(1) / 2
+                    || !matches!(&node.next,Transition::Route{allowed,..} if allowed.len()==2 && allowed[0]==body && allowed[1]!=body)
+                    || !matches!(self.nodes.get(body).map(|b|&b.next),Some(Transition::Next(target)) if target==id))
+            {
+                return Err(Error("invalid Iterate body or limit".into()));
             }
             controls::validate(self, node)?;
             let targets: Vec<&String> = match &node.next {
@@ -647,6 +653,9 @@ fn walk(
             return Err(Error("Collect requires completed branches".into()));
         }
         barrier = false;
+        if record.status == "preflight_exhausted" {
+            return Err(Error("model preflight retry budget exhausted".into()));
+        }
         if strict.is_some() && record.status == constants::FAILED {
             return Err(Error("required branch failed".into()));
         }
@@ -656,6 +665,20 @@ fn walk(
         }
         if record.version != node.version {
             return Err(Error("step version changed during resume".into()));
+        }
+        if node.task.requires_review_proof()
+            && record.status == constants::READY
+            && record.attempts == 0
+        {
+            let mut ctx = snapshot.context.clone();
+            ctx.step_id = path.clone();
+            ctx.run_id = snapshot.id.clone();
+            ctx.attempt = 0;
+            if ctx.composition_revision.is_some() || ctx.service_revision.is_some() {
+                ctx.placement_path
+                    .push(format!("workflow/{}/{}", graph.id, node.id));
+            }
+            host.pin_review(&ctx, &record.input)?;
         }
         if let Some(approval) = &record.approval {
             match approval.decision {
@@ -729,6 +752,7 @@ fn walk(
             context.attempt = session.snapshot().steps[&path].attempts as u32;
             context.trace = Some(step_signal.context());
             context.waiting_connection = Default::default();
+            context.model_attempt = node.task.tracks_model_attempt().then(Default::default);
             let mut task_failed = false;
             let mut failure_output = None;
             let attempted_output = match host
@@ -819,6 +843,16 @@ fn walk(
             let (output, decision) = match attempted {
                 Ok(value) => value,
                 Err(error) => {
+                    // A transport failure is never evidence of non-dispatch.
+                    // Only the first rejected preflight is eligible for another
+                    // attempt, on explicit resume under the same run and plan.
+                    let before_dispatch = task_failed
+                        && node.task.retry_preflight()
+                        && context
+                            .model_attempt
+                            .as_ref()
+                            .is_some_and(|m| m.preflight_only())
+                        && agent360_core::StopReason::from_error(&error).is_none();
                     let retry = task_failed
                         && node.effect == Effect::Pure
                         && control(node).is_none()
@@ -835,7 +869,14 @@ fn walk(
                         if capture {
                             step.decision = Some(Decision::CollectedError(error.to_string()));
                         }
-                        if classified_failure
+                        if before_dispatch {
+                            step.status = if context.attempt == 1 {
+                                "preflight_rejected"
+                            } else {
+                                "preflight_exhausted"
+                            }
+                            .into();
+                        } else if classified_failure
                             || capture
                             || (strict.is_some() && !retry && node.effect != Effect::Reconcile)
                         {
@@ -917,6 +958,28 @@ fn walk(
                 current = next;
             }
             Decision::Next(next) => {
+                if let Some((body, limit)) = node.task.repeat_limit() {
+                    if !matches!(&node.next,Transition::Route{allowed,..} if allowed.contains(&next))
+                    {
+                        return Err(Error("Iterate plan changed during recovery".into()));
+                    }
+                    // Count persisted decisions, including the current one. A resumed
+                    // execution never re-evaluates an earlier predicate or body.
+                    if next == body
+                        && session
+                            .snapshot()
+                            .steps
+                            .values()
+                            .filter(|r| {
+                                r.node == node.id
+                                    && matches!(&r.decision,Some(Decision::Next(id)) if id==body)
+                            })
+                            .count()
+                            > limit
+                    {
+                        return Err(Error("Iterate exceeded its iteration limit".into()));
+                    }
+                }
                 previous = output;
                 current = next;
             }
@@ -925,8 +988,7 @@ fn walk(
                     graph.nodes.get(&join).and_then(control),
                     Some(Control::Collect { .. })
                 );
-                if barrier
-                    && !matches!(&node.next,Transition::Parallel{branches:b,join:j} if b==&branches&&j==&join)
+                if !matches!(&node.next,Transition::Parallel{branches:b,join:j} if b==&branches&&j==&join)
                 {
                     return Err(Error("Collect plan changed".into()));
                 }

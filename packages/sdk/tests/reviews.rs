@@ -442,11 +442,13 @@ struct Repo {
 }
 impl Repo {
     fn create() -> Self {
+        Self::with_files(data())
+    }
+    fn with_files(files: Files) -> Self {
         let dir = std::env::temp_dir()
             .canonicalize()
             .unwrap()
             .join(nonce().unwrap());
-        let files = data();
         let pin = commit_fixture(&dir.join("repo"), &files);
         Self { dir, pin, files }
     }
@@ -584,11 +586,11 @@ fn same_source_isolated_review_state() -> Reply<()> {
     }
     Ok(())
 }
-const STEP: &str = "src/agent360_src/steps/generate_response.rs";
+const STEP: &str = "src/agent360_src/steps/internal_draft.rs";
 const FLOW: &str = "src/agent360_src/workflows/gtm_flow.rs";
 const ENTRY: &str = "src/agent360_src/project.rs";
-const HR: &str = r#"step/["hr-flow","generate-response"]"#;
-const GTM: &str = r#"step/["gtm-flow","generate-response"]"#;
+const DEMO: &str = r#"step/["demo-follow-up","internal-draft"]"#;
+const INTAKE: &str = r#"step/["lead-intake","internal-draft"]"#;
 impl Repo {
     fn change(&self, path: &str, before: &str, after: &str) -> Value {
         let source = String::from_utf8(self.files[&format!("apps/gtm/{path}")].clone()).unwrap();
@@ -613,45 +615,86 @@ impl Repo {
 #[test]
 fn definition_placements_topology_and_registration_parity() -> Reply<()> {
     let repo = Repo::create();
-    let step = repo.change(STEP, "Generate Response", "Generate verified response");
+    let step = repo.change(STEP, "Internal draft ·", "Verified internal draft ·");
     let approval = repo.change(
         FLOW,
-        "review_if(approval,",
-        "review_if(approval || cfg!(debug_assertions),",
+        "b.review_required(),",
+        "b.review_required() || cfg!(debug_assertions),",
     );
     let registration = repo.change(
         ENTRY,
-        "\"fixtures\",\"inputs\"",
-        "\"fixtures\",\"examples\"",
+        "daily_capacity => capacity_plan",
+        "daily_capacity => gtm_flow",
     );
-    let mut index: Value = serde_json::from_slice(&repo.files[INDEX]).unwrap();
-    for key in ["components", "resources"] {
-        index[key]["fixtures/examples"] = index[key]
-            .as_object_mut()
-            .unwrap()
-            .remove("fixtures/inputs")
-            .unwrap();
-    }
-    let receipt = repo.checked(&registration, index, "fixtures/examples");
     let mut baseline = None;
     repo.visit(
-        |h, g, mode, remote| {
+        |h, g, _, remote| {
             let t = open(h, g, &repo.pin)?;
             let shared = request(h, &t, step.clone())?;
             let single = request(h, &t, approval.clone())?;
-            let pair = request(h, &t, registration.clone())?;
-            let plans = json!([shared["plan"], single["plan"], pair["plan"]]);
+            let plans = json!([shared["plan"], single["plan"]]);
             assert_eq!(baseline.get_or_insert(plans.clone()), &plans);
             let owners = plans[0]["owners"].as_array().unwrap();
-            for name in [HR, GTM, "step-definition/generate-response"] {
+            for name in [DEMO, INTAKE, "step-definition/internal-draft"] {
                 assert!(owners.contains(&json!(name)))
             }
             assert_eq!(plans[0]["files"].as_array().unwrap().len(), 1);
             assert_eq!(plans[1]["files"].as_array().unwrap().len(), 1);
             assert_eq!(plans[1]["files"][0]["path"], FLOW);
             assert!(!plans[1].to_string().contains("hr-flow"));
-            assert_eq!(plans[2]["files"].as_array().unwrap().len(), 2);
-            assert_eq!(plans[2]["files"][1]["path"], "studio.bindings.json");
+            // The inline route writer is restricted to a compiled destination span.
+            // Even with all owners, a whole-file registration review must not bypass it.
+            assert_eq!(
+                request(h, &t, registration.clone()),
+                Err(Failure::Unsupported)
+            );
+            assert!(request(h, &t, preview("password = do-not-store")).is_err());
+            assert!(request(h, &t, json!({"kind":"read","path":"../outside.rs"})).is_err());
+            assert_eq!(remote.0.lock().unwrap().writes, 0);
+            Ok(())
+        },
+        |_| {},
+    )?;
+    repo.visit(
+        |h, g, _, remote| {
+            let t = open(h, g, &repo.pin)?;
+            assert_eq!(request(h, &t, step.clone()), Err(Failure::Denied));
+            assert_eq!(remote.0.lock().unwrap().writes, 0);
+            Ok(())
+        },
+        |p| {
+            p.owners.remove(DEMO);
+        },
+    )
+}
+
+#[test]
+fn checked_registration_in_an_editable_project_includes_generated_owners() -> Reply<()> {
+    // Keep the multi-file registration contract on a project without protected route spans.
+    let mut sources = files();
+    let mut index: Value = serde_json::from_slice(&sources[INDEX]).unwrap();
+    index["writers"] = json!({"application/gtm-agents-demo":"rust"});
+    sources.insert(INDEX.into(), serde_json::to_vec_pretty(&index).unwrap());
+    sources.insert(
+        format!("apps/gtm/{ENTRY}"),
+        br#"agent360_sdk::project! { "gtm-agents-demo"; }"#.to_vec(),
+    );
+    let repo = Repo::with_files(sources);
+    let registration = repo.change(ENTRY, "; }", "; step(builtins::NOTIFY); }");
+    let added = "step-definition/sdk.notify";
+    index["components"][added] = json!([ENTRY]);
+    index["resources"] = json!({(added):{"version":1,"schema":{"type":"object"},"references":[],"writer":"rust","read_only":null}});
+    let receipt = repo.checked(&registration, index, added);
+    let mut baseline = None;
+    repo.visit(
+        |h, g, mode, remote| {
+            let t = open(h, g, &repo.pin)?;
+            let review = request(h, &t, registration.clone())?;
+            let plan = &review["plan"];
+            assert_eq!(baseline.get_or_insert(plan.clone()), plan);
+            assert_eq!(plan["files"].as_array().unwrap().len(), 2);
+            assert_eq!(plan["files"][1]["path"], "studio.bindings.json");
+            assert!(plan["affected"].as_array().unwrap().contains(&json!(added)));
             assert!(
                 request(
                     h,
@@ -660,35 +703,27 @@ fn definition_placements_topology_and_registration_parity() -> Reply<()> {
                 )
                 .is_err()
             );
-            assert!(request(h, &t, preview("password = do-not-store")).is_err());
-            assert!(request(h, &t, json!({"kind":"read","path":"../outside.rs"})).is_err());
             assert_eq!(remote.0.lock().unwrap().writes, 0);
             if mode != Hosting::Local {
-                let cmd = confirm(h, &t, registration.clone())?;
-                request(h, &t, cmd)?;
+                request(h, &t, confirm(h, &t, registration.clone())?)?;
                 assert_eq!(remote.0.lock().unwrap().writes, 1);
             }
             Ok(())
         },
         |p| {
             p.checks.push(receipt.clone());
-            p.owners.insert("fixtures/examples".into());
+            p.owners.insert(added.into());
         },
     )?;
     repo.visit(
         |h, g, _, remote| {
             let t = open(h, g, &repo.pin)?;
-            assert_eq!(request(h, &t, step.clone()), Err(Failure::Denied));
             assert_eq!(request(h, &t, registration.clone()), Err(Failure::Denied));
             assert_eq!(remote.0.lock().unwrap().writes, 0);
             Ok(())
         },
-        |p| {
-            p.owners.remove(HR);
-            p.checks.push(receipt.clone());
-        },
-    )?;
-    Ok(())
+        |p| p.checks.push(receipt.clone()),
+    )
 }
 #[test]
 fn report_schema_and_sandbox_checks_are_source_only() -> Reply<()> {

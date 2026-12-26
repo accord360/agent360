@@ -68,7 +68,7 @@ test("bookmarked group, search and unavailable states are distinct", async () =>
 });
 
 test("resource kinds are discoverable with approved review links and read-only reasons", async () => {
-  const entries: ProjectEntry[] = ["skill", "sandbox-policy"].map((kind) => ({
+  const entries: ProjectEntry[] = ["skill", "sandbox"].map((kind) => ({
     key: kind + "/inspect",
     kind,
     name: kind,
@@ -83,7 +83,7 @@ test("resource kinds are discoverable with approved review links and read-only r
   expect(html).toContain("No approved source writer");
   expect(html).toContain("Review source");
   expect(
-    await render("/components?kind=sandbox-policy", entries),
+    await render("/components?kind=sandbox", entries),
   ).not.toContain("project-skill");
 });
 test("explicit browser import creates only an inert compatible trigger plan", () => {
@@ -139,7 +139,7 @@ test("report definitions link to the enabled workflow and its scoped resources",
     references: key === flow ? resources : [flow],
   }));
   const html = await render("/components", entries);
-  for (const label of ["Data tables", "Workspaces", "Sandboxes"])
+  for (const label of ["Data tables", "Workspaces", "Sandbox"])
     expect(html).toContain(label);
   const tables = await render("/components?kind=table", entries);
   expect(tables.replaceAll(/%2F/gi, "/")).toContain(
@@ -261,6 +261,31 @@ test("table review lists references and consumers without querying rows", () => 
     "changes no rows",
   ])
     expect(html).toContain(key);
+});
+
+test("Sandbox shows only the selected limits and authorized workspace", () => {
+  const base = { version: 1, writer: null, read_only: "Protected", files: [], registered: false };
+  const sandbox = {
+    ...base,
+    dependencies: ["workspace/report"],
+    schema: { properties: { timeout_ms: { const: 1000 }, network: { const: false } } },
+  };
+  const workspace = {
+    ...base, dependencies: [],
+    schema: { properties: { max_input_bytes: { const: 512 }, max_output_bytes: { const: 1024 }, ttl_ms: { const: 900000 } } },
+  };
+  function inspect(visible: boolean) {
+    const entries = { "sandbox/renderer": sandbox, ...(visible ? { "workspace/report": workspace } : {}) };
+    return renderToStaticMarkup(
+      <StorageReview component="sandbox/renderer"
+        sources={{ version: 2, project: "demo", index_digest: "fixture", entries }} />
+    );
+  }
+  const html = inspect(true);
+  for (const detail of ["Sandbox", "Disabled", "1000 ms", "512 bytes", "1024 bytes", "900000 ms"])
+    expect(html).toContain(detail);
+  expect(inspect(false)).not.toContain("512 bytes");
+  expect(inspect(false)).toContain("Unavailable");
 });
 
 import { Dashboard } from "../src/components/Dashboard";

@@ -163,6 +163,24 @@ pub struct ModelRequest {
     pub extensions: Value,
 }
 impl ModelRequest {
+    pub(crate) fn checked_preflight<P: ModelProvider + ?Sized>(
+        &self,
+        provider: &P,
+    ) -> ModelResult<()> {
+        let attempt = self.control.as_ref().and_then(|c| c.model_attempt.as_ref());
+        provider.preflight(self).inspect_err(|_| {
+            if let Some(attempt) = attempt {
+                attempt.reject_preflight();
+            }
+        })?;
+        if let Some(control) = &self.control {
+            control.check().map_err(ProviderError::from)?;
+        }
+        if let Some(attempt) = attempt {
+            attempt.mark_dispatched();
+        }
+        Ok(())
+    }
     pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
         Self {
             control: None,
@@ -543,7 +561,7 @@ pub trait ModelProvider: Send + Sync {
         {
             return crate::stream_checked(self, request, |_| {});
         }
-        self.preflight(request)?;
+        request.checked_preflight(self)?;
         self.complete(request)
     }
     fn complete(&self, request: &ModelRequest) -> ModelResult<ModelResponse>;

@@ -1,11 +1,15 @@
-use agent360_sdk::prelude::*;
+use agent360_sdk::{LlmAgent, project_source};
 
-pub fn agent() -> ProjectAgent {
-    ProjectAgent::new(
-        "analyst",
-        project_source!("agents/analyst.rs"),
-        project_source!("agents/prompts/analyst.md"),
-        "offline",
-    )
-    .tool("double")
+#[agent360_sdk::agent(name = "analyst")]
+pub fn analyst() -> LlmAgent {
+    LlmAgent::new("Analyst")
+        .instructions(project_source!("agents/prompts/analyst.md"))
+        .model_profile("offline")
+        .tool("double")
+}
+
+#[test]
+fn analyst_is_named() -> agent360_sdk::Result<()> {
+    assert_eq!(analyst::definition()?.name, "analyst");
+    Ok(())
 }

@@ -533,7 +533,7 @@ impl<'a, S: RunStore> Application<'a, S> {
                     for call in node.task.references() {
                         self.validate_call(&call, release)?;
                         if let Some(binding) = node.task.binding() {
-                            self.validate_binding(&call, binding)?
+                            self.validate_binding(&call, binding, release)?
                         }
                     }
                 }
@@ -542,7 +542,7 @@ impl<'a, S: RunStore> Application<'a, S> {
                 for call in tool.references() {
                     self.validate_call(&call, &self.settings.release)?;
                     if let Some(binding) = tool.binding() {
-                        self.validate_binding(&call, binding)?
+                        self.validate_binding(&call, binding, &self.settings.release)?
                     }
                 }
             }
@@ -557,7 +557,14 @@ impl<'a, S: RunStore> Application<'a, S> {
                 .iter()
                 .any(|c| c.key == key && c.kind == ComponentKind::Agent),
             ComponentCall::Tool { key } => {
-                self.tools.contains_key(key) || self.settings.selected.bodies.contains_key(key)
+                self.tools.contains_key(key)
+                    || self.settings.selected.bodies.contains_key(key)
+                    || (release != self.settings.release
+                        && self
+                            .settings
+                            .selected
+                            .prior_tools
+                            .contains_key(&(release.to_owned(), key.clone())))
             }
             ComponentCall::Workflow { key } => {
                 !self.sdk_plans.contains_key(key) && self.workflow_at(key, release, false).is_ok()
@@ -666,6 +673,10 @@ impl<'a, S: RunStore> Application<'a, S> {
             if entry.1 == 0 {
                 controls.remove(&root);
             }
+        }
+        drop(controls);
+        if let Ok(run) = &result {
+            self.finalize_facts(run)?;
         }
         result
     }
@@ -945,6 +956,18 @@ impl<'a, S: RunStore> Application<'a, S> {
     }
 }
 impl<S: RunStore> StepHost for Application<'_, S> {
+    fn allows_fact_tool(&self, ctx: &Invocation, agent: &str, tool: &str) -> bool {
+        self.check_fact_tool(ctx, agent, tool, None).is_ok()
+    }
+    fn invoke_fact_tool(&self, ctx: &Invocation, req: &crate::ToolRequest) -> Result<Value> {
+        self.handle_fact_tool(ctx, req)
+    }
+    fn pin_review(&self, ctx: &Invocation, input: &Value) -> Result<()> {
+        self.reviewed_result(ctx, input, true).map(drop)
+    }
+    fn review_result(&self, ctx: &Invocation, input: &Value) -> Result<Value> {
+        self.reviewed_result(ctx, input, false)
+    }
     fn record_use(&self, ctx: &Invocation, target: &ComponentCall) -> Result<()> {
         self.record_composed_call(ctx, target)
     }
@@ -1031,6 +1054,58 @@ impl<S: RunStore> StepHost for Application<'_, S> {
             .load(&scope, id)?
             .map(|r| serde_json::from_value(r.value).map_err(|_| denied()))
             .transpose()
+    }
+    fn tool_result(
+        &self,
+        ctx: &Invocation,
+        request: &crate::ToolRequest,
+        write: Option<&Value>,
+    ) -> Result<Option<Value>> {
+        let blocked = || Error("invalid tool receipt".into());
+        if !ctx.durable
+            || ctx.model_attempt.is_none()
+            || ctx.run_id.is_empty()
+            || ctx.step_id.is_empty()
+        {
+            return Err(blocked());
+        }
+        let store = self.runtime.store().state_store().ok_or_else(blocked)?;
+        let scope = serde_json::json!([
+            "call-agent-receipts.v1",
+            self.application_key(),
+            ctx.run_id,
+            ctx.step_id,
+            ctx.placement_path
+        ])
+        .to_string();
+        let id = crate::git::digest(&(&request.agent, &request.call.id))?;
+        let binding = crate::git::digest(&(
+            self.execution_release(&ctx.run_id, ctx)?,
+            &ctx.release_pin,
+            &ctx.composition_revision,
+            &ctx.service_revision,
+            &ctx.config_generation,
+            &ctx.caller,
+            &ctx.user_id,
+            &ctx.conversation,
+            &request.call.name,
+            &request.call.arguments,
+        ))?;
+        if let Some(value) = write {
+            let receipt = serde_json::json!({"binding":binding,"output":value});
+            if receipt.to_string().len() > 131072 {
+                return Err(blocked());
+            }
+            store.compare_exchange(&scope, &id, None, receipt)?;
+            return Ok(None);
+        }
+        let Some(row) = store.load(&scope, &id)? else {
+            return Ok(None);
+        };
+        if row.value["binding"] != binding {
+            return Err(blocked());
+        }
+        Ok(Some(row.value.get("output").ok_or_else(blocked)?.clone()))
     }
     fn prior_tool(&self, ctx: &Invocation, name: &str) -> Result<Option<&dyn Tool>> {
         if !ctx.durable || self.settings.selected.prior_tools.is_empty() {

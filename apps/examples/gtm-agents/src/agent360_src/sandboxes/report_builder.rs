@@ -1,9 +1,10 @@
 use crate::agent360_src::workspaces::lead_reports;
-use agent360_sdk::SandboxPolicy;
+use agent360_sdk::Sandbox;
 
 pub(crate) const ID: &str = "report-builder";
-pub(crate) fn policy() -> SandboxPolicy {
-    SandboxPolicy {
+#[agent360_sdk::sandbox(name=ID)]
+pub(crate) fn report_builder() -> Sandbox {
+    Sandbox {
         id: ID,
         workspace: lead_reports::ID,
         renderer: "json-pretty-v1",

@@ -17,7 +17,7 @@ fn agent(id: &str, flow: &str) -> ProjectAgent {
 }
 fn flow(id: &str, target: &str) -> Result<Graph> {
     WorkflowBuilder::new(id)
-        .then(TypedStep::agent_key("answer", target, Effect::Pure))
+        .then(TypedStep::agent_key("answer", target, Effect::Reconcile))
         .build()
 }
 fn explicit() -> Result<Project> {
@@ -138,6 +138,79 @@ fn live_named_access_is_project_scoped() -> Result<()> {
             )
             .build()
             .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn selected_channels_own_default_or_custom_inbound_events() -> Result<()> {
+    use authoring::Named;
+    let base = || {
+        Ok::<_, Error>(
+            Project::builder("example", SRC)
+                .tool(echo(), SRC)
+                .model("offline", Model::new(EchoProvider, "fixture/echo"), SRC)
+                .agent(agent("one", "first"))
+                .workflow(flow("first", "one")?, SRC),
+        )
+    };
+    let channel = |policy| Named::new("slack", SRC, policy);
+    assert!(
+        channel(AgentChannel::slack())
+            .select_channel(base()?)?
+            .build()
+            .is_err()
+    );
+    let selected = || base()?.trigger_type(builtins::USER_MESSAGE);
+    let custom = TriggerPreset {
+        id: "customer-message",
+        label: "Customer message",
+        surface: ChatSurfaceKind::Slack,
+    };
+    let wrong = TriggerPreset {
+        surface: ChatSurfaceKind::Web,
+        ..custom
+    };
+    assert!(
+        channel(AgentChannel::slack().event(wrong))
+            .select_channel(selected()?)?
+            .build()
+            .is_err()
+    );
+    for (settings, expected) in [
+        (AgentChannel::slack(), SLACK_MESSAGE),
+        (AgentChannel::slack().event(custom), custom),
+    ] {
+        let project = channel(settings).select_channel(selected()?)?.build()?;
+        let host = project.host()?;
+        let graph = host.application().composition_inventory()?;
+        let keys = graph
+            .definitions
+            .keys()
+            .filter(|k| k.starts_with("trigger-preset/"))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(keys, [format!("trigger-preset/{}", expected.id)]);
+        let result = host.application().browse_registry(
+            DiscoveryScope::All,
+            false,
+            &inventory::Browse {
+                key: Some(keys[0].clone()),
+                ..Default::default()
+            },
+        )?;
+        assert!(result.to_string().contains("workflow/first"), "{result}");
+    }
+    let inert = channel(AgentChannel::slack())
+        .select_channel(Project::builder("unbound", SRC).trigger_type(builtins::USER_MESSAGE)?)?
+        .build()?;
+    assert!(
+        inert
+            .host()?
+            .application()
+            .composition_inventory()?
+            .uses
+            .is_empty()
     );
     Ok(())
 }

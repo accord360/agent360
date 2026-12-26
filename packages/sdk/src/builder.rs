@@ -8,6 +8,7 @@ pub struct Model {
     pub(crate) provider: Arc<dyn ModelProvider>,
     id: String,
     options: GenerationOptions,
+    pub(crate) deployment: Option<(usize, BTreeSet<String>)>,
 }
 impl Model {
     pub fn new(provider: impl ModelProvider + 'static, id: impl Into<String>) -> Self {
@@ -18,6 +19,7 @@ impl Model {
             provider,
             id: id.into(),
             options: Default::default(),
+            deployment: None,
         }
     }
     pub fn options(mut self, options: GenerationOptions) -> Self {
@@ -26,6 +28,15 @@ impl Model {
         for operation in required {
             self = self.require(operation);
         }
+        self
+    }
+    /// Host-approved limits for agents resolving this particular provider binding.
+    pub fn project_limits(
+        mut self,
+        ceiling: usize,
+        alternatives: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.deployment = Some((ceiling, alternatives.into_iter().map(Into::into).collect()));
         self
     }
     pub fn capabilities(&self) -> ModelCapabilities {

@@ -1,3 +1,4 @@
+import {RetiredWorkflow} from "../composition/AuthoringContext";
 import type { App } from "../../api";
 import type { Sources } from "../../api/checkout";
 import { Card, TextField } from "@accord360/ui";
@@ -283,6 +284,48 @@ export function StorageReview({
     .filter(([, d]) => d.dependencies.includes(component))
     .map(([key]) => key);
   const descriptor = sources.entries[component];
+  if (component.startsWith("sandbox/") && descriptor) {
+    const network = fields?.network?.const;
+    const timeout = fields?.timeout_ms?.const;
+    const workspace = descriptor.dependencies.find((id) =>
+      id.startsWith("workspace/"),
+    );
+    const limits = workspace
+      ? sources.entries[workspace]?.schema?.properties
+      : undefined;
+    const measure = (value: unknown, unit: string) =>
+      typeof value === "number" && Number.isSafeInteger(value) && value > 0
+        ? `${value} ${unit}`
+        : "Unavailable";
+    return (
+      <section className="storage-review" aria-label="Sandbox">
+        <h3>Sandbox</h3>
+        <dl>
+          <div>
+            <dt>Network</dt>
+            <dd>{network === false ? "Disabled" : network === true ? "Enabled" : "Unavailable"}</dd>
+          </div>
+          <div>
+            <dt>Timeout</dt>
+            <dd>{measure(timeout, "ms")}</dd>
+          </div>
+          <div>
+            <dt>Workspace input</dt>
+            <dd>{measure(limits?.max_input_bytes?.const, "bytes")}</dd>
+          </div>
+          <div>
+            <dt>Workspace output</dt>
+            <dd>{measure(limits?.max_output_bytes?.const, "bytes")}</dd>
+          </div>
+          <div>
+            <dt>File lifetime</dt>
+            <dd>{measure(limits?.ttl_ms?.const, "ms")}</dd>
+          </div>
+        </dl>
+        <p>Used by {consumers.join(", ") || "no active workflow"}</p>
+      </section>
+    );
+  }
   if (component.startsWith("table/") && descriptor?.schema) {
     return (
       <section className="storage-review" aria-label="Table migration review">
@@ -367,6 +410,7 @@ export function ProjectBrowser() {
     useSession().editor;
   const { kind, component, section } = useSearch({ from: "/_studio" });
   const context = catalog.rights.checkout;
+  if(component&&catalog.rights.full_catalog&&catalog.app.sources?.replacements?.[component])return <RetiredWorkflow app={catalog.app} rights={catalog.rights} requested={component}/>;
   const descriptor = component
     ? catalog.app.sources?.entries[component]
     : undefined;
@@ -389,6 +433,7 @@ export function ProjectBrowser() {
         <h2>{component}</h2>
         <Repository rights={catalog.rights} app={catalog.app} selected={key} />
         {(component.startsWith("storage/") ||
+          component.startsWith("sandbox/") ||
           component.startsWith("table/")) && (
           <StorageReview
             sources={catalog.app.sources}

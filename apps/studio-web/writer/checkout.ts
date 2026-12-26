@@ -15,6 +15,7 @@ export type Binding = {
   target: string;
   policy: string;
   role: Role;
+  routeTargets?: Record<string, string[]>;
   legacy?: boolean;
   workspace?: boolean;
   // Only host-approved auxiliary files can supplement a project's manifest.
@@ -283,6 +284,7 @@ export function inspect(b: Binding, c: Caller) {
   }
   const writers: NonNullable<Checkout["writers"]> = Object.create(null),
     blocked: NonNullable<Checkout["blocked"]> = Object.create(null);
+  const pairs: NonNullable<Checkout["pairs"]> = Object.create(null);
   if (descriptors) {
     for (const [key, files] of Object.entries(paths)) {
       const entry = descriptors[key];
@@ -293,6 +295,49 @@ export function inspect(b: Binding, c: Caller) {
         .find(Boolean);
       if (reason || !entry.writer)
         blocked[key] = reason || "No approved writer";
+      if (entry.writer === "route-pair") {
+        blocked[key] =
+          "Destination changes need explicit route access and matching project sources.";
+        if (
+          !entry.pair ||
+          !rights.code ||
+          entry.read_only ||
+          !key.startsWith("route/") ||
+          files.length !== 1
+        )
+          continue;
+        const [id, agent] = JSON.parse(key.slice(6));
+        const allowed = b.routeTargets?.[id];
+        if (agent !== null || !Array.isArray(allowed) || !allowed.length)
+          continue;
+        const current = (owner: string) => {
+          const file = descriptors[owner]?.files[0];
+          if (!file || !paths[owner]?.includes(prefix + file.path))
+            return false;
+          const text = read(base, file.path);
+          return (
+            text !== null &&
+            createHash("sha256").update(text).digest("hex") === file.digest
+          );
+        };
+        if (
+          !current(key) ||
+          !current("trigger/" + id) ||
+          !current("workflow/" + entry.pair.workflow)
+        )
+          continue;
+        const choices = Object.fromEntries(
+          Object.entries(entry.pair.choices).filter(
+            ([name]) =>
+              name !== entry.pair!.workflow &&
+              allowed.includes(name) &&
+              current("workflow/" + name),
+          ),
+        );
+        if (!Object.keys(choices).length) continue;
+        pairs[key] = { ...entry.pair, choices };
+        delete blocked[key];
+      }
       if (entry.writer === "trigger" && key !== "registration/triggers")
         blocked[key] =
           "Use the trigger registration editor to review all affected files.";
@@ -401,7 +446,7 @@ export function inspect(b: Binding, c: Caller) {
     identity,
     changes,
     paths,
-    ...(descriptors ? { writers, blocked } : {}),
+    ...(descriptors ? { writers, blocked, pairs } : {}),
     writable: rights.prompt && branch === target,
   };
   const files = (key: string): SourceFile[] => {

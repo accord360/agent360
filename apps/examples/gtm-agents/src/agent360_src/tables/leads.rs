@@ -1,4 +1,4 @@
-use agent360_sdk::{JsonSchema, ProjectTable};
+use agent360_sdk::{DataTable, JsonSchema};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const ID: &str = "leads";
@@ -12,6 +12,7 @@ pub(crate) struct Lead {
     pub updated_ms: u64,
 }
 
-pub(crate) fn table() -> ProjectTable<Lead> {
-    ProjectTable::new(ID)
+#[agent360_sdk::data_table(name=ID)]
+pub(crate) fn leads() -> DataTable<Lead> {
+    DataTable::new()
 }

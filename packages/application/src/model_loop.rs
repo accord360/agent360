@@ -254,7 +254,10 @@ fn run_turn(
             None
         };
         let instructions = process_text(crate::Stage::Context, instructions)?;
-        let mut registry = crate::ToolRegistry::new(agent, tools, invocation)?;
+        let derived = crate::knowledge::effective_tools(agent, invocation, host);
+        let mut tools = tools.to_vec();
+        tools.extend(derived.iter().map(|t| t.as_ref()));
+        let mut registry = crate::ToolRegistry::new(agent, &tools, invocation)?;
         let mut messages = vec![Message::text(Role::System, instructions)];
         for item in &invocation.history {
             messages.push(Message::text(
@@ -267,6 +270,12 @@ fn run_turn(
         let mut request = ModelRequest::new(&agent.model, messages);
         request.tools = registry.definitions();
         request.control = invocation.control.clone();
+        if let Some(attempt) = &invocation.model_attempt {
+            request
+                .control
+                .get_or_insert_with(Default::default)
+                .track_model(attempt.clone());
+        }
         request.options = (*agent.model_options).clone();
         if invocation.requested_result.is_some() {
             request
@@ -299,8 +308,11 @@ fn run_turn(
             invocation.check_control()?;
             remaining -= 1;
             model_calls += 1;
-            let durable =
-                host.filter(|_| invocation.durable && tools.iter().any(|t| t.binding().is_some()));
+            let durable = host.filter(|_| {
+                invocation.durable
+                    && (invocation.model_attempt.is_some()
+                        || tools.iter().any(|t| t.binding().is_some()))
+            });
             let key = if durable.is_some() {
                 crate::git::digest(&(&agent.name, turn, &request))?
             } else {
@@ -312,6 +324,9 @@ fn run_turn(
                 .flatten();
             let replay = prior.is_some();
             let mut response = if let Some(saved) = prior {
+                if let Some(attempt) = &invocation.model_attempt {
+                    attempt.mark_dispatched();
+                }
                 saved
             } else {
                 telemetry::observe_model(telemetry::MODEL, |_| {
@@ -425,13 +440,21 @@ fn run_turn(
                     },
                     Some(&name),
                 );
-                history.push(agent360_core::ToolExchange {
-                    call_id: id.clone(),
-                    tool: name.clone(),
-                    arguments,
-                    result: result.as_ref().ok().cloned(),
-                    error: result.as_ref().err().map(ToString::to_string),
-                });
+                if !agent
+                    .policy
+                    .execution
+                    .facts
+                    .as_ref()
+                    .is_some_and(|p| p.contains(&name))
+                {
+                    history.push(agent360_core::ToolExchange {
+                        call_id: id.clone(),
+                        tool: name.clone(),
+                        arguments,
+                        result: result.as_ref().ok().cloned(),
+                        error: result.as_ref().err().map(ToString::to_string),
+                    });
+                }
                 let output = result?;
                 invocation.check_control()?;
                 signal.success();

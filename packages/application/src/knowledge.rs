@@ -1,6 +1,9 @@
 //! Scoped working facts and an exact reference index for bounded projects.
+mod fact_tools;
 use crate::{Error, Result};
 use agent360_core::{StateStore, unix_time_ms};
+pub use fact_tools::FactPolicy;
+pub(crate) use fact_tools::effective_tools;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +38,8 @@ pub struct Document {
 }
 #[derive(Serialize, Deserialize, Default)]
 struct State {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pending: BTreeMap<String, fact_tools::Pending>,
     facts: BTreeMap<String, Fact>,
     summaries: BTreeMap<String, Summary>,
     documents: BTreeMap<String, Document>,
@@ -383,14 +388,16 @@ impl<S: agent360_core::RunStore> crate::Application<'_, S> {
             policy.semantic.as_ref().map_or(1, |s| s.index_dimension),
             allow,
         )?;
-        knowledge.scope = serde_json::to_string(&(
-            "working-v1",
-            self.application_name(),
-            agent,
-            caller.id(),
-            thread,
-        ))
-        .map_err(|_| invalid())?;
+        let owner = if self
+            .policy(agent)
+            .is_some_and(|p| p.execution.facts.is_some())
+        {
+            self.application_key()
+        } else {
+            self.application_name()
+        };
+        knowledge.scope = serde_json::to_string(&("working-v1", owner, agent, caller.id(), thread))
+            .map_err(|_| invalid())?;
         Ok(WorkingMemory {
             knowledge,
             thread,

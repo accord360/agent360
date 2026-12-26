@@ -16,7 +16,7 @@ impl Reply {
 }
 impl crate::ProjectBuilder {
     pub fn reply(self, _: Reply, src: crate::ProjectSource) -> Self {
-        self.named_step("sdk.reply", "sdk.reply", src)
+        self.selected_builtin("sdk.reply", Some(src))
     }
 }
 impl crate::ProjectBindings<'_> {
@@ -26,10 +26,10 @@ impl crate::ProjectBindings<'_> {
     }
 }
 
+use crate::authoring::McpServer;
 use crate::{
-    Callable, ConnectedApp, Effect, Error, Graph, Invocation, JsonSchema, McpServerDefinition,
-    ProjectAgent, ProjectSource, Result, RunProject, Tool, ToolDefinition, TypedStep,
-    WorkflowBuilder,
+    Callable, ConnectedApp, Effect, Error, Graph, Invocation, JsonSchema, ProjectAgent,
+    ProjectSource, Result, RunProject, Tool, ToolDefinition, TypedStep, WorkflowBuilder,
     isolation::{Grant, Workspace},
     messaging::{Content, Destination, Notice},
 };
@@ -44,6 +44,12 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("tool", "workspace.list"),
     ("tool", "workspace.read"),
     ("tool", "workspace.write"),
+    ("step", "generate-response"),
+    ("step", "sdk.conditional"),
+    ("step", "sdk.parallel"),
+    ("step", "sdk.collect"),
+    ("step", "sdk.for-each"),
+    ("step", "sdk.iterate"),
     ("step", "sdk.reply"),
     ("step", "sdk.notify"),
     ("step", "sdk.notify-group"),
@@ -88,8 +94,8 @@ pub fn calendar(adapter: &str) -> Result<ConnectedApp> {
         .operation::<String, Vec<String>>("list", ["calendar.read"])
         .build()
 }
-pub fn scheduling(endpoint: &str) -> Result<McpServerDefinition> {
-    McpServerDefinition::builder("scheduling")
+pub fn scheduling(endpoint: &str) -> Result<McpServer> {
+    McpServer::builder("scheduling")
         .endpoint_ref(endpoint)
         .tool::<String, Vec<String>>("availability")
         .requires_app("availability", "calendar", ["calendar.read"])
@@ -101,10 +107,10 @@ pub struct NotifyGroup(());
 pub const NOTIFY_GROUP: NotifyGroup = NotifyGroup(());
 impl crate::ProjectBuilder {
     pub fn notify(self, src: ProjectSource) -> Self {
-        self.named_step("sdk.notify", "sdk.notify", src)
+        self.selected_builtin("sdk.notify", Some(src))
     }
     pub fn notify_group(self, _: NotifyGroup, src: ProjectSource) -> Self {
-        self.named_step("sdk.notify-group", "sdk.notify-group", src)
+        self.selected_builtin("sdk.notify-group", Some(src))
     }
 }
 impl crate::ProjectBindings<'_> {
@@ -145,7 +151,7 @@ pub fn digest(
         Effect::Pure,
     );
     WorkflowBuilder::new(id)
-        .then(Callable::<String, String>::agent(summary).as_step("summarize", Effect::Idempotent))
+        .then(Callable::<String, String>::agent(summary).as_step("summarize", Effect::Reconcile))
         .then(notices)
         .then(crate::messaging::notify_group("send", sink, count.max(2)).review_if(true, reviewer))
         .build()
@@ -273,3 +279,34 @@ pub fn workspace(
         }),
     )
 }
+
+// Macro descriptors share the existing value names. Use the actual item path,
+// so importing a preset under another name does not change its identity.
+macro_rules! steps {
+    ($($item:ident => $id:literal),+ $(,)?) => {$(
+        #[allow(non_snake_case)]
+        #[doc(hidden)]
+        pub mod $item {
+            pub fn select_step(builder:crate::ProjectBuilder)->crate::Result<crate::ProjectBuilder>{
+                Ok(builder.selected_builtin($id,None))
+            }
+        }
+    )+};
+}
+steps! {
+CONDITIONAL=>"sdk.conditional", PARALLEL=>"sdk.parallel", COLLECT=>"sdk.collect",
+FOR_EACH=>"sdk.for-each", ITERATE=>"sdk.iterate", CALL_AGENT=>"generate-response",REPLY=>"sdk.reply",NOTIFY_GROUP=>"sdk.notify-group", NOTIFY=>"sdk.notify"}
+
+macro_rules! triggers {
+    ($($id:ident=>$kind:ident),+ $(,)?) => {$(
+        pub const $id:crate::TriggerKind=crate::TriggerKind::$kind;
+        #[doc(hidden)]
+        #[allow(non_snake_case)]
+        pub mod $id {
+            pub fn select_trigger(builder:crate::ProjectBuilder)->crate::Result<crate::ProjectBuilder>{
+                builder.trigger_type(super::$id)
+            }
+        }
+    )+};
+}
+triggers! {CRON=>Cron, WEBHOOK=>Webhook, USER_MESSAGE=>UserMessage,USER_ACTION=>UserAction}

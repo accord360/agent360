@@ -63,11 +63,55 @@ fn owner(
 }
 
 impl Project {
+    // The macro supplies the compiled tokens and invocation line. Only the
+    // canonical one-line form can be reviewed. Never guess from source text.
+    fn route_span(&self, t: &ProjectTrigger) -> Option<RouteSpan> {
+        let &(line, trigger, destination) = self.route_locations.get(t.id.as_str())?;
+        let text = self
+            .source
+            .text
+            .lines()
+            .nth(line.checked_sub(1)? as usize)?;
+        if text.trim() != format!("triggered_workflow({trigger} => {destination});") {
+            return None;
+        }
+        let current = self.workflow(&t.workflow).ok()?;
+        let mut choices = BTreeMap::<String, String>::new();
+        let mut symbols = std::collections::BTreeSet::new();
+        for flow in self.workflows() {
+            if flow.input.name != current.input.name || flow.output.name != current.output.name {
+                continue;
+            }
+            let Some(&symbol) = self.workflow_symbols.get(flow.id.as_str()) else {
+                continue;
+            };
+            if !symbol
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || !symbols.insert(symbol)
+            {
+                return None;
+            }
+            choices.insert(flow.id.clone(), symbol.into());
+        }
+        if choices.get(&t.workflow)?.as_str() != destination {
+            return None;
+        }
+        Some(RouteSpan {
+            line,
+            trigger: trigger.into(),
+            destination: destination.into(),
+            workflow: t.workflow.clone(),
+            choices,
+        })
+    }
     /// Derive evidence from compiled inputs. No checkout, credentials or external store is opened.
     pub fn source_index(&self) -> Result<ProjectSources> {
         let host = self.inspection_host()?;
         let catalog = host.application().definitions();
         let mut index = ProjectSources {
+            replacements: Default::default(),
+            route_spans: Default::default(),
             reviewed_digest: Some(git::digest(&self.reviewed_settings()?)?),
             version: 2,
             project: self.id.clone(),
@@ -184,7 +228,11 @@ impl Project {
                             let reference = self.step_keys[shared].clone();
                             let implementation = self.declarations[&reference].source;
                             index.references.insert(placement.clone(), vec![reference]);
-                            implementation
+                            if super::registry::call_agent::operation(node).is_some() {
+                                d.source
+                            } else {
+                                implementation
+                            }
                         } else {
                             d.source
                         };
@@ -210,26 +258,34 @@ impl Project {
                 }
                 Definition::Notification(_, hook) => {
                     owner(&mut index, key, d.source, Some(SourceWriter::Rust));
+                    let endpoint = self
+                        .declarations
+                        .get(&format!("trigger-definition/{}", hook.trigger));
                     owner(
                         &mut index,
                         &format!("trigger/{}", hook.trigger),
-                        d.source,
+                        endpoint.map_or(d.source, |d| d.source),
                         Some(SourceWriter::Rust),
                     );
                     continue;
                 }
-                Definition::Trigger(t) => {
+                Definition::Trigger(t, inline) => {
                     let definition = format!("trigger-definition/{}", t.id);
                     if self.declarations.contains_key(&definition) {
                         index.references.insert(key.clone(), vec![definition]);
                     }
-                    owner(&mut index, key, d.source, Some(SourceWriter::Trigger));
-                    owner(
-                        &mut index,
-                        &format!("route/{}", json!([t.id, null])),
-                        t.routes,
-                        Some(SourceWriter::Trigger),
-                    );
+                    let route = format!("route/{}", json!([t.id, null]));
+                    if *inline {
+                        owner(&mut index, key, d.source, Some(SourceWriter::Rust));
+                        let writer = self.route_span(t).map(|span| {
+                            index.route_spans.insert(route.clone(), span);
+                            SourceWriter::RoutePair
+                        });
+                        owner(&mut index, &route, t.routes, writer);
+                    } else {
+                        owner(&mut index, key, d.source, Some(SourceWriter::Trigger));
+                        owner(&mut index, &route, t.routes, Some(SourceWriter::Trigger));
+                    }
                     continue;
                 }
                 Definition::Storage(_, Some(plan)) => {
@@ -261,8 +317,13 @@ impl Project {
                         .references
                         .push(format!("storage/{}", memory.storage));
                 }
+                Definition::Step(_, true) if key == "step-definition/generate-response" => {
+                    resource.writer = None;
+                    resource.read_only =
+                        Some("SDK Call Agent. Edit the placement in its workflow.".into());
+                }
                 Definition::Model(_)
-                | Definition::Step(_)
+                | Definition::Step(..)
                 | Definition::Processor(_)
                 | Definition::ModelProcessor(_)
                 | Definition::ReplyPolicy(_) => {}
@@ -270,11 +331,15 @@ impl Project {
             owner(&mut index, key, d.source, None);
             index.resources.insert(key.clone(), resource);
         }
+        let unrestricted = !self
+            .declarations
+            .values()
+            .any(|d| matches!(d.value, Definition::Trigger(_, true)));
         owner(
             &mut index,
             &format!("application/{}", self.id),
             self.source,
-            Some(SourceWriter::Rust),
+            unrestricted.then_some(SourceWriter::Rust),
         );
         // The registry owns synthetic chat workflows. Never guess an owner for a new kind.
         for (key, d) in &catalog {

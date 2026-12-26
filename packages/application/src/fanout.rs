@@ -47,6 +47,63 @@ struct ChildRetry {
     requested_by: String,
     finished: bool,
 }
+/// Preserve original child IDs, payloads and actor when reading a frozen journal.
+pub fn upgrade_fanout(
+    key: &str,
+    value: Value,
+    retry: bool,
+    runs: &std::collections::BTreeMap<String, GraphRun>,
+    manifest: &[(&str, &str, &str)],
+) -> Result<Value> {
+    let invalid = || Error("child plan does not match its original execution".into());
+    if retry {
+        let row: ChildRetry = decode(value).map_err(|_| invalid())?;
+        let child = runs.get(key).ok_or_else(invalid)?;
+        if row.child != key
+            || row.requested_by.is_empty()
+            || !runs.contains_key(&row.parent)
+            || child.context.parent_run.as_ref() != Some(&row.parent)
+        {
+            return Err(invalid());
+        }
+        return encode(row);
+    }
+    let row: Plan = decode(value).map_err(|_| invalid())?;
+    let parent = runs.get(&row.parent).ok_or_else(invalid)?;
+    if key != serde_json::to_string(&(&row.parent, &row.step)).map_err(|_| invalid())?
+        || row.release != parent.release
+        || row.context.application != parent.context.application
+        || row.context.caller != parent.context.caller
+        || row.context.release_pin != parent.context.release_pin
+        || !manifest.contains(&(
+            row.release.as_str(),
+            row.workflow.as_str(),
+            row.version.as_str(),
+        ))
+    {
+        return Err(invalid());
+    }
+    let mut ids = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for i in &row.items {
+        if i.id.is_empty() || i.key.is_empty() || !ids.insert(&i.id) || !names.insert(&i.key) {
+            return Err(invalid());
+        }
+        if let Some(child) = runs.get(&i.id)
+            && (child.release != row.release
+                || child.workflow != row.workflow
+                || child.version != row.version
+                || child.input != i.input
+                || child.context.caller != row.context.caller
+                || child.context.parent_run.as_ref() != Some(&row.parent)
+                || child.context.parent_step.as_ref() != Some(&row.step)
+                || child.context.release_pin != row.context.release_pin)
+        {
+            return Err(invalid());
+        }
+    }
+    encode(row)
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeliveryRecord {
     pub request: DeliveryRequest,

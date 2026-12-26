@@ -163,7 +163,7 @@ export function Integrations({ apps = false }: { apps?: boolean }) {
             <p role="alert">This integration is unavailable in this project.</p>
           ) : (
             <Card className="compose-card">
-              <h2>{title(selected.name)}</h2>
+              <h2>{apps?"Connected App":"MCP Server"} · {title(selected.name)}</h2>
               {selected.operations ? (
                 <>
                   <h3>Operations</h3>

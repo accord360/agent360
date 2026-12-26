@@ -46,7 +46,8 @@ impl<'a> ToolRegistry<'a> {
             if name.trim().is_empty() || !names.insert(name.clone()) {
                 return Err(Error("blank or duplicate tool name".into()));
             }
-            if context.disabled_tools.contains(name)
+            if (tool.requires_approval() && !agent.policy.execution.tools.requires_approval(name))
+                || context.disabled_tools.contains(name)
                 || !agent.policy.execution.tools.allows(name)
                 || context
                     .model_override
@@ -166,6 +167,38 @@ impl<'a> ToolRegistry<'a> {
             return Err(Error("tool approval required".into()));
         }
         context.check_control()?;
+        if agent
+            .policy
+            .execution
+            .facts
+            .as_ref()
+            .is_some_and(|p| p.contains(&request.call.name))
+        {
+            let output = host
+                .ok_or_else(|| Error("memory tools require a verified host".into()))?
+                .invoke_fact_tool(context, &request)?;
+            return Ok(ToolReceipt {
+                request,
+                result: Ok(output),
+            });
+        }
+        let durable = host.filter(|_| context.durable && context.model_attempt.is_some());
+        if let Some(host) = durable
+            && let Some(output) = host.tool_result(context, &request, None)?
+        {
+            if entry
+                .output
+                .as_ref()
+                .is_some_and(|schema| !schema.is_valid(&output))
+            {
+                return Err(Error("invalid stored tool output".into()));
+            }
+            context.check_control()?;
+            return Ok(ToolReceipt {
+                request,
+                result: Ok(output),
+            });
+        }
         let result = match host {
             None => entry
                 .tool
@@ -245,6 +278,9 @@ impl<'a> ToolRegistry<'a> {
             }
             Ok(value)
         });
+        if let (Some(host), Ok(value)) = (durable, &result) {
+            host.tool_result(context, &request, Some(value))?;
+        }
         Ok(ToolReceipt { request, result })
     }
 }

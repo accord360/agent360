@@ -16,7 +16,7 @@
   ],
   [
     "workflows/discount_review.rs",
-    "unwrap_or_default() > 10",
-    "unwrap_or_default() > 5"
+    "*percent > 10",
+    "*percent > 5"
   ]
 ]

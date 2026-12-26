@@ -30,13 +30,10 @@
       "src/agent360_src/processors/verified_follow_up.rs"
     ],
     "fixtures/inputs": [
-      "src/agent360_src/settings/inputs.rs"
+      "src/agent360_src/fixtures/inputs.rs"
     ],
     "fixtures/models": [
-      "src/agent360_src/models/offline.rs"
-    ],
-    "function/assess-lead": [
-      "src/agent360_src/tools/qualify_lead.rs"
+      "src/agent360_src/fixtures/offline.rs"
     ],
     "memory-policy/gtm-memory": [
       "src/agent360_src/memory/gtm_memory.rs"
@@ -51,10 +48,10 @@
       "src/agent360_src/agents/hr.rs"
     ],
     "model-choice/gtm-model": [
-      "src/agent360_src/models/gemini_flash.rs"
+      "src/agent360_src/model_profiles/gtm_model.rs"
     ],
     "model-choice/hr-model": [
-      "src/agent360_src/models/gemini_flash.rs"
+      "src/agent360_src/model_profiles/hr_model.rs"
     ],
     "model/gtm": [
       "src/agent360_src/settings/studio.json"
@@ -64,6 +61,9 @@
     ],
     "notification/slack-notifications": [
       "src/agent360_src/notifications/slack.rs"
+    ],
+    "observability/gtm-signals": [
+      "src/agent360_src/observability/gtm_signals.rs"
     ],
     "policy/replies": [
       "src/agent360_src/channels/replies.rs"
@@ -78,28 +78,25 @@
       "src/agent360_src/agents/prompts/hr.md"
     ],
     "provider/gtm-model": [
-      "src/agent360_src/models/gemini_flash.rs"
+      "src/agent360_src/model_profiles/gtm_model.rs"
     ],
     "provider/hr-model": [
-      "src/agent360_src/models/gemini_flash.rs"
-    ],
-    "recovery/legacy": [
-      "src/agent360_src/steps/legacy.rs"
-    ],
-    "registration/graph": [
-      "src/agent360_src/steps/graph.rs"
+      "src/agent360_src/model_profiles/hr_model.rs"
     ],
     "registration/lead-qualification-report": [
       "src/agent360_src/workflows/lead_qualification_report.rs"
     ],
-    "registration/loader": [
-      "src/agent360_src/triggers/routes.rs"
+    "route/[\"daily-capacity\",null]": [
+      "src/agent360_src/project.rs"
     ],
-    "registration/routes": [
-      "src/agent360_src/triggers/routes.json"
+    "route/[\"discount-request\",null]": [
+      "src/agent360_src/project.rs"
     ],
-    "registration/triggers": [
-      "src/agent360_src/triggers/trigger-sources.json"
+    "route/[\"gtm-webhook\",null]": [
+      "src/agent360_src/project.rs"
+    ],
+    "route/[\"lead-import\",null]": [
+      "src/agent360_src/project.rs"
     ],
     "route/[\"user-message\",\"gtm\"]": [
       "src/agent360_src/agents/gtm.rs"
@@ -110,19 +107,37 @@
     "sandbox/report-builder": [
       "src/agent360_src/sandboxes/report_builder.rs"
     ],
+    "settings/agent-rules": [
+      "src/agent360_src/settings/agents.rs"
+    ],
     "settings/limits": [
       "src/agent360_src/settings/agent-defaults.json"
     ],
-    "settings/loader": [
-      "src/agent360_src/settings/defaults.rs"
+    "settings/model-defaults": [
+      "src/agent360_src/model_profiles/defaults.rs"
     ],
     "step-definition/generate-response": [
-      "src/agent360_src/steps/generate_response.rs"
+      "src/agent360_src/project.rs"
     ],
     "step-definition/internal-draft": [
       "src/agent360_src/steps/internal_draft.rs"
     ],
+    "step-definition/sdk.collect": [
+      "src/agent360_src/project.rs"
+    ],
+    "step-definition/sdk.conditional": [
+      "src/agent360_src/project.rs"
+    ],
+    "step-definition/sdk.for-each": [
+      "src/agent360_src/project.rs"
+    ],
+    "step-definition/sdk.iterate": [
+      "src/agent360_src/project.rs"
+    ],
     "step-definition/sdk.notify-group": [
+      "src/agent360_src/project.rs"
+    ],
+    "step-definition/sdk.parallel": [
       "src/agent360_src/project.rs"
     ],
     "step-definition/sdk.reply": [
@@ -136,6 +151,9 @@
     ],
     "step/[\"batch-follow-up\",\"reviews\"]": [
       "src/agent360_src/workflows/batch_follow_up.rs"
+    ],
+    "step/[\"capacity-plan\",\"days-remaining\"]": [
+      "src/agent360_src/workflows/capacity_plan.rs"
     ],
     "step/[\"capacity-plan\",\"estimate-day\"]": [
       "src/agent360_src/workflows/capacity_plan.rs"
@@ -171,7 +189,7 @@
       "src/agent360_src/workflows/discount_review.rs"
     ],
     "step/[\"gtm-flow\",\"generate-response\"]": [
-      "src/agent360_src/steps/generate_response.rs"
+      "src/agent360_src/workflows/gtm_flow.rs"
     ],
     "step/[\"gtm-flow\",\"gtm-flow\"]": [
       "src/agent360_src/workflows/gtm_flow.rs"
@@ -180,7 +198,7 @@
       "src/agent360_src/workflows/gtm_flow.rs"
     ],
     "step/[\"hr-flow\",\"generate-response\"]": [
-      "src/agent360_src/steps/generate_response.rs"
+      "src/agent360_src/workflows/hr_flow.rs"
     ],
     "step/[\"hr-flow\",\"hr-flow\"]": [
       "src/agent360_src/workflows/hr_flow.rs"
@@ -215,9 +233,6 @@
     "step/[\"lead-intake\",\"sales-review\"]": [
       "src/agent360_src/workflows/lead_intake.rs"
     ],
-    "step/[\"qualify-lead\",\"assess\"]": [
-      "src/agent360_src/workflows/qualify_lead.rs"
-    ],
     "storage/primary": [
       "src/agent360_src/storage/primary.rs"
     ],
@@ -236,23 +251,26 @@
     "tool/qualify_lead": [
       "src/agent360_src/tools/qualify_lead.rs"
     ],
-    "trigger-definition/daily-capacity": [
-      "src/agent360_src/triggers/daily_capacity.rs"
-    ],
-    "trigger-definition/discount-request": [
-      "src/agent360_src/triggers/discount_request.rs"
-    ],
-    "trigger-definition/gtm-webhook": [
-      "src/agent360_src/triggers/gtm_webhook.rs"
-    ],
-    "trigger-definition/lead-import": [
-      "src/agent360_src/triggers/lead_import.rs"
+    "trigger-definition/notification-test": [
+      "src/agent360_src/triggers/notification_test.rs"
     ],
     "trigger-preset/slack-message": [
-      "src/agent360_src/project.rs"
+      "src/agent360_src/channels/slack.rs"
+    ],
+    "trigger/daily-capacity": [
+      "src/agent360_src/triggers/daily_capacity.rs"
+    ],
+    "trigger/discount-request": [
+      "src/agent360_src/triggers/discount_request.rs"
+    ],
+    "trigger/gtm-webhook": [
+      "src/agent360_src/triggers/gtm_webhook.rs"
+    ],
+    "trigger/lead-import": [
+      "src/agent360_src/triggers/lead_import.rs"
     ],
     "trigger/notification-test": [
-      "src/agent360_src/notifications/slack.rs"
+      "src/agent360_src/triggers/notification_test.rs"
     ],
     "workflow/batch-follow-up": [
       "src/agent360_src/workflows/batch_follow_up.rs"
@@ -277,9 +295,6 @@
     ],
     "workflow/lead-intake": [
       "src/agent360_src/workflows/lead_intake.rs"
-    ],
-    "workflow/qualify-lead": [
-      "src/agent360_src/workflows/qualify_lead.rs"
     ],
     "workspace/lead-reports": [
       "src/agent360_src/workspaces/lead_reports.rs"
@@ -317,15 +332,6 @@
       "schema": {},
       "writer": null,
       "read_only": "Offline provider implementations"
-    },
-    "function/assess-lead": {
-      "version": 1,
-      "references": [],
-      "schema": {
-        "type": "object"
-      },
-      "writer": "rust",
-      "read_only": null
     },
     "memory-policy/gtm-memory": {
       "version": 1,
@@ -419,6 +425,18 @@
       "writer": "rust",
       "read_only": null
     },
+    "observability/gtm-signals": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "properties": {
+          "policy": {}
+        },
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
     "policy/replies": {
       "version": 1,
       "references": [],
@@ -437,47 +455,12 @@
       "writer": "rust",
       "read_only": null
     },
-    "recovery/legacy": {
-      "version": 1,
-      "references": [],
-      "schema": {},
-      "writer": null,
-      "read_only": "Retained for prior release recovery"
-    },
-    "registration/graph": {
-      "version": 1,
-      "references": [],
-      "schema": {},
-      "writer": "rust",
-      "read_only": null
-    },
     "registration/lead-qualification-report": {
       "version": 1,
       "references": [],
       "schema": {},
       "writer": null,
-      "read_only": "Inactive report workflow. Enable in project.rs and regenerate the index."
-    },
-    "registration/loader": {
-      "version": 1,
-      "references": [],
-      "schema": {},
-      "writer": "rust",
-      "read_only": null
-    },
-    "registration/routes": {
-      "version": 1,
-      "references": [],
-      "schema": {},
-      "writer": "trigger",
-      "read_only": null
-    },
-    "registration/triggers": {
-      "version": 1,
-      "references": [],
-      "schema": {},
-      "writer": "trigger",
-      "read_only": null
+      "read_only": "Inactive report workflow. Enable in workflows/lead_qualification_report.rs and regenerate the index."
     },
     "sandbox/report-builder": {
       "version": 1,
@@ -501,6 +484,13 @@
       "writer": null,
       "read_only": "Sandbox capabilities require security review"
     },
+    "settings/agent-rules": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Reviewed agent settings constraints"
+    },
     "settings/limits": {
       "version": 1,
       "references": [],
@@ -522,7 +512,7 @@
       "writer": "json",
       "read_only": null
     },
-    "settings/loader": {
+    "settings/model-defaults": {
       "version": 1,
       "references": [],
       "schema": {},
@@ -535,8 +525,8 @@
       "schema": {
         "type": "object"
       },
-      "writer": "rust",
-      "read_only": null
+      "writer": null,
+      "read_only": "SDK Call Agent. Edit the placement in its workflow."
     },
     "step-definition/internal-draft": {
       "version": 1,
@@ -547,7 +537,52 @@
       "writer": "rust",
       "read_only": null
     },
+    "step-definition/sdk.collect": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "step-definition/sdk.conditional": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "step-definition/sdk.for-each": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "step-definition/sdk.iterate": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
     "step-definition/sdk.notify-group": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": "rust",
+      "read_only": null
+    },
+    "step-definition/sdk.parallel": {
       "version": 1,
       "references": [],
       "schema": {
@@ -693,34 +728,7 @@
       "writer": "rust",
       "read_only": null
     },
-    "trigger-definition/daily-capacity": {
-      "version": 1,
-      "references": [],
-      "schema": {
-        "type": "object"
-      },
-      "writer": "rust",
-      "read_only": null
-    },
-    "trigger-definition/discount-request": {
-      "version": 1,
-      "references": [],
-      "schema": {
-        "type": "object"
-      },
-      "writer": "rust",
-      "read_only": null
-    },
-    "trigger-definition/gtm-webhook": {
-      "version": 1,
-      "references": [],
-      "schema": {
-        "type": "object"
-      },
-      "writer": "rust",
-      "read_only": null
-    },
-    "trigger-definition/lead-import": {
+    "trigger-definition/notification-test": {
       "version": 1,
       "references": [],
       "schema": {
@@ -773,7 +781,6 @@
     "agent-tool/[\"gtm\",\"qualify_lead\"]": "settings",
     "agent/gtm": "rust",
     "agent/hr": "rust",
-    "application/gtm-agents-demo": "rust",
     "binding/[\"gtm\",\"slack\"]": "settings",
     "binding/[\"gtm\",\"web\"]": "settings",
     "binding/[\"hr\",\"web\"]": "settings",
@@ -786,11 +793,16 @@
     "prompt/hr": "markdown",
     "provider/gtm-model": "rust",
     "provider/hr-model": "rust",
+    "route/[\"daily-capacity\",null]": "route-pair",
+    "route/[\"discount-request\",null]": "route-pair",
+    "route/[\"gtm-webhook\",null]": "route-pair",
+    "route/[\"lead-import\",null]": "route-pair",
     "route/[\"user-message\",\"gtm\"]": "rust",
     "route/[\"user-message\",\"hr\"]": "rust",
     "step/[\"batch-follow-up\",\"collect-plans\"]": "rust",
     "step/[\"batch-follow-up\",\"plan-review\"]": "rust",
     "step/[\"batch-follow-up\",\"reviews\"]": "rust",
+    "step/[\"capacity-plan\",\"days-remaining\"]": "rust",
     "step/[\"capacity-plan\",\"estimate-day\"]": "rust",
     "step/[\"capacity-plan\",\"planning-window\"]": "rust",
     "step/[\"capacity-plan\",\"total-capacity\"]": "rust",
@@ -817,10 +829,13 @@
     "step/[\"lead-intake\",\"prepare-brief\"]": "rust",
     "step/[\"lead-intake\",\"qualify-lead\"]": "rust",
     "step/[\"lead-intake\",\"sales-review\"]": "rust",
-    "step/[\"qualify-lead\",\"assess\"]": "rust",
     "surface/slack": "rust",
     "surface/web": "rust",
     "tool/qualify_lead": "rust",
+    "trigger/daily-capacity": "rust",
+    "trigger/discount-request": "rust",
+    "trigger/gtm-webhook": "rust",
+    "trigger/lead-import": "rust",
     "trigger/notification-test": "rust",
     "workflow/batch-follow-up": "rust",
     "workflow/capacity-plan": "rust",
@@ -829,8 +844,7 @@
     "workflow/gtm-flow": "rust",
     "workflow/hr-flow": "rust",
     "workflow/lead-audit": "rust",
-    "workflow/lead-intake": "rust",
-    "workflow/qualify-lead": "rust"
+    "workflow/lead-intake": "rust"
   },
   "references": {
     "agent/gtm": [
@@ -838,10 +852,14 @@
       "continuation/verified-follow-up",
       "policy/replies",
       "settings/limits",
+      "settings/agent-rules",
+      "fixtures/inputs",
       "memory-policy/gtm-memory"
     ],
     "agent/hr": [
       "settings/limits",
+      "settings/agent-rules",
+      "fixtures/inputs",
       "memory-policy/hr-memory"
     ],
     "memory/gtm": [
@@ -868,14 +886,32 @@
     "step/[\"lead-intake\",\"internal-draft\"]": [
       "step-definition/internal-draft"
     ],
-    "step/[\"qualify-lead\",\"assess\"]": [
-      "function/assess-lead"
+    "workflow/batch-follow-up": [
+      "step-definition/sdk.for-each"
+    ],
+    "workflow/capacity-plan": [
+      "step-definition/sdk.iterate"
+    ],
+    "workflow/demo-follow-up": [
+      "step-definition/sdk.collect",
+      "step-definition/sdk.parallel"
+    ],
+    "workflow/discount-review": [
+      "step-definition/sdk.conditional"
     ],
     "workflow/gtm-flow": [
+      "step-definition/generate-response",
       "step-definition/sdk.reply"
     ],
     "workflow/hr-flow": [
+      "step-definition/generate-response",
       "step-definition/sdk.reply"
+    ],
+    "workflow/lead-audit": [
+      "step-definition/sdk.for-each"
+    ],
+    "workflow/lead-intake": [
+      "step-definition/sdk.conditional"
     ]
   }
 }

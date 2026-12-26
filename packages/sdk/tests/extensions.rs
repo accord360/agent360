@@ -1,6 +1,7 @@
+use agent360_sdk::authoring::McpServer;
 use agent360_sdk::{
-    AppAdapter, AppOperation, ConnectedApp, Function, McpServerDefinition, Project, ProjectSource,
-    Result, isolation::Skill,
+    AppAdapter, AppOperation, ConnectedApp, Function, Project, ProjectSource, Result,
+    isolation::Skill,
 };
 use serde_json::json;
 const SRC: ProjectSource = ProjectSource::new("src/agent360_src/project.rs", "custom");
@@ -31,8 +32,8 @@ fn app() -> Result<ConnectedApp> {
         .operation::<String, String>("lookup", ["documents.read"])
         .build()
 }
-fn server(id: &str) -> Result<McpServerDefinition> {
-    McpServerDefinition::builder(id)
+fn server(id: &str) -> Result<McpServer> {
+    McpServer::builder(id)
         .endpoint_ref("company-search-origin")
         .tool::<String, String>("find")
         .requires_app("find", "company-knowledge", ["documents.read"])
@@ -93,7 +94,7 @@ fn unbundled_definitions_are_scoped() -> Result<()> {
             .is_err()
     );
     assert!(
-        McpServerDefinition::builder("x")
+        McpServer::builder("x")
             .endpoint_ref("a")
             .tool::<String, String>("find")
             .requires_app("other", "company-knowledge", ["documents.read"])
@@ -139,7 +140,7 @@ fn named_server_resolves_only_its_selected_operation() -> Result<()> {
     };
     let count = Arc::new(AtomicUsize::new(0));
     let public = |name: &'static str| {
-        McpServerDefinition::builder(name)
+        McpServer::builder(name)
             .endpoint_ref("local")
             .tool::<String, String>("find")
             .public_transport(Public(count.clone(), name))

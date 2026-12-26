@@ -15,6 +15,8 @@ pub struct ForEach {
     pub join: String,
     pub concurrency: usize,
     pub collect_errors: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_items: Option<usize>,
 }
 impl ForEach {
     /// Iterate the array returned by the preceding task.
@@ -25,6 +27,7 @@ impl ForEach {
             join: join.into(),
             concurrency: 1,
             collect_errors: false,
+            max_items: None,
         }
     }
     /// Integer range with an exclusive end and signed nonzero stride.
@@ -40,6 +43,10 @@ impl ForEach {
             ..Self::list(body, join)
         }
     }
+    pub fn max_items(mut self, limit: usize) -> Self {
+        self.max_items = Some(limit);
+        self
+    }
     pub fn parallel(mut self, limit: usize) -> Self {
         self.concurrency = limit;
         self
@@ -49,6 +56,13 @@ impl ForEach {
         self
     }
     pub(super) fn validate(&self, g: &Graph, source: &str) -> Result<()> {
+        if let Some(n) = self.max_items
+            && (n == 0 || n > g.max_steps.saturating_sub(2))
+        {
+            return Err(Error(
+                "For Each requires a positive limit within the graph budget".into(),
+            ));
+        }
         if !(1..=32).contains(&self.concurrency)
             || matches!(self.items, Items::Range { step: 0, .. })
         {
@@ -75,7 +89,8 @@ impl ForEach {
         Ok(())
     }
     fn values(&self, output: Value, budget: usize) -> Result<Vec<Value>> {
-        let over = || Error("For Each exceeds graph step budget".into());
+        let budget = self.max_items.unwrap_or(budget).min(budget);
+        let over = || Error("For Each exceeds graph step budget or item limit".into());
         match self.items {
             Items::List => match output {
                 Value::Array(v) if v.len() <= budget => Ok(v),

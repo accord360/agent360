@@ -1,4 +1,12 @@
+export type RouteSpan = {
+  line: number;
+  trigger: string;
+  destination: string;
+  workflow: string;
+  choices: Record<string, string>;
+};
 export type Checkout = {
+  pairs?: Record<string, RouteSpan>;
   repository: string;
   directory: string;
   branch: string | null;
@@ -39,8 +47,18 @@ export type LocalResult = {
 };
 
 export type Descriptor = {
+  memory_access?: {
+    memory: string;
+    origin: "AgentMemory";
+    allowed_by_policy: string[];
+    authority_available: boolean;
+    requires_verified_thread: true;
+    permission_checked_per_call: true;
+  };
   version: number;
-  writer: "rust" | "json" | "settings" | "trigger" | "markdown" | null;
+  pair?: RouteSpan;
+  writer:
+    "route-pair" | "rust" | "json" | "settings" | "trigger" | "markdown" | null;
   read_only: string | null;
   files: { path: string; owners: string[]; digest: string }[];
   dependencies: string[];
@@ -49,6 +67,7 @@ export type Descriptor = {
   section?: import("./project-components").ProjectSection;
 };
 export type Sources = {
+  replacements?: Record<string, string>;
   version: 2;
   project: string;
   index_digest: string;

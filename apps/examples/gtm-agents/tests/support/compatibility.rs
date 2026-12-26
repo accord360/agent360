@@ -7,6 +7,12 @@ use agent360_sdk::{
 };
 use serde_json::json;
 
+// Exercise the original public entry macro only in the historical fixture.
+#[agent360_sdk::workflow(name = GTM_FLOW)]
+fn legacy_entry(input: String) -> Result<String> {
+    workflows::gtm_flow::validate_message(input)
+}
+
 #[agent360_sdk::step(name = ANSWER_STEP)]
 fn legacy_answer(input: String, context: &StepContext<'_>) -> Result<String> {
     context.call(0, input)
@@ -41,7 +47,7 @@ fn positional_checkpoint_resumes_with_named_agent_step() -> Result<()> {
             reviewer,
             references,
         };
-        let legacy = workflows::gtm_flow::gtm_flow::register(WorkflowOptions {
+        let legacy = legacy_entry::register(WorkflowOptions {
             version: "2".into(),
             entry: options(
                 Input::Root,

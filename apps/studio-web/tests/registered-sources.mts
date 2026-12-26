@@ -21,7 +21,47 @@ const compiled =
     ? JSON.parse(readFileSync(0, "utf8"))
     : null;
 const registry = "registration/triggers";
-function project(t) {
+// Version-two projects with JSON registrations still use the original writer.
+// Keep its upgrade coverage separate from GTM's Rust-owned route declarations.
+function legacySources(base, sources) {
+  const entries = sources.entries;
+  const components = {};
+  const digest = (path) => createHash("sha256").update(readFileSync(base + path)).digest("hex");
+  const owners = new Map();
+  function add(keys, name, value) {
+    const path = "src/agent360_src/triggers/" + name + ".json";
+    writeFileSync(base + path, JSON.stringify(value, null, 2) + "\n");
+    for (const key of keys) {
+      components[key] = [path];
+      entries[key] = {
+        version: 1, registered: true, writer: "trigger", read_only: null, schema: null,
+        dependencies: [], files: [{ path, owners: keys, digest: digest(path) }],
+      };
+    }
+    return path;
+  }
+  const targets = { "gtm-webhook": "gtm-flow", "lead-import": "lead-audit" };
+  const routes = ["registration/routes"];
+  const paths = {};
+  for (const id of Object.keys(targets)) {
+    paths[id] = add(["trigger/" + id], id, { kind: "webhook" });
+    routes.push("route/" + JSON.stringify([id, null]));
+  }
+  add([registry], "trigger-sources", { sources: paths, retired: [] });
+  add(routes, "routes", targets);
+  for (const [key, entry] of Object.entries(entries))
+    for (const f of entry.files) {
+      if (!owners.has(f.path)) owners.set(f.path, []);
+      owners.get(f.path).push(key);
+    }
+  for (const entry of Object.values(entries))
+    for (const f of entry.files) f.owners = owners.get(f.path);
+  const index = "studio.bindings.json";
+  writeFileSync(base + index, JSON.stringify({ version: 2, project: sources.project, components }));
+  sources.index_digest = digest(index);
+}
+
+function project(t, legacy = false, routeTargets, role = "author") {
   const root = mkdtempSync(realpathSync(tmpdir()) + "/studio-registry-");
   const base = root + "/demo/",
     source = starter ? starter + "/" : "../examples/gtm-agents/";
@@ -46,6 +86,8 @@ function project(t) {
         GIT_CONFIG_GLOBAL: "/dev/null",
       },
     });
+  const sources = structuredClone(compiled);
+  if (legacy) legacySources(base, sources);
   git("init", "-q", "-b", "feature");
   git("add", ".");
   git(
@@ -58,8 +100,7 @@ function project(t) {
     "fixture",
   );
   const application = compiled.project,
-    project = "default",
-    sources = structuredClone(compiled);
+    project = "default";
   const actor = {
     actor: "author",
     session: "private",
@@ -79,7 +120,8 @@ function project(t) {
       root,
       directory: "demo",
       repository: "local/demo",
-      role: "author",
+      role,
+      routeTargets,
       target: "feature",
       policy: "test",
     },
@@ -182,6 +224,12 @@ suite(
         kinds.has(key.split("/")[0])
       )
         continue;
+      if (status.blocked[key]) {
+        assert.ok(d.files.some((file) =>
+          file.owners.some((owner) => entries[owner].read_only)), key);
+        assert.throws(() => review(key, edit((text) => text + "// blocked\n")));
+        continue;
+      }
       kinds.add(key.split("/")[0]);
       const r = review(
         key,
@@ -264,7 +312,7 @@ suite(
 suite(
   "trigger changes require explicit wiring, exact owner access and an unused path",
   (t) => {
-    const { actor, base, git, request, review } = project(t);
+    const { actor, base, git, request, review } = project(t, true);
     const plan = (op) => review(registry, () => ({ operation: op }));
     const add = {
       action: "create",
@@ -310,7 +358,7 @@ suite(
 suite(
   "an independent new file or stale mapping invalidates the whole review",
   (t) => {
-    const { base, request, review, git } = project(t);
+    const { base, request, review, git } = project(t, true);
     const plan = review(registry, () => ({
       operation: {
         action: "create",
@@ -373,7 +421,7 @@ suite(
     });
     add("skill/inspect", "json");
     assert.equal(review("skill/inspect", proposal).diff.length, 1);
-    add("sandbox-policy/inspect", null);
+    add("sandbox/inspect", null);
     assert.ok(request("", "status").blocked["skill/inspect"]);
     assert.throws(() => review("skill/inspect", proposal));
     actor.keys.pop();
@@ -385,7 +433,7 @@ suite(
   "apply one authorized shared step, prompt or assignment per fresh checkout",
   (t) => {
     for (const key of [
-      'step/["gtm-flow","generate-response"]',
+      'step/["demo-follow-up","internal-draft"]',
       "prompt/gtm",
       'agent-tool/["gtm","qualify_lead"]',
     ]) {
@@ -394,7 +442,7 @@ suite(
       const step = key.startsWith("step/");
       if (step)
         assert.ok(
-          file.owners.some((k) => k.includes("hr-flow")),
+          file.owners.some((k) => k.includes("lead-intake")),
           file.path,
         );
       const change = () =>
@@ -416,7 +464,7 @@ suite(
       assert.equal(plan.diff[0].path, "demo/" + file.path);
       if (step) {
         const all = actor.keys;
-        actor.keys = all.filter((k) => !k.includes("hr-flow"));
+        actor.keys = all.filter((k) => !k.includes("lead-intake"));
         assert.throws(() => plan.apply());
         assert.equal(git("diff", "--name-only"), "");
         actor.keys = all;
@@ -505,3 +553,37 @@ suite(
     assert.throws(() => request(key));
   },
 );
+
+suite("inline routes change exactly one compiled destination with an explicit permit", (t)=>{
+  const key='route/["daily-capacity",null]';
+  const denied=project(t);
+  assert.ok(denied.request(key).context.blocked[key]);
+  const permit={"daily-capacity":["lead-audit","missing","hr-flow"]};
+  const prompt=project(t,false,permit,"prompt");
+  assert.throws(()=>prompt.request(key));
+  const reviewer=project(t,false,permit,"reviewer");
+  assert.equal(reviewer.request(key).context.writable,false);
+  const {actor,request,review,base,git}=project(t,false,permit);
+  const {context,files:[file]}=request(key);
+  assert.ok(context.blocked["application/"+actor.application]);
+  assert.deepEqual(context.pairs[key].choices,{"lead-audit":"lead_audit"});
+  const edit=(text)=>()=>({edits:[{id:file.id,next:text}]});
+  const next=file.text.replace("daily_capacity => capacity_plan","daily_capacity => lead_audit");
+  assert.throws(()=>review(key,edit(next+"// unrelated\n")));
+  assert.throws(()=>review(key,edit(next.replace("daily_capacity => lead_audit","daily_capacity => discount_review"))));
+  const changed=review(key,edit(next));
+  const absolute=base+"src/agent360_src/project.rs";
+  writeFileSync(absolute,file.text+"// concurrent edit\n");
+  assert.throws(changed.apply);
+  writeFileSync(absolute,file.text);
+  const revoked=review(key,edit(next));
+  permit["daily-capacity"]=[];
+  assert.throws(revoked.apply);
+  permit["daily-capacity"]=["lead-audit"];
+  const approved=review(key,edit(next));
+  assert.equal(approved.diff.length,1);
+  approved.apply();
+  assert.equal(readFileSync(absolute,"utf8"),next);
+  assert.equal(git("diff","--name-only").trim(),"demo/src/agent360_src/project.rs");
+  assert.ok(request(key).context.blocked[key]);
+});

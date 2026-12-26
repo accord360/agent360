@@ -5,6 +5,7 @@ import type {
   SourceFile,
   Patch,
   TriggerPlan,
+  RouteSpan,
 } from "../src/api/checkout.ts";
 
 function record(value: unknown): asserts value is Record<string, any> {
@@ -56,6 +57,7 @@ export function validateSource(
   key: string,
   files: SourceFile[],
   edits: Patch[],
+  pair?: RouteSpan,
 ) {
   const restoring = key.startsWith("restore/");
   const entry = s.entries[key],
@@ -66,6 +68,39 @@ export function validateSource(
     check(f && f.text !== null && edit.next !== null);
     if (f.path.endsWith(".md")) {
       check(restoring || entry.writer === "markdown");
+      continue;
+    }
+    if (entry?.writer === "route-pair") {
+      check(
+        pair &&
+          edits.length === 1 &&
+          files.length === 1 &&
+          f.owners.includes(key) &&
+          f.path.endsWith("src/agent360_src/project.rs"),
+      );
+      const lines = f.text.split("\n"),
+        i = pair.line - 1;
+      const current = lines[i];
+      check(
+        current?.trim() ===
+          "triggered_workflow(" +
+            pair.trigger +
+            " => " +
+            pair.destination +
+            ");",
+        409,
+      );
+      check(
+        Object.values(pair.choices).some((symbol) => {
+          if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(symbol)) return false;
+          lines[i] = current.replace(
+            "=> " + pair.destination + ");",
+            "=> " + symbol + ");",
+          );
+          return lines.join("\n") === edit.next;
+        }),
+        422,
+      );
       continue;
     }
     if (entry?.writer === "rust") {

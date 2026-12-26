@@ -16,7 +16,9 @@ impl<S: RunStore> Application<'_, S> {
             "workflow" => self.workflow(id).ok()?.nodes.values().all(|n| {
                 n.effect == Effect::Pure && n.reviewer.is_none() && n.task.references().is_empty()
             }),
-            "tool" => self.tools.contains_key(id),
+            "tool" => self.tools.get(id).is_some_and(|t| {
+                !t.requires_approval() && t.minimum_effect().is_none_or(|e| e == Effect::Pure)
+            }),
             "agent" => matches!(self.policy(id)?.strategy, crate::AgentStrategy::DefaultLoop),
             "model" => self
                 .providers

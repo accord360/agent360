@@ -1,3 +1,4 @@
+use agent360_sdk::authoring::McpServer;
 use agent360_sdk::{
     MemoryRunStore, PostgresStore, Result, SqliteStore, StateStore, Workspace, services::*,
     unix_time_ms,
@@ -214,8 +215,8 @@ fn postgres() -> Result<()> {
 
 use agent360_sdk::{
     AppAdapter, AppOperation, Application, Callable, ConnectedApp, DiscoveryScope, Effect, Error,
-    IncomingEvent, Invocation, McpServerDefinition, ProjectSource, RunStatus, Trigger,
-    TriggeredWorkflow, VerifiedCaller, WorkflowBuilder, project,
+    IncomingEvent, Invocation, ProjectSource, RunStatus, Trigger, TriggeredWorkflow,
+    VerifiedCaller, WorkflowBuilder, project,
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -283,7 +284,7 @@ impl Driver for Offline {
     }
 }
 fn select() -> Result<agent360_sdk::Project> {
-    let server = McpServerDefinition::builder("search")
+    let server = McpServer::builder("search")
         .endpoint_ref("search")
         .tool::<String, String>("find")
         .server_app("drive", ["read"])
@@ -500,7 +501,7 @@ fn interactive_review() -> Result<agent360_sdk::Project> {
 }
 fn interactive_project(review: bool) -> Result<agent360_sdk::Project> {
     use agent360_sdk::{ChatSurface, Model, ProjectAgent, builtins::REPLY, prelude::EchoProvider};
-    let server = McpServerDefinition::builder("search")
+    let server = McpServer::builder("search")
         .endpoint_ref("search")
         .tool::<String, String>("find")
         .server_app("drive", ["read"])
@@ -950,7 +951,7 @@ fn skill_and_manifest_validation() -> Result<()> {
         Project::builder("custom", SRC)
             .connected_app(app("drive")?, SRC)
             .mcp_server(
-                McpServerDefinition::builder("search")
+                McpServer::builder("search")
                     .endpoint_ref("custom")
                     .tool::<String, String>("find")
                     .server_app("drive", ["read"])
@@ -1002,7 +1003,7 @@ fn skill_in_agent_is_pinned_and_replayed_only_after_private_connect() -> Result<
     use agent360_sdk::{
         ChatSurface, Model, ProjectAgent, builtins::REPLY, isolation::Skill, prelude::EchoProvider,
     };
-    let server = McpServerDefinition::builder("search")
+    let server = McpServer::builder("search")
         .endpoint_ref("search")
         .tool::<String, String>("find")
         .server_app("drive", ["read"])
@@ -1030,7 +1031,7 @@ fn skill_in_agent_is_pinned_and_replayed_only_after_private_connect() -> Result<
  agent(ProjectAgent::new("expert",SRC,prompt,"echo").tool("echo"));
  execution("sdk-local",Some("expert"),Policy::user());
  tool(Callable::<String,String>::mcp("search","find").map(|input:Ask|Ok(input.text),Ok).as_tool("echo","Read the team index"),SRC);
- resource_workflow(|p|WorkflowBuilder::new("lookup").then(Callable::<String,String>::agent("expert").as_step("ask",Effect::Idempotent)).then(p.reply()?.text("reply")).build(),SRC);
+ resource_workflow(|p|WorkflowBuilder::new("lookup").then(Callable::<String,String>::agent("expert").as_step("ask",Effect::Reconcile)).then(p.reply()?.text("reply")).build(),SRC);
  workflow(WorkflowBuilder::new("direct").then(Callable::<String,String>::mcp("search","find").as_step("find",Effect::Pure)).build()?,SRC);
  access(Access::new("tool/echo","echo","mcp-server/search","find","team").skill("help",&pin).file("notes"));
  access(Access::new("workflow/direct","find","mcp-server/search","find","team").skill("help",&pin));
@@ -1112,7 +1113,7 @@ fn subscribers_are_data_never_principals() -> Result<()> {
  connected_app(build("directory")?,SRC);
  connected_app(build("mail")?,SRC);
  connected_app(app("calendar")?,SRC);
- mcp_server(McpServerDefinition::builder("search").endpoint_ref("search").tool::<String,String>("find").requires_app("find","calendar",["read"]).build()?,SRC);
+ mcp_server(McpServer::builder("search").endpoint_ref("search").tool::<String,String>("find").requires_app("find","calendar",["read"]).build()?,SRC);
  model("echo",Model::new(EchoProvider,"fixture/echo"),SRC);
  surface("slack",ChatSurface::Slack,SRC);
  agent(ProjectAgent::new("reader",SRC,ProjectSource::new("src/agent360_src/agents/prompts/reader.md","read"),"echo").surface("slack").message_flow("agenda"));
@@ -1455,7 +1456,7 @@ fn opt_in_preset_after_company_lookup_never_borrows_a_shared_grant() -> Result<(
  connected_app(builtins::calendar("calendar")?,SRC);
  mcp_server(builtins::scheduling("scheduling")?,SRC);
  connected_app(app("drive")?,SRC);
- mcp_server(McpServerDefinition::builder("search").endpoint_ref("search").tool::<String,String>("find").requires_app("find","drive",["read"]).build()?,SRC);
+ mcp_server(McpServer::builder("search").endpoint_ref("search").tool::<String,String>("find").requires_app("find","drive",["read"]).build()?,SRC);
  reply(builtins::REPLY,SRC);
  model("echo",Model::new(EchoProvider,"fixture/echo"),SRC);
  surface("web",ChatSurface::Web,SRC);

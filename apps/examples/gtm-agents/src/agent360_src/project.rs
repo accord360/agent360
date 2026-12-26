@@ -1,130 +1,95 @@
 //! Portable composition for GTM Agents. Only this declaration selects active components.
+// Supporting modules are compiled only when imported. They select no components.
 use super::{
-    agents, channels, memory, models::gemini_flash::Models, notifications, processors, sandboxes,
-    settings::defaults, storage, tables, tools, triggers, workflows, workspaces,
+    agents::{gtm::gtm, hr::hr},
+    channels::{slack::slack, web::web},
+    memory::{gtm_memory::gtm_memory, hr_memory::hr_memory},
+    model_profiles::{gtm_model::gtm_model, hr_model::hr_model},
+    notifications::slack::slack_notifications,
+    observability::gtm_signals::gtm_signals,
+    processors::lead_qualification::lead_qualification,
+    sandboxes::report_builder::report_builder,
+    steps::internal_draft::internal_draft,
+    storage::primary::primary_storage,
+    tables::{lead_qualifications::lead_qualifications, leads::leads},
+    tools::qualify_lead::qualify_lead,
+    triggers::{
+        daily_capacity::daily_capacity, discount_request::discount_request,
+        gtm_webhook::gtm_webhook, lead_import::lead_import, notification_test::notification_test,
+    },
+    workflows::{
+        batch_follow_up::batch_follow_up, capacity_plan::capacity_plan,
+        demo_follow_up::demo_follow_up, discount_review::discount_review, gtm_flow::gtm_flow,
+        hr_flow::hr_flow, lead_audit::lead_audit, lead_intake::lead_intake,
+        lead_qualification_report::lead_qualification_report,
+    },
+    workspaces::lead_reports::lead_reports,
 };
-use crate::constants::*;
-use agent360_sdk::{
-    Project, ProjectAgent, ProjectResource, Result, SourceWriter,
-    builtins::{NOTIFY_GROUP, REPLY, SLACK_MESSAGE},
-    project_source,
+#[allow(unused_imports)]
+use super::{
+    channels::replies as _, fixtures::inputs as _, fixtures::offline as _,
+    model_profiles::defaults as _, processors::verified_follow_up as _, settings::agents as _,
 };
-use serde_json::json;
-
-// Bootstrap needs these roles before it can open the selected store.
-pub(crate) const STORAGE: agent360_sdk::ProjectStorage = storage::primary::storage();
-
-pub(crate) fn project(models: &Models, approval: bool) -> Result<Project> {
-    declare(models, approval, ENABLE_QUALIFICATION_REPORT)
-}
-
-// Change in a reviewed checkout and regenerate the source index to enable the offline example.
-pub(crate) const ENABLE_QUALIFICATION_REPORT: bool = false;
-
-pub(super) fn declare(models: &Models, approval: bool, reporting: bool) -> Result<Project> {
-    declare_bound(models, approval, reporting, None)
-}
-
-pub(crate) fn declare_bound(
-    models: &Models,
-    approval: bool,
-    reporting: bool,
-    resources: Option<workflows::lead_qualification_report::Resources>,
-) -> Result<Project> {
-    if !reporting && resources.is_some() {
-        return Err(agent360_sdk::Error("report is not enabled".into()));
-    }
-    let limits = defaults::agent_defaults()?;
-    let mut routes = triggers::routes::load()?;
-    let (web, web_surface) = channels::web();
-    let (slack, slack_surface) = channels::slack();
-    let configure = |agent: ProjectAgent, limit| {
-        agent
-            .uses("settings", "limits")
-            .max_model_calls(limit)
-            .model_call_ceiling(models.ceiling())
-            .studio_models(models.alternatives())
-            .test_model()
-    };
-    let project = agent360_sdk::project! { APPLICATION_KEY;
-        // Explicit SDK selections. Only the placements below activate a capability.
-        reply(REPLY) @ project;
-        notify_group(NOTIFY_GROUP) @ project;
-        channel_event(SLACK_MESSAGE) @ project;
+use crate::deployment::constants::*;
+use agent360_sdk::{Result, builtins};
+pub(crate) fn inventory() -> Result<agent360_sdk::ProjectBuilder> {
+    Ok(agent360_sdk::project! { APPLICATION_KEY;
+        // Explicit SDK selections. Selection alone grants no access.
+        step(builtins::CONDITIONAL);
+        step(builtins::PARALLEL);
+        step(builtins::COLLECT);
+        step(builtins::FOR_EACH);
+        step(builtins::ITERATE);
+        step(builtins::CALL_AGENT);
+        step(builtins::REPLY);
+        step(builtins::NOTIFY_GROUP);
+        trigger(builtins::CRON);
+        trigger(builtins::USER_MESSAGE);
+        trigger(builtins::USER_ACTION);
+        trigger(builtins::WEBHOOK);
 
         // Project components.
-        model(GTM_MODEL, models.gtm()) @ models::gemini_flash;
-        model(HR_MODEL, models.hr()) @ models::gemini_flash;
-        memory(memory::gtm_memory::memory()) @ memory::gtm_memory;
-        memory(memory::hr_memory::memory()) @ memory::hr_memory;
-        function(agent360_sdk::Function::new("assess-lead","Assess monthly seat pricing",tools::qualify_lead)) @ tools::qualify_lead;
-        workflow(workflows::qualify_lead::workflow()?) @ workflows::qualify_lead;
-        tool(workflows::qualify_lead::callable().as_tool(QUALIFY_LEAD,"Assess team size and budget using example seat pricing.")) @ tools::qualify_lead;
-        model_processor("lead-qualification", processors::lead_qualification::guard) @ processors::lead_qualification;
-        resource(processors::verified_follow_up::definition());
-        agent(configure(agents::gtm::agent(), limits.gtm));
-        agent(configure(agents::hr::agent(), limits.hr));
-        named_step("generate-response", "Generate Response") @ steps::generate_response;
-        step("internal-draft") @ steps::internal_draft;
-        resource_workflow(move |p| workflows::gtm_flow::workflow(approval, p.reply()?)) @ workflows::gtm_flow;
-        resource_workflow(|p| workflows::hr_flow::workflow(p.reply()?)) @ workflows::hr_flow;
-        workflow(workflows::lead_intake::workflow(approval)) @ workflows::lead_intake;
-        workflow(workflows::demo_follow_up::workflow()) @ workflows::demo_follow_up;
-        workflow(workflows::batch_follow_up::workflow()) @ workflows::batch_follow_up;
-        workflow(workflows::capacity_plan::workflow()) @ workflows::capacity_plan;
-        workflow(workflows::lead_audit::workflow()) @ workflows::lead_audit;
-        workflow(workflows::discount_review::workflow()) @ workflows::discount_review;
+        observability(gtm_signals);
+        model_profile(gtm_model);
+        model_profile(hr_model);
+        memory(gtm_memory);
+        memory(hr_memory);
+        tool(qualify_lead);
+        processor(lead_qualification);
+        agent(gtm);
+        agent(hr);
+        step(internal_draft);
+        workflow(gtm_flow);
+        workflow(hr_flow);
+        workflow(lead_intake);
+        workflow(lead_qualification_report);
+        workflow(demo_follow_up);
+        workflow(batch_follow_up);
+        workflow(capacity_plan);
+        workflow(lead_audit);
+        workflow(discount_review);
 
         // Channel installation, routes and project-specific policy.
-        surface(&web, web_surface) @ channels::web;
-        surface(&slack, slack_surface) @ channels::slack;
-        bind_message(SLACK_MESSAGE, GTM, &slack);
-        reply_policy("replies", channels::replies::private(models.live())) @ channels::replies;
-        triggers(triggers::daily_capacity::trigger(&mut routes)?);
-        triggers(triggers::gtm_webhook::trigger(&mut routes)?);
-        triggers(triggers::lead_import::trigger(&mut routes)?);
-        triggers(triggers::discount_request::trigger(&mut routes)?);
-        notification(notifications::slack::route(), notifications::slack::webhook()) @ notifications::slack;
+        channel(web);
+        channel(slack);
+
+        trigger(daily_capacity);
+        trigger(gtm_webhook);
+        trigger(lead_import);
+        trigger(discount_request);
+        trigger(notification_test);
+        notification(slack_notifications);
+
+        triggered_workflow(daily_capacity => capacity_plan);
+        triggered_workflow(gtm_webhook => gtm_flow);
+        triggered_workflow(lead_import => lead_audit);
+        triggered_workflow(discount_request => discount_review);
 
         // Runtime resources and editable settings.
-        registered_storage(STORAGE, storage::primary::plan(reporting)) @ storage::primary;
-        table(tables::leads::table()) @ tables::leads;
-        table(tables::lead_qualifications::table()) @ tables::lead_qualifications;
-        workspace(workspaces::lead_reports::workspace()) @ workspaces::lead_reports;
-        sandbox(sandboxes::report_builder::policy()) @ sandboxes::report_builder;
-        resource(defaults::limits());
-        resource(defaults::settings());
-        resource(triggers::routes::registrations());
-        resource(triggers::routes::destinations());
-        resource(ProjectResource::new("registration","loader",project_source!("triggers/routes.rs"),json!({})).writer(SourceWriter::Rust));
-        resource(ProjectResource::new("settings","loader",project_source!("settings/defaults.rs"),json!({})).writer(SourceWriter::Rust));
-        resource(ProjectResource::new("fixtures","inputs",project_source!("settings/inputs.rs"),json!({})).writer(SourceWriter::Rust));
-        resource(ProjectResource::new("fixtures","models",project_source!("models/offline.rs"),json!({})).read_only("Offline provider implementations"));
-        resource(ProjectResource::new("recovery","legacy",project_source!("steps/legacy.rs"),json!({})).read_only("Retained for prior release recovery"));
-        resource(ProjectResource::new("registration","graph",project_source!("steps/graph.rs"),json!({})).writer(SourceWriter::Rust));
-    };
-    let project = routes.finish(project);
-    let source = project_source!("workflows/lead_qualification_report.rs");
-    if reporting {
-        project
-            .resource_workflow(
-                move |b| workflows::lead_qualification_report::bound_workflow(b, resources),
-                source,
-            )
-            .build()
-    } else {
-        project
-            .resource(
-                ProjectResource::new(
-                    "registration",
-                    workflows::lead_qualification_report::ID,
-                    source,
-                    json!({}),
-                )
-                .read_only(
-                    "Inactive report workflow. Enable in project.rs and regenerate the index.",
-                ),
-            )
-            .build()
-    }
+        storage(primary_storage);
+        data_table(leads);
+        data_table(lead_qualifications);
+        workspace(lead_reports);
+        sandbox(report_builder);
+    })
 }

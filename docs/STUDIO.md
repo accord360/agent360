@@ -275,8 +275,7 @@ project's explicit source map.
 Open [Project Settings → Diagnostic catalog](http://127.0.0.1:3000/components) in GTM
 Studio. Search by name, file, workflow or attached agent. Select a group
 to see all entries and bookmark the filtered URL. Open agents, workflows,
-steps and tools in their editors. Under Surfaces, select an attached agent
-to open its Surfaces tab. **Review source** opens an authorized checkout or
+steps and tools in their editors. Open an attached agent’s Channels tab to review its choices. **Review source** opens an authorized checkout or
 explains why writing is unavailable.
 
 Both GTM Compose profiles mount only the project's binding map read-only
@@ -330,8 +329,7 @@ named models and reusable steps. Hashes live in the compiled evidence,
 outside the serialized map. Studio continues to read legacy version 1 paths
 and the [generated GTM version 2 map](../apps/examples/gtm-agents/studio.bindings.json).
 Run the [GTM generation and verification commands](../apps/examples/gtm-agents/README.md#migration-and-verification)
-in a trusted checkout. The compiled manifest expands the JSON trigger registry
-into individual trigger and route owners.
+in a trusted checkout. The compiled manifest indexes trigger owners and protected destination spans in the project declaration.
 
 For an existing version 2 integration, give each executable key
 one primary file in `components`, and declare its `writers` entry. Use
@@ -343,7 +341,7 @@ for host-managed references without source files. Never include credentials,
 resolved connection values or real payloads in a schema, sample or mapped file.
 
 [GTM's build](../apps/examples/gtm-agents/build.rs) hashes the tree and index.
-Its [host](../apps/examples/gtm-agents/src/application.rs) verifies those hashes and
+Its [host](../apps/examples/gtm-agents/src/deployment/mod.rs) verifies those hashes and
 supplies `RuntimeSettings.project_sources`. The assembled application exports
 `Application::source_manifest()` and validates coverage before catalog writes.
 Step schemas use the portable settings file. Every shared owner must be
@@ -352,22 +350,21 @@ A changed registration needs a new build. Existing version 1 projects can
 still use their original map.
 
 With the **author** role, use **Project Settings → Diagnostic catalog → Review source** for code and
-portable JSON. **Agents → Tools**, **Surfaces**, **Settings** and **Versions**
+portable JSON. **Agents → Tools**, **Channels**, **Settings** and **Versions**
 link to the same review process. A version restore prepares settings and
 instructions for a previous compatible generation. Unsupported changes,
 including a memory implementation change, require a code review. Changes to
 store roles need separate migration review. Raw deletion of mapped definitions
 is disabled. A prompt-only role retains only its Markdown access.
 
-Use **Project Settings → Diagnostic catalog → Create new, rename or retire a trigger** to review a
-standalone webhook or six-field UTC schedule. Select an existing workflow.
-A compatible browser plan can be imported explicitly. Supported imports use
-inherited webhook authentication at `/v1/webhooks/<id>` or UTC cron with
-numeric or wildcard fields. Import never activates a trigger. The writer
-reviews the definition, `triggers/trigger-sources.json` and
-`triggers/routes.json` together. Retired IDs remain reserved. Rebuild and
-refresh after a registration change. Other component lifecycles remain
-developer-managed in Rust. A source review grants no execution permission.
+For GTM, open Workflows and select the trigger or its destination workflow.
+Follow **Review destination** to the same pair in the project declaration.
+The trigger settings and workflow logic have their own owner links.
+Only the destination token is editable in that review. See
+[local writer configuration](AUTHORING.md#explicit-declaration-shorthand).
+Add or retire typed declarations in Rust, regenerate the index and rebuild.
+Projects still using a legacy registration manifest keep their existing
+JSON lifecycle editor. A source review grants no execution permission.
 
 From the root, run `cargo test --locked -p agent360-gtm-agents review_compiled_sources_in_studio -- --ignored`
 with Node 24 and Git to compare the compiled catalog and writer in disposable

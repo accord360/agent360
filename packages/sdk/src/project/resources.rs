@@ -12,7 +12,7 @@ use std::{any::TypeId, collections::BTreeSet, marker::PhantomData, time::Instant
 
 /// A project-owned row contract. Only the structural schema is exported.
 pub struct ProjectTable<T> {
-    id: String,
+    pub(crate) id: String,
     parent: Option<(String, TypeId)>,
     row: PhantomData<fn() -> T>,
 }
@@ -41,7 +41,7 @@ pub struct RuntimeWorkspace {
 
 /// Only the built-in JSON formatter is supported by the offline adapter.
 #[derive(Clone, Copy)]
-pub struct SandboxPolicy {
+pub struct Sandbox {
     pub id: &'static str,
     pub workspace: &'static str,
     pub renderer: &'static str,
@@ -52,7 +52,7 @@ pub struct SandboxPolicy {
 pub(super) enum Binding {
     Table(TypeId, Option<(String, TypeId)>),
     Workspace(RuntimeWorkspace),
-    Sandbox(SandboxPolicy),
+    Sandbox(Sandbox),
 }
 
 pub(super) type Factory = Box<dyn FnOnce(&mut ProjectBindings<'_>) -> Result<Graph>>;
@@ -82,7 +82,7 @@ impl ProjectBuilder {
         r.binding = Some(Binding::Workspace(ws));
         self.resource(r)
     }
-    pub fn sandbox(self, policy: SandboxPolicy, source: ProjectSource) -> Self {
+    pub fn sandbox(self, policy: Sandbox, source: ProjectSource) -> Self {
         let mut r = ProjectResource::new("sandbox", policy.id, source, json!({}))
             .requires("workspace", policy.workspace)
             .read_only("Sandbox capabilities require security review");
@@ -107,8 +107,11 @@ impl ProjectBuilder {
 /// Scoped to one build. An untyped extension with the same name cannot issue a handle.
 pub struct ProjectBindings<'a> {
     project: &'a str,
-    definitions: &'a [(String, Declaration)],
+    pub(super) definitions: &'a [(String, Declaration)],
     used: BTreeSet<String>,
+    pub(super) scope: std::sync::Arc<()>,
+    pub(super) review: bool,
+    pub(super) setup: Vec<Box<dyn FnOnce() -> Result<()>>>,
 }
 impl<'a> ProjectBindings<'a> {
     pub(super) fn new(project: &'a str, definitions: &'a [(String, Declaration)]) -> Self {
@@ -116,14 +119,25 @@ impl<'a> ProjectBindings<'a> {
             project,
             definitions,
             used: BTreeSet::new(),
+            scope: std::sync::Arc::new(()),
+            review: false,
+            setup: vec![],
         }
+    }
+    /// A deployment may require additional review, never remove an authored one.
+    pub fn review_required(&self) -> bool {
+        self.review
+    }
+    /// Schedule validated runtime initialization. Source discovery never repeats it.
+    pub fn after_validation(&mut self, setup: impl FnOnce() -> Result<()> + 'static) {
+        self.setup.push(Box::new(setup));
     }
     pub(crate) fn require_step(&mut self, name: &str) -> Result<()> {
         let key = format!("step-definition/{name}");
         if !self
             .definitions
             .iter()
-            .any(|(k, v)| k == &key && matches!(&v.value,Definition::Step(id) if id==name))
+            .any(|(k, v)| k == &key && matches!(&v.value, Definition::Step(_, true)))
         {
             return Err(Error(format!("missing selected step: {name}")));
         }
@@ -203,6 +217,7 @@ impl<'a> ProjectBindings<'a> {
         };
         self.used.insert(key);
         Ok(WorkspaceHandle {
+            scope: self.scope.clone(),
             project: self.project.into(),
             limits: ws,
         })
@@ -212,7 +227,10 @@ impl<'a> ProjectBindings<'a> {
         let Binding::Sandbox(policy) = *self.lookup(&key)? else {
             return Err(denied());
         };
-        if workspace.project != self.project || policy.workspace != workspace.limits.id {
+        if !std::sync::Arc::ptr_eq(&self.scope, &workspace.scope)
+            || workspace.project != self.project
+            || policy.workspace != workspace.limits.id
+        {
             return Err(Error(format!("incompatible workspace for {key}")));
         }
         let checked = self.workspace(policy.workspace)?;
@@ -291,12 +309,13 @@ impl<T> TableHandle<T> {
 }
 
 pub struct WorkspaceHandle {
+    scope: std::sync::Arc<()>,
     project: String,
     limits: RuntimeWorkspace,
 }
 pub struct SandboxHandle {
     workspace: WorkspaceHandle,
-    policy: SandboxPolicy,
+    policy: Sandbox,
 }
 pub struct ReportArtifact {
     id: String,
@@ -411,7 +430,7 @@ mod tests {
         max_output_bytes: 32,
         ttl_ms: 60000,
     };
-    const POLICY: SandboxPolicy = SandboxPolicy {
+    const POLICY: Sandbox = Sandbox {
         id: "renderer",
         workspace: "reports",
         renderer: "json-pretty-v1",
@@ -429,19 +448,19 @@ mod tests {
     #[test]
     fn reject_unbound_or_unsafe_offline_resources() {
         for policy in [
-            SandboxPolicy {
+            Sandbox {
                 network: true,
                 ..POLICY
             },
-            SandboxPolicy {
+            Sandbox {
                 renderer: "shell",
                 ..POLICY
             },
-            SandboxPolicy {
+            Sandbox {
                 timeout_ms: 0,
                 ..POLICY
             },
-            SandboxPolicy {
+            Sandbox {
                 workspace: "missing",
                 ..POLICY
             },
@@ -501,6 +520,8 @@ mod tests {
         bindings.validate()?;
         let other = bindings.workspace("other")?;
         assert!(bindings.sandbox("renderer", &other).is_err());
+        let foreign = ProjectBindings::new("demo", &builder.declarations).workspace("reports")?;
+        assert!(bindings.sandbox("renderer", &foreign).is_err());
         let workspace = bindings.workspace("reports")?;
         let sandbox = bindings.sandbox("renderer", &workspace)?;
         let table = bindings.table::<Row>("rows")?;

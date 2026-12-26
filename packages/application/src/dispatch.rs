@@ -12,6 +12,7 @@ use std::{collections::BTreeSet, str::FromStr, sync::Arc};
 #[derive(Debug, Clone)]
 pub struct VerifiedCaller {
     id: String,
+    locale: Option<String>,
 }
 impl VerifiedCaller {
     pub fn new(id: impl Into<String>) -> Result<Self> {
@@ -19,7 +20,19 @@ impl VerifiedCaller {
         if id.trim().is_empty() {
             return Err(Error("verified caller must not be blank".into()));
         }
-        Ok(Self { id })
+        Ok(Self { id, locale: None })
+    }
+    /// An optional validated presentation preference. Never used as authority.
+    pub fn with_locale(mut self, locale: &str) -> Result<Self> {
+        if locale.len() > 16
+            || !locale
+                .split('-')
+                .all(|s| (2..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic()))
+        {
+            return Err(Error("invalid request locale".into()));
+        }
+        self.locale = Some(locale.to_owned());
+        Ok(self)
     }
     pub fn id(&self) -> &str {
         &self.id
@@ -35,6 +48,15 @@ pub enum Trigger {
     UserMessage,
     Webhook,
     Cron { expression: String },
+}
+impl Trigger {
+    /// Check the same schedule contract during authoring and at host activation.
+    pub fn validate(&self) -> Result<()> {
+        if let Self::Cron { expression } = self {
+            cron::Schedule::from_str(expression).map_err(|e| Error(e.to_string()))?;
+        }
+        Ok(())
+    }
 }
 /// A workflow selected by a trigger and optional addressed agent, with payload translation.
 pub struct TriggeredWorkflow {
@@ -105,6 +127,49 @@ pub enum ConversationHistory {
         exchange: agent360_core::ToolExchange,
     },
 }
+// A tool call and result consume one indivisible slot in the window.
+fn recent_history(
+    items: Vec<ConversationHistory>,
+    key: &str,
+    limit: usize,
+) -> Vec<ConversationHistory> {
+    items
+        .into_iter()
+        .filter(|item| match item {
+            ConversationHistory::Message { message } => {
+                message.target == key || message.author == key
+            }
+            ConversationHistory::Tool { agent, .. } => agent == key,
+        })
+        .rev()
+        .take(limit)
+        .collect()
+}
+#[test]
+fn trimming_history_keeps_whole_authorized_exchanges() {
+    let pair = |agent: &str, n: u32| ConversationHistory::Tool {
+        id: n.to_string(),
+        agent: agent.into(),
+        run_id: "r".into(),
+        step_id: "s".into(),
+        attempt: 1,
+        exchange: agent360_core::ToolExchange {
+            call_id: n.to_string(),
+            tool: "check".into(),
+            arguments: serde_json::json!({"n":n}),
+            result: Some(serde_json::json!(n * 2)),
+            error: None,
+        },
+    };
+    let recent = recent_history(vec![pair("a", 1), pair("a", 2), pair("other", 3)], "a", 1);
+    assert_eq!(recent.len(), 1);
+    let ConversationHistory::Tool { exchange, .. } = &recent[0] else {
+        panic!()
+    };
+    assert_eq!(exchange.arguments["n"], 2);
+    assert_eq!(exchange.result, Some(serde_json::json!(4)));
+}
+
 type ToolRedactor = dyn Fn(&mut agent360_core::ToolExchange) + Send + Sync;
 #[derive(Clone)]
 pub struct ToolHistoryPolicy {
@@ -154,6 +219,7 @@ pub struct LongTermMemory {
 }
 #[derive(Debug, Clone, Default)]
 pub struct LoopPolicy {
+    pub facts: Option<crate::knowledge::FactPolicy>,
     pub working: Option<crate::knowledge::WorkingPolicy>,
     pub limits: crate::TurnLimits,
     pub tools: crate::ToolPolicy,
@@ -222,6 +288,34 @@ struct Receipt {
     input: Value,
     payload: Value,
 }
+/// Re-encode only a checkpoint belonging to this delivery and original graph.
+pub fn upgrade_event(key: &str, value: Value, run: &GraphRun) -> Result<Value> {
+    let invalid = || Error("event receipt does not match its original execution".into());
+    let parts: [String; 7] = serde_json::from_str(key).map_err(|_| invalid())?;
+    let r: Receipt = serde_json::from_value(value).map_err(|_| invalid())?;
+    if parts[0] != run.context.application
+        || parts[1].is_empty()
+        || parts[2].is_empty()
+        || parts[6].is_empty()
+        || run
+            .context
+            .trigger_event_id
+            .as_ref()
+            .is_some_and(|id| id != &parts[6])
+        || (r.service_pin.is_none() && run.context.caller != parts[1])
+        || r.workflow != run.workflow
+        || r.release != run.release
+        || r.run_id != run.id
+        || r.workflow_version != run.version
+        || r.release_pin != run.context.release_pin
+        || r.conversation != run.context.conversation
+        || r.input != run.input
+    {
+        return Err(invalid());
+    }
+    serde_json::to_value(r).map_err(|_| invalid())
+}
+
 fn state_key(parts: &[&str]) -> String {
     serde_json::to_string(parts).expect("string tuple serialization")
 }
@@ -281,9 +375,7 @@ impl<S: RunStore> Application<'_, S> {
         if key.trim().is_empty() || self.triggers.contains_key(&key) {
             return Err(Error("blank or duplicate trigger".into()));
         }
-        if let Trigger::Cron { expression } = &trigger {
-            cron::Schedule::from_str(expression).map_err(|e| Error(e.to_string()))?;
-        }
+        trigger.validate()?;
         self.triggers.insert(key, trigger);
         Ok(())
     }
@@ -905,6 +997,7 @@ impl<S: RunStore> Application<'_, S> {
             trace: Some(signal.context()),
             application: self.settings.application.clone(),
             caller: execution_caller.id.clone(),
+            request_locale: caller.locale.clone(),
             service_revision: receipt.service_pin.as_ref().map(|p| p.revision.clone()),
             conversation: conversation.clone(),
             addressed_agent: target.clone(),
@@ -1248,17 +1341,7 @@ impl<S: RunStore> Application<'_, S> {
                 } else {
                     c.history
                 };
-                history = items
-                    .into_iter()
-                    .filter(|item| match item {
-                        ConversationHistory::Message { message } => {
-                            message.target == key || message.author == key
-                        }
-                        ConversationHistory::Tool { agent, .. } => agent == key,
-                    })
-                    .rev()
-                    .take(policy.short_term_messages)
-                    .collect();
+                history = recent_history(items, key, policy.short_term_messages);
                 if policy.thread_scoped_history && context.explicit_reply {
                     // History is newest first. A linked surface, an unfinished turn or an
                     // unavailable record is a boundary, never a reason to use older facts.

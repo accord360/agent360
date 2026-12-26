@@ -1,42 +1,26 @@
-use crate::agent360_src::steps;
-use crate::constants::HR_FLOW;
+use crate::deployment::constants::HR_FLOW;
 use agent360_sdk::{Error, Result};
 
 /// Validate an incoming HR question before the configured generation step.
-#[agent360_sdk::workflow(name = HR_FLOW)]
-pub(crate) fn hr_flow(input: String) -> Result<String> {
+#[agent360_sdk::step(name = HR_FLOW)]
+pub(crate) fn validate_message(input: String) -> Result<String> {
     if input.trim().is_empty() {
         return Err(Error("a nonblank HR question is required".into()));
     }
     Ok(input)
 }
 
-use agent360_sdk::{Effect, Graph, WorkflowBuilder};
+use agent360_sdk::{Effect, WorkflowBuilder};
 
-pub(crate) fn workflow(reply: agent360_sdk::builtins::Reply) -> Result<Graph> {
-    WorkflowBuilder::new(HR_FLOW)
-        .version("3")
-        .then(hr_flow::step(Effect::Pure))
-        .then(steps::generate_response(crate::constants::HR))
-        .then(reply.text("reply"))
-        .max_steps(8)
-        .build()
-}
-
-pub(crate) fn generate() -> Result<Graph> {
-    WorkflowBuilder::new(HR_FLOW)
-        .version("3-generation")
-        .then(hr_flow::step(Effect::Pure))
-        .then(steps::generate_response(crate::constants::HR))
-        .max_steps(8)
-        .build()
-}
-
-pub(crate) fn previous() -> Result<Graph> {
-    WorkflowBuilder::new(HR_FLOW)
-        .version("2")
-        .then(hr_flow::step(Effect::Pure))
-        .then(steps::legacy_answer(crate::constants::HR))
-        .max_steps(8)
-        .build()
+#[agent360_sdk::workflow(name = HR_FLOW)]
+pub(crate) fn hr_flow() -> agent360_sdk::Workflow<String, agent360_sdk::messaging::Reply> {
+    agent360_sdk::Workflow::deferred(|b| {
+        WorkflowBuilder::new(HR_FLOW)
+            .version("4")
+            .then(validate_message::step(Effect::Pure))
+            .then(b.call_agent::<String, String>(crate::deployment::constants::HR)?)
+            .then(b.reply()?.text("reply"))
+            .max_steps(8)
+            .build()
+    })
 }

@@ -25,12 +25,15 @@ export const groupNames: Record<ProjectKind, string> = {
   workflow: "Workflows",
   step: "Steps",
   tool: "Tools",
-  surface: "Surfaces",
-  "memory-policy": "Memory policies",
-  "model-choice": "Model definitions",
+  surface: "Channels",
+  storage: "Application storage",
+  observability: "Observability",
+  "mcp-server": "MCP Servers",
+  "memory-policy": "Agent memory",
+  "model-choice": "Model profiles",
   table: "Data tables",
   workspace: "Workspaces",
-  sandbox: "Sandboxes",
+  sandbox: "Sandbox",
 };
 
 export function groupProject(

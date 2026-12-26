@@ -1,22 +1,11 @@
 //! Read-only continuations of a completed assessment. Match only the outer
 //! envelope selected by the host, never JSON embedded in a chat message.
 use crate::{
-    agent360_src::tools::LeadInput,
-    constants::{GTM, QUALIFY_LEAD},
+    agent360_src::tools::qualify_lead::LeadInput,
+    deployment::constants::{GTM, QUALIFY_LEAD},
 };
 use agent360_sdk::Invocation;
 use serde_json::Value;
-
-pub(crate) fn definition() -> agent360_sdk::ProjectResource {
-    agent360_sdk::ProjectResource::new(
-        "continuation",
-        "verified-follow-up",
-        agent360_sdk::project_source!("processors/verified_follow_up.rs"),
-        serde_json::json!({"type":"object"}),
-    )
-    .requires("tool", QUALIFY_LEAD)
-    .writer(agent360_sdk::SourceWriter::Rust)
-}
 
 #[derive(Clone, Copy)]
 enum Intent {

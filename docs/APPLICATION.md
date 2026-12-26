@@ -15,7 +15,7 @@ delivery and notification sinks with the corresponding builder methods.
 Use `.operator` for trusted run administration and `.run_timeout_ms` to change
 the default two-minute deadline. Use `.into_config()?` to attach custom executors.
 Keep transport credentials, signed callback verification, telemetry and scheduling
-in the launcher. The [GTM host](../apps/examples/gtm-agents/src/application.rs)
+in the launcher. The [GTM host](../apps/examples/gtm-agents/src/deployment/mod.rs)
 shows how to retain the existing bootstrap and attach built agents.
 
 ## Registry and launch internals
@@ -52,7 +52,7 @@ strategy. Owned `Arc` providers/tools can be shared; borrowed registration remai
 available. Workflow code and credentials are not loaded from database records.
 
 The [GTM project](../apps/examples/gtm-agents/src/agent360_src/project.rs)
-owns active registrations. The [host](../apps/examples/gtm-agents/src/application.rs)
+owns active registrations. The [host](../apps/examples/gtm-agents/src/deployment/mod.rs)
 binds providers, storage, identity, launch settings and recovery plans.
 Its [component tree](../apps/examples/gtm-agents/src/agent360_src/) groups
 agents, workflows, steps, tools and surfaces. Each agent selects its prompt
@@ -62,7 +62,7 @@ See [AUTHORING.md](AUTHORING.md) for function-attached attributes and the
 
 ### Standard startup
 
-The SDK exposes `Application::launch` as the process entry point. The
+Use `agent360_sdk::launch!();` or `agent360_sdk::launch!(deployment);` for an application with custom deployment inputs. The launcher calls `Application::launch`. The
 adapter bootstrap module resolves configuration, opens storage, creates the process
 runtime and wires the CLI or API adapters. An app supplies category collections,
 deployment intent and trusted identity policy in one `ApplicationDefinition`.

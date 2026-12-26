@@ -69,8 +69,36 @@ pub trait StateStore: Send + Sync {
     ) -> Result<u64>;
 }
 
+/// Ephemeral evidence about a single Call Agent attempt. The caller cannot
+/// supply this bit through the wire or a restored checkpoint.
+#[derive(Default, Debug)]
+pub struct ModelAttempt {
+    dispatched: std::sync::atomic::AtomicBool,
+    rejected: std::sync::atomic::AtomicBool,
+}
+impl ModelAttempt {
+    pub fn mark_dispatched(&self) {
+        self.dispatched
+            .store(true, std::sync::atomic::Ordering::Release)
+    }
+    pub fn reject_preflight(&self) {
+        self.rejected
+            .store(true, std::sync::atomic::Ordering::Release)
+    }
+    pub fn preflight_only(&self) -> bool {
+        self.rejected.load(std::sync::atomic::Ordering::Acquire)
+            && !self.dispatched.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Invocation {
+    /// Host-only, single-use evidence. Never rehydrate it from input or history.
+    #[serde(skip)]
+    pub review_evidence: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub model_attempt: Option<Arc<ModelAttempt>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placement_path: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +147,9 @@ pub struct Invocation {
     /// Live observer; deliberately excluded from persisted invocation state.
     #[serde(skip)]
     pub progress: Option<std::sync::Arc<dyn crate::ProgressSink>>,
+    /// A presentation hint for this request, never replayed as identity.
+    #[serde(skip)]
+    pub request_locale: Option<String>,
     #[serde(skip)]
     pub trace: Option<crate::telemetry::TraceContext>,
     #[serde(default)]
@@ -211,6 +242,18 @@ pub enum TaskOutcome {
     Failed { error: String, output: Value },
 }
 pub trait StepHost: Send + Sync {
+    fn allows_fact_tool(&self, _: &Invocation, _: &str, _: &str) -> bool {
+        false
+    }
+    fn invoke_fact_tool(&self, _: &Invocation, _: &crate::ToolRequest) -> Result<Value> {
+        Err(Error("memory tool unavailable".into()))
+    }
+    fn pin_review(&self, _: &Invocation, _: &Value) -> Result<()> {
+        Err(Error("verified input unavailable".into()))
+    }
+    fn review_result(&self, _: &Invocation, _: &Value) -> Result<Value> {
+        Err(Error("verified input unavailable".into()))
+    }
     fn read_skill(&self, _: &Invocation, _: &str, _: Option<&str>) -> Result<String> {
         Err(Error("skill unavailable".into()))
     }
@@ -232,6 +275,15 @@ pub trait StepHost: Send + Sync {
         _: Option<&crate::ModelResponse>,
     ) -> Result<Option<crate::ModelResponse>> {
         Ok(None)
+    }
+    /// Only a scoped durable host may retain completed results across a pause.
+    fn tool_result(
+        &self,
+        _: &Invocation,
+        _: &crate::ToolRequest,
+        _: Option<&Value>,
+    ) -> Result<Option<Value>> {
+        Err(Error("durable tool receipts unavailable".into()))
     }
     fn prior_tool(&self, _: &Invocation, _: &str) -> Result<Option<&dyn crate::Tool>> {
         Ok(None)
@@ -275,6 +327,21 @@ pub trait StepHost: Send + Sync {
 /// Explicitly trusted pure handler with no host, credentials, or invocation context.
 pub type IsolatedHandler = fn(Value) -> Result<Value>;
 pub trait GraphTask: Send + Sync + std::any::Any {
+    /// True only for a host-mediated generation operation with durable tool receipts.
+    fn tracks_model_attempt(&self) -> bool {
+        false
+    }
+    /// Durable bound on the number of true decisions from one Iterate guard.
+    fn repeat_limit(&self) -> Option<(&str, usize)> {
+        None
+    }
+    /// Only review consumers require a persisted producer reference before approval.
+    fn requires_review_proof(&self) -> bool {
+        false
+    }
+    fn retry_preflight(&self) -> bool {
+        false
+    }
     fn binding(&self) -> Option<&crate::composition::BindingContract> {
         None
     }

@@ -95,18 +95,24 @@ impl<S: RunStore> Application<'_, S> {
         &self,
         call: &ComponentCall,
         b: &agent360_core::composition::BindingContract,
+        release: &str,
     ) -> Result<()> {
         let ok = match call {
             ComponentCall::Workflow { key } => {
-                let g = self.workflow(key)?;
+                let g = self.workflow_at(key, release, false)?;
                 g.input.name == b.input && g.output.name == b.output
             }
             ComponentCall::Tool { key } => {
-                let t = self
-                    .settings
-                    .selected
-                    .bodies
-                    .get(key)
+                // Use the same release-scoped resolution order as dispatch. A prior tool
+                // must never satisfy a new project's dependency.
+                let selected = &self.settings.selected;
+                let prior = if release != self.settings.release {
+                    selected.prior_tools.get(&(release.to_owned(), key.clone()))
+                } else {
+                    None
+                };
+                let t = prior
+                    .or_else(|| selected.bodies.get(key))
                     .or_else(|| self.tools.get(key))
                     .ok_or_else(missing)?;
                 t.definition().input_schema == b.input_schema

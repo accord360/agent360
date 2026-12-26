@@ -223,7 +223,7 @@ export class Writer {
           ? planned(config.operation)
           : config.edits!;
         if (c.sources && !registry)
-          validateSource(c.sources, key, files, patches);
+          validateSource(c.sources, key, files, patches, context.pairs?.[key]);
         const edits = compare(files, patches).map(({ id, next }) => ({
           id,
           next,
@@ -240,7 +240,13 @@ export class Writer {
       check(draft && draft.base === base, 409);
       check(registry === !!draft.operation, 409);
       if (c.sources && !registry)
-        validateSource(c.sources, key, files, draft.edits);
+        validateSource(
+          c.sources,
+          key,
+          files,
+          draft.edits,
+          context.pairs?.[key],
+        );
       const diff = compare(files, draft.edits);
       const signature = hash([actor, scope, c.session, base, draft, diff]);
       for (const [id, p] of this.tickets)

@@ -1,18 +1,22 @@
-use super::{agents, models, tools};
-use agent360_sdk::prelude::*;
+use super::{
+    agents::{analyst::analyst, reader::reader},
+    model_profiles::offline::offline,
+    observability::local::local,
+    steps::format_total::format_total,
+    tools::double::double,
+    workflows::receipt::receipt,
+};
+use agent360_sdk::{Project, Result};
 
 pub fn project() -> Result<Project> {
-    Project::builder("starter", project_source!("project.rs"))
-        .model(
-            "offline",
-            models::offline::model(),
-            project_source!("models/offline.rs"),
-        )
-        .tool(
-            tools::double::double::register(),
-            project_source!("tools/double.rs"),
-        )
-        .agent(agents::analyst::agent())
-        .agent(agents::reader::agent())
-        .build()
+    agent360_sdk::project! { "starter";
+        observability(local);
+        model_profile(offline);
+        step(format_total);
+        workflow(receipt);
+        tool(double);
+        agent(analyst);
+        agent(reader);
+    }
+    .build()
 }

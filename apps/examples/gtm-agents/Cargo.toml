@@ -8,7 +8,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-dotenvy = "0.15.7"
 agent360-providers = { version = "0.1.0", path = "../../../packages/providers" }
 agent360-sdk.workspace = true
 serde.workspace = true
@@ -19,5 +18,4 @@ name = "gtm-agents"
 path = "src/main.rs"
 
 [build-dependencies]
-serde_json.workspace = true
-sha2 = "0.11"
+agent360-sdk-build = { path = "../../../packages/sdk-build" }

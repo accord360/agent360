@@ -306,6 +306,10 @@ function useWorkspace() {
     const url = new URL(location.href);
     const legacy = url.searchParams.get("component");
     const oldGroup = url.searchParams.get("category") ?? "";
+    if(legacy && cat.rights.full_catalog && cat.app.sources?.replacements?.[legacy]){
+        void go({to:"/workflows",search:{component:legacy},replace:true});
+        return true;
+    }
     if (
       ["reusable steps", "reusable-steps"].includes(oldGroup.toLowerCase()) ||
       (legacy?.startsWith("step/") && oldGroup !== "steps")
@@ -631,7 +635,7 @@ function useWorkspace() {
           href: address(group, selected, search),
           go: () => visitTab(c.kind === "workflow" ? "Graph" : "Settings"),
         },
-        { label: tab === "References" ? "Where used" : tab },
+        { label: tab === "References" ? "Where used" : tab==="Surfaces"?"Channels":tab },
       );
     }
   }

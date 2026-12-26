@@ -1,0 +1,61 @@
+.owner-context {
+  display: grid;
+  gap: 0.65rem;
+  padding: 1rem 1.2rem;
+  background: color-mix(in srgb, currentColor 3%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 0.7rem;
+  margin-block: 0.9rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.owner-context :is(h3, p, dl, dd) {
+  margin: 0;
+}
+.owner-context h3 {
+  font-size: 1rem;
+}
+.owner-context a {
+  display: inline-block;
+  text-underline-offset: 0.2em;
+  text-decoration: underline;
+}
+.owner-context a:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+.owner-context dl,
+.route-owners {
+  display: grid;
+  gap: 0.5rem;
+}
+.owner-context dl > div {
+  display: grid;
+  grid-template-columns: minmax(8rem, 25%) 1fr;
+  gap: 0.6rem;
+}
+.owner-context dt {
+  font-weight: 500;
+}
+.owner-context dd a {
+  margin-inline-start: 0.4rem;
+  font-size: 0.85rem;
+}
+.route-owners > div:last-child {
+  display: flex;
+  gap: 0.45rem 1rem;
+  flex-wrap: wrap;
+  font-size: 0.875rem;
+}
+@media (max-width: 640px) {
+  .owner-context dl > div {
+    grid-template-columns: 1fr;
+    gap: 0.1rem;
+  }
+  .owner-context {
+    padding: 0.8rem;
+  }
+  .owner-context a {
+    padding-block: 0.3rem;
+  }
+}

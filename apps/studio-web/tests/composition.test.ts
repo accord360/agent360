@@ -24,9 +24,9 @@ const entry = (key: string): Entry => ({
   },
 });
 test("pick only reusable logic, check required fields, aliases and locked schemas", () => {
-  const workflow = entry("workflow/qualify-lead");
+  const qualification = entry("tool/qualify_lead");
   const rows = [
-    workflow,
+    qualification,
     entry("agent/owner"),
     entry("route/private"),
     entry("trigger-preset/slack"),
@@ -34,17 +34,22 @@ test("pick only reusable logic, check required fields, aliases and locked schema
     entry("model/default"),
   ];
   expect(placementChoices(rows, "agent/owner", "qualification")).toEqual([
-    workflow,
+    qualification,
   ]);
+  expect(
+    placementChoices([qualification], "workflow/lead-intake", "qualification"),
+  ).toEqual([qualification]);
   const mapping = JSON.stringify({ company: "$.name" });
-  expect(placementProblem(workflow, "check", mapping, "")).toBe("");
+  expect(placementProblem(qualification, "check", mapping, "")).toBe("");
   for (const invalid of [
     "{}",
     '{"company":"eval()"}',
     '{"company":"$","principal":"$"}',
   ])
-    expect(placementProblem(workflow, "check", invalid, "")).toBeTruthy();
-  expect(placementProblem(workflow, "check", mapping, "{}")).toContain("fixed");
+    expect(placementProblem(qualification, "check", invalid, "")).toBeTruthy();
+  expect(placementProblem(qualification, "check", mapping, "{}")).toContain(
+    "fixed",
+  );
   expect(
     placementProblem(
       entry("agent/ask"),

@@ -23,6 +23,7 @@ pub struct ProjectMemory {
     history: usize,
     thread: bool,
     persistence: Option<LongTermMemory>,
+    pub(super) facts: Option<crate::knowledge::FactPolicy>,
     working: Option<crate::knowledge::WorkingPolicy>,
 }
 impl ProjectMemory {
@@ -33,6 +34,7 @@ impl ProjectMemory {
             history: 0,
             thread: false,
             persistence: None,
+            facts: None,
             working: None,
         }
     }
@@ -48,11 +50,28 @@ impl ProjectMemory {
         self.working = Some(policy);
         self
     }
+    pub fn facts(mut self, policy: crate::knowledge::FactPolicy) -> Self {
+        self.facts = Some(policy);
+        self
+    }
     pub fn persistent(mut self, policy: LongTermMemory) -> Self {
         self.persistence = Some(policy);
         self
     }
     pub(super) fn validate(&self, caps: StorageCapabilities) -> Result<()> {
+        if let Some(facts) = &self.facts {
+            facts.check()?;
+            if facts.memory != self.id
+                || self.persistence.is_some()
+                || self.working.is_some()
+                || !caps.memory
+            {
+                return Err(Error(format!(
+                    "memory/{}: incompatible fact policy or unavailable store",
+                    self.id
+                )));
+            }
+        }
         if let Some(policy) = &self.working {
             policy.validate()?;
             if !caps.memory {
@@ -78,11 +97,16 @@ impl ProjectMemory {
     pub(super) fn apply(&self, policy: &mut AgentPolicy) {
         policy.short_term_messages = self.history;
         policy.thread_scoped_history |= self.thread;
-        policy.execution.working = self.working.clone();
+        policy.execution.facts = self.facts.clone();
+        policy.execution.working = self
+            .facts
+            .as_ref()
+            .map(|p| p.working.clone())
+            .or_else(|| self.working.clone());
         policy.long_term = self.persistence.clone();
     }
     pub(super) fn schema(&self) -> Value {
-        json!({"type":"object","properties":{
+        let mut schema = json!({"type":"object","properties":{
             "working_retention_seconds":{"const":self.working.as_ref().map(|p|p.retention_seconds)},
             "semantic_limit":{"const":self.working.as_ref().and_then(|p|p.semantic.as_ref().map(|s|s.limit))},
             "history":{"const": self.history},"thread_scoped":{"const":self.thread},
@@ -90,6 +114,10 @@ impl ProjectMemory {
             "retention_seconds":{"const":self.persistence.as_ref().map(|p|p.retention_seconds)},
             "max_entries":{"const":self.persistence.as_ref().map(|p|p.max_entries)},
             "retrieve_limit":{"const":self.persistence.as_ref().map(|p|p.retrieve_limit)}
-        }})
+        }});
+        if let Some(p) = &self.facts {
+            schema["properties"]["memory_tools"] = json!({"const":p.descriptor()});
+        }
+        schema
     }
 }

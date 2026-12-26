@@ -562,7 +562,7 @@ async fn detail<S: RunStore + 'static>(
                         .map(|(to,label)| json!({"to":to,"label":label})).collect()
                 } else { edges };
                 let iteration=if let agent360_application::Transition::ForEach(plan)=&node.next{Some(json!({"items":plan.items,"concurrency":plan.concurrency,"collect_errors":plan.collect_errors}))}else{None};
-                nodes.push(json!({"builtin":agent360_application::messaging::builtin(node).is_some()||agent360_application::control(node).is_some(),"iteration":iteration,"id":node.id,"key":step,"targets":targets,"mode":mode,"edges":edges,"join":merge,"approval":node.reviewer.is_some()}));
+                nodes.push(json!({"builtin":agent360_application::messaging::builtin(node).is_some()||agent360_application::control(node).is_some(),"effect":node.effect,"reply":agent360_application::messaging::builtin(node).is_some_and(|t|t.kind.reply()),"iteration":iteration,"id":node.id,"key":step,"targets":targets,"mode":mode,"edges":edges,"join":merge,"approval":node.reviewer.is_some()}));
             }
             let mut entries=vec![];
             for (key,route) in &s.components{

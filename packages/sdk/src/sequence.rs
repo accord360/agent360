@@ -1,5 +1,7 @@
 //! Typed sequential composition over the existing durable graph.
 use crate::*;
+mod controls;
+pub use controls::{Branch, Each, Indexed, ItemOutcome, map};
 use serde::de::DeserializeOwned;
 use std::{marker::PhantomData, sync::Arc};
 
@@ -7,6 +9,17 @@ use std::{marker::PhantomData, sync::Arc};
 pub struct TypedStep<I, O> {
     node: Node,
     signature: PhantomData<fn(I) -> O>,
+}
+impl TypedStep<String, String> {
+    /// Accept a typed tool receipt through an immediately preceding lossless formatter.
+    pub fn verified_from<T: 'static>(mut self, source: &str, tool: &str) -> Self {
+        self.node.task = agent360_application::review_step::<T>(
+            self.node.task,
+            source,
+            ComponentCall::Tool { key: tool.into() },
+        );
+        self
+    }
 }
 impl<I, O> TypedStep<I, O> {
     #[doc(hidden)]
@@ -25,7 +38,9 @@ impl<I, O> TypedStep<I, O> {
     }
     /// Share a library identity across workflows without merging their bindings.
     pub fn definition(mut self, id: impl Into<String>) -> Self {
-        if agent360_application::messaging::builtin(&self.node).is_some() {
+        if self.node.task.tracks_model_attempt()
+            || agent360_application::messaging::builtin(&self.node).is_some()
+        {
             // Built-ins have fixed identity. Reject attempts to hide them behind project definitions during assembly.
             self.node.version.clear();
             return self;
