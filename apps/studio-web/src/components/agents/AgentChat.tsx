@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Textarea } from "@accord360/ui";
 import { Plus, ArrowUp, MessageSquare, Bot } from "lucide-react";
 import { Presentation } from "./ReactChat";
-import { api } from "../../api";
+import { published } from "../../api/playground";
 
 type Turn = {
   text: string;
@@ -16,11 +16,13 @@ export function AgentChat({
   displayName,
   model,
   visible,
+  enabled,
 }: {
   agent: string;
   displayName: string;
   model?: string | null;
   visible: boolean;
+  enabled: boolean;
 }) {
   const [thread, setThread] = useState(() => crypto.randomUUID());
   const [messages, setMessages] = useState<Turn[]>([]);
@@ -36,14 +38,25 @@ export function AgentChat({
   async function send(retry?: Turn) {
     const turn = retry ?? { text: input.trim(), event: crypto.randomUUID() };
     if (pending || !turn.text) return;
+    if (
+      !enabled ||
+      !confirm(
+        "Send to " +
+          displayName +
+          " using the published configuration? Live tools, memory writes, paid inference and deliveries can occur.",
+      )
+    )
+      return;
     const previous = retry ? messages.slice(0, -1) : messages;
     setPending(true);
     setMessages([...previous, { ...turn, error: undefined }]);
     if (!retry) setInput("");
     try {
-      const reply = await api<Reply>({
-        action: "playground",
-        config: { agent, thread, event: turn.event, text: turn.text },
+      const reply = await published<Reply>("playground", {
+        agent,
+        thread,
+        event: turn.event,
+        text: turn.text,
       });
       const answer =
         typeof reply.content === "string" ? (
@@ -54,10 +67,13 @@ export function AgentChat({
           <Presentation
             value={reply.content}
             onAction={async (token) => {
-              await api({
-                action: "message-action",
-                config: { token, thread },
-              });
+              if (
+                enabled &&
+                confirm(
+                  "Confirm this live action? External effects and deliveries can occur.",
+                )
+              )
+                await published("message-action", { token, thread });
             }}
           />
         );
@@ -75,12 +91,16 @@ export function AgentChat({
       setPending(false);
     }
   }
+  if (!enabled)
+    return visible ? (
+      <p role="alert">Live confirmation is unavailable. Upgrade the harness.</p>
+    ) : null;
   return (
     <div className="agent-chat" hidden={!visible}>
       <div className="chat-tools">
         <small>
           {model?.startsWith("fixture/")
-            ? "Offline fixture · " + model + " · No live LLM"
+            ? "Published · " + model + " · Real tools and memory"
             : (model || "Published configuration") +
               " · Tools can have real effects."}
         </small>

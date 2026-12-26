@@ -152,6 +152,7 @@ export function LocalEditor({
   dirty,
   refresh,
   visual = false,
+  suggestion,
 }: {
   owner: string;
   context: Checkout;
@@ -159,6 +160,7 @@ export function LocalEditor({
   dirty: (b: boolean) => void;
   refresh: () => Promise<void>;
   visual?: boolean;
+  suggestion?: string;
 }) {
   const [state, set] = useState<LocalResult>();
   const [invalid, setInvalid] = useState(false);
@@ -372,12 +374,32 @@ export function LocalEditor({
                 ) : value === null && patch ? (
                   <p>Removal proposed</p>
                 ) : visual && file.path.endsWith(".md") ? (
-                  <Instructions
-                    value={value ?? ""}
-                    change={(next) => update(file.id, next)}
-                    editable={context.writable}
-                    busy={!writable}
-                  />
+                  <>
+                    {suggestion &&
+                      writable &&
+                      !stale &&
+                      suggestion !== value && (
+                        <Button
+                          onClick={() => {
+                            if (
+                              !patch ||
+                              confirm(
+                                "Replace the current editor text with your tested instructions?",
+                              )
+                            )
+                              update(file.id, suggestion);
+                          }}
+                        >
+                          Use tested instructions
+                        </Button>
+                      )}
+                    <Instructions
+                      value={value ?? ""}
+                      change={(next) => update(file.id, next)}
+                      editable={context.writable}
+                      busy={!writable}
+                    />
+                  </>
                 ) : (
                   <Textarea
                     aria-label={"Source · " + file.path}

@@ -31,3 +31,18 @@ pub(crate) fn examples() -> std::collections::BTreeMap<String, serde_json::Value
     .map(|(k, v)| (k.into(), v))
     .collect()
 }
+
+/// Inert, synthetic diagnostic for the Studio comparison walkthrough.
+pub(crate) fn qualification() -> agent360_sdk::playground::Scenario {
+    agent360_sdk::playground::Scenario {
+        first: "Qualify Northwind Demo for 12 seats at USD 600 monthly.".into(),
+        follow_up: "What is the next step?".into(),
+        instruction: "Reuse the verified seat count".into(),
+        tool: crate::constants::QUALIFY_LEAD.into(),
+        arguments: serde_json::json!({"company":"Northwind Demo","seats":12,"monthly_budget_usd":600}),
+        result: serde_json::json!({"company":"Northwind Demo","seats":12,"monthly_budget_usd":600,"qualified":true}),
+        initial: "Northwind Demo qualifies in this fixture. 12 seats · USD 600 monthly.".into(),
+        regression: "How many seats do you need?".into(),
+        correction: "Using the verified 12 seats, prepare an internal demo agenda.".into(),
+    }
+}

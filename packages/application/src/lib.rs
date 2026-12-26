@@ -93,3 +93,4 @@ pub mod delegation;
 pub mod releases;
 
 pub mod operator;
+pub mod playground;

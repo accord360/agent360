@@ -1,5 +1,7 @@
 use super::*;
+mod playground;
 use axum::{http::header, routing::get};
+pub(super) use playground::Tests;
 
 /// Implementations establish authorization independently of chat authentication.
 #[derive(Clone)]
@@ -83,6 +85,11 @@ pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
         .route("/v1/admin/step-test", post(test_step::<S>))
         .route("/v1/admin/message-preview", post(message_preview::<S>))
         .route("/v1/admin/message-action", post(playground_action::<S>))
+        .route("/v1/admin/agent-tests", post(playground::handle::<S>))
+        .route(
+            "/v1/admin/agent-tests/stream",
+            post(playground::events::<S>),
+        )
         .route("/v1/admin/playground", post(playground::<S>))
         .route("/v1/admin/capabilities", get(capabilities::<S>))
         .route(
@@ -149,7 +156,8 @@ async fn query<T: Serialize + Send + 'static>(
                 ApiError(StatusCode::UNPROCESSABLE_ENTITY, e)
             }
             "catalog generation conflict" => ApiError(StatusCode::CONFLICT, e),
-            "component test failed"
+            "invalid agent test"
+            | "component test failed"
             | "invalid isolated step input or output"
             | "configuration violates developer schema" => {
                 ApiError(StatusCode::UNPROCESSABLE_ENTITY, e)
@@ -171,7 +179,7 @@ async fn capabilities<S: RunStore + 'static>(
     let linked_project = linked() || state.app.git_linked();
     let durable = !linked_project && state.app.supports_publication();
     Ok(Json(
-        json!({"version":"v1","reviewed_deployment":a.publish&&a.components.is_none()&&state.app.deployment_enabled(),"viewer":a.caller.id(),"read":true,"edit":durable&&a.edit,"preview":durable&&a.preview,"publish":durable&&a.publish,"traces":a.traces && a.components.is_none(),"execute":a.execute,"managed":false,"source_sync":false,"linked":linked_project,"source_author":linked_project && a.edit && a.preview && a.components.is_none(),"full_catalog":a.components.is_none()}),
+        json!({"version":"v1","agent_tests":a.execute&&a.preview&&a.components.is_none(),"live_confirmation":true,"reviewed_deployment":a.publish&&a.components.is_none()&&state.app.deployment_enabled(),"viewer":a.caller.id(),"read":true,"edit":durable&&a.edit,"preview":durable&&a.preview,"publish":durable&&a.publish,"traces":a.traces && a.components.is_none(),"execute":a.execute,"managed":false,"source_sync":false,"linked":linked_project,"source_author":linked_project && a.edit && a.preview && a.components.is_none(),"full_catalog":a.components.is_none()}),
     ))
 }
 async fn deployment<S: RunStore + 'static>(
@@ -362,7 +370,7 @@ struct StepTest {
     id: String,
     input: Value,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct ComponentTest {
     key: String,
@@ -377,6 +385,9 @@ async fn test_component<S: RunStore + 'static>(
     let a = access(&state, &headers)?;
     if !a.execute || a.components.is_some() || state.app.studio_test_input(&test.key).is_none() {
         return Err(forbidden());
+    }
+    if !test.key.starts_with("workflow/") {
+        playground::verify_live(&state, &headers, &a, "component-test", json!(test))?;
     }
     query(move || {
         if test.input.to_string().len() > 16384 {
@@ -907,7 +918,7 @@ async fn trace<S: RunStore + 'static>(
     }
     Ok(Json(data))
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Turn {
     agent: String,
@@ -940,6 +951,7 @@ async fn playground_action<S: RunStore + 'static>(
     if !a.execute || a.components.is_some() {
         return Err(forbidden());
     }
+    playground::verify_live(&state, &headers, &a, "message-action", json!(action))?;
     query(move || {
         state.app.message_action(
             &a.caller,
@@ -969,6 +981,7 @@ async fn playground<S: RunStore + 'static>(
             Error("empty playground turn".into()),
         ));
     }
+    playground::verify_live(&state, &headers, &a, "playground", json!(turn))?;
     query(move || {
         let result = state.app.dispatch(
             IncomingEvent {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Detail, type Rights } from "../../api";
+import { agentTests } from "../../api/playground";
 import { TestPanel } from "./TestPanel";
 import { StepTest } from "../workflows/StepTest";
 export function ComponentTest({
@@ -35,11 +36,13 @@ export function ComponentTest({
       sample = d.test_input;
     const disabledReason = !rights.execute
       ? "Execute permission required."
-      : sample == null
-        ? type === "workflow"
-          ? "Only approved pure workflows without approvals or external calls can run here."
-          : "This component is not enabled for isolated testing or your access is limited."
-        : undefined;
+      : type !== "workflow" && !rights.live_confirmation
+        ? "A compatible harness with live confirmation is required."
+        : sample == null
+          ? type === "workflow"
+            ? "Only approved pure workflows without approvals or external calls can run here."
+            : "This component is not enabled for isolated testing or your access is limited."
+          : undefined;
     return (
       <TestPanel
         kind={type}
@@ -49,16 +52,36 @@ export function ComponentTest({
             ? sample
             : JSON.stringify(sample ?? {}, null, 2)
         }
-        onRun={async (input) =>
-          (
+        onRun={async (input) => {
+          const body = { key: type + "/" + id, base: d.generation, input };
+          let ticket: string | undefined;
+          if (type !== "workflow") {
+            if (
+              !confirm(
+                "Run published " +
+                  body.key +
+                  "? This may call a real provider, incur charges or execute real tools. Use the agent Playground for an isolated test.",
+              )
+            )
+              throw Error("Cancelled before execution.");
+            ticket = (
+              await agentTests<{ proof: string }>({
+                op: "live",
+                kind: "component-test",
+                body,
+              })
+            ).proof;
+          }
+          return (
             await api<{ output: unknown }>({
               action: "test-component",
-              key: type + "/" + id,
-              base: d.generation,
+              key: body.key,
+              base: body.base,
               config: { input },
+              ticket,
             })
-          ).output
-        }
+          ).output;
+        }}
       />
     );
   }

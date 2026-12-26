@@ -20,7 +20,8 @@ import {
 } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { api } from "../api";
-import { sections } from "../navigation";
+import { sections, workflowViews } from "../navigation";
+import { Playground } from "./agents/Playground";
 import { AgentChat } from "./agents/AgentChat";
 import { AgentModel } from "./agents/AgentSettings";
 import { AgentTools } from "./agents/AgentTools";
@@ -99,6 +100,20 @@ export function CatalogPage() {
     visitTab,
     catalog,
   } = useSession().editor;
+  if (tab === "Playground" && c?.kind === "agent")
+    return (
+      <Playground
+        key={JSON.stringify([
+          app.workspace,
+          app.server,
+          app.application,
+          rights.viewer,
+          c.id,
+        ])}
+        agent={c.id}
+        name={displayName}
+      />
+    );
   const promptKey = prompt && "prompt/" + prompt.component.id;
   const sourceKeys = [
     selected,
@@ -127,6 +142,23 @@ export function CatalogPage() {
         selected && tab === "Chat" ? "workbench chatting" : "workbench"
       }
     >
+      {!selected &&
+        workflowViews.some((view) => view.path === sections[group]) && (
+          <nav aria-label="Workflow library" className="workflow-library">
+            {workflowViews.map((view) => (
+              <Link
+                key={view.path}
+                to={view.path}
+                search={{}}
+                aria-current={
+                  sections[group] === view.path ? "page" : undefined
+                }
+              >
+                {view.title}
+              </Link>
+            ))}
+          </nav>
+        )}
       <div className="section-title">
         {selected ? (
           <Button
@@ -146,16 +178,23 @@ export function CatalogPage() {
         )}
         <small>Generation {app.generation}</small>
       </div>
-      <Repository
-        rights={rights}
-        app={app}
-        selected={editingPrompt ? promptKey : selected}
-      />
+      {selected && tab !== "Playground" && tab !== "Chat" && (
+        <Repository
+          rights={rights}
+          app={app}
+          selected={editingPrompt ? promptKey : selected}
+        />
+      )}
       {error && <div role="alert">{error}</div>}
       {notice && <p role="status">{notice}</p>}
       <div>
         {!selected ? (
           <Collection
+            playground={
+              rights.execute
+                ? (key) => navigate(0, key, search, false, true)
+                : undefined
+            }
             catalog={components}
             createTrigger={
               selectedGroup.title === "Triggers" &&
@@ -258,7 +297,7 @@ export function CatalogPage() {
                       ...(c.kind === "agent" &&
                       c.config.internal !== true &&
                       rights.execute
-                        ? ["Chat"]
+                        ? ["Playground", "Chat"]
                         : []),
                       ...(prompt ? ["Instructions"] : []),
                       ...(c.kind === "agent" ? ["Tools", "Surfaces"] : []),
@@ -283,7 +322,7 @@ export function CatalogPage() {
                   {t === "Tools" && <Wrench size={14} />}
                   {t === "Surfaces" && <Radio size={14} />}
                   {t === "References" && <Network size={14} />}
-                  {t}
+                  {t === "Chat" ? "Live chat" : t}
                 </RegistryButton>
               ))}
             </div>
@@ -295,6 +334,7 @@ export function CatalogPage() {
                   agent={c.id}
                   model={detail.model}
                   displayName={displayName}
+                  enabled={!!rights.live_confirmation}
                   visible={tab === "Chat"}
                 />
               )}
@@ -748,6 +788,9 @@ export function CatalogPage() {
                 key={promptKey}
                 owner={promptKey}
                 visual
+                suggestion={
+                  otherDirty || dirty ? String(draft.text ?? "") : undefined
+                }
                 context={rights.checkout}
                 effective={String(prompt?.component.config.text ?? "")}
                 dirty={setSourceDirty}

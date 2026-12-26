@@ -83,7 +83,9 @@ test("schedule zones default to UTC and preserve saved aliases", () => {
   expect(plan.zone).toBe("UTC");
   const offered = ["Europe/Paris", "UTC", "America/New_York", "Europe/Paris"];
   expect(timeZoneOptions(plan.zone, offered).values).toEqual([
-    "UTC", "America/New_York", "Europe/Paris",
+    "UTC",
+    "America/New_York",
+    "Europe/Paris",
   ]);
   expect(timeZoneOptions("US/Eastern", offered).values).toContain("US/Eastern");
   expect(timeZoneOptions("US/Eastern", [])).toEqual({
@@ -94,4 +96,12 @@ test("schedule zones default to UTC and preserve saved aliases", () => {
   expect(timeZoneOptions("bad/zone", offered).values).toContain("bad/zone");
   expect(validate({ ...plan, zone: "bad/zone" })).toContain("valid IANA");
   expect(validate({ ...plan, zone: "America/New_York" })).toBe("");
+});
+
+import { workflowViews } from "../src/navigation";
+test("trigger plans belong to a separate workflow destination", () => {
+  expect(
+    workflowViews.filter((v) => v.path === "/triggers").map((v) => v.title),
+  ).toEqual(["Triggers"]);
+  expect(initial("webhook", "/new")).toHaveProperty("path", "/new");
 });

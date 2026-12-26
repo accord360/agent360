@@ -62,3 +62,11 @@ test("SDK identity includes origin and version and supports old catalogs", () =>
   expect(stepLibrary([sdk])).toHaveLength(1);
   expect(stepLibrary([{ ...sdk, version: "2" }, def])).toHaveLength(2);
 });
+
+import { workflowViews } from "../src/navigation";
+test("step definitions remain discoverable in Workflows", () => {
+  expect(workflowViews.find((v) => v.title === "Steps")?.path).toBe("/steps");
+  const a = registration("a", "check", "shared"),
+    b = registration("b", "check", "shared", "2");
+  expect(stepLibrary([a, b])).toHaveLength(2);
+});

@@ -49,6 +49,7 @@ import { Appearance } from "./Appearance";
 import { label } from "./Collection";
 import { Dashboard } from "./Dashboard";
 import { ManagedStudio, type Discovery } from "./ManagedStudio";
+import { TestRun } from "./agents/ReplyEvidence";
 import { Runs } from "./runs/Runs";
 import { Breadcrumbs, type Crumb } from "./shared/Breadcrumbs";
 import { RegistryChoice } from "./shared/RegistryChoice";
@@ -133,6 +134,8 @@ function selectedTab(
     detail.component.kind === "agent"
   )
     return "Chat";
+  if (tab === "playground" && detail.component.kind === "agent")
+    return "Playground";
   if (tab === "tools" && detail.component.kind === "agent") return "Tools";
   if (tab === "surfaces" && detail.component.kind === "agent")
     return "Surfaces";
@@ -532,7 +535,7 @@ function useWorkspace() {
         component: key || undefined,
         q: q || undefined,
         step,
-        tab: chat ? "chat" : undefined,
+        tab: chat ? "playground" : undefined,
       },
       replace,
     });
@@ -605,7 +608,7 @@ function useWorkspace() {
         { label: traceTab },
       );
   } else if (browser) {
-    path.push({ label: "Components" });
+    path.push({ label: "Project" }, { label: "Advanced" });
   } else if (!dashboard) {
     path.push({
       label: selectedGroup.title,
@@ -730,33 +733,39 @@ function useWorkspace() {
                 Runs &amp; traces
               </a>
             )}
-            {catalog?.project && (
-              <Link to="/components" search={{}} className="nav">
-                <Boxes size={17} />
-                Components
-              </Link>
+            {groups.map(
+              ({ title, icon: Icon }, i) =>
+                [0, 1, 5].includes(i) && (
+                  <a
+                    key={title}
+                    href={address(i)}
+                    className="nav"
+                    aria-current={
+                      !showRuns &&
+                      !dashboard &&
+                      !browser &&
+                      (i === group || (i === 1 && group >= 2 && group <= 4))
+                        ? "page"
+                        : undefined
+                    }
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate(i);
+                    }}
+                  >
+                    <Icon size={17} />
+                    {title}
+                  </a>
+                ),
             )}
-            <h3>{catalog?.project ? "Editors" : "Components"}</h3>
-            {groups.map(({ title, icon: Icon }, i) => (
-              <a
-                key={title}
-                href={address(i)}
-                className="nav"
-                aria-current={
-                  !showRuns && !dashboard && !browser && i === group
-                    ? "page"
-                    : undefined
-                }
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate(i);
-                }}
-              >
-                <Icon size={17} />
-                {title}
-                <small>{items(i).length}</small>
-              </a>
-            ))}
+            {(catalog?.project || rights.reviewed_deployment) && (
+              <>
+                <h3>Project</h3>
+                <Link to="/components" search={{}} className="nav">
+                  <Boxes size={17} /> Advanced
+                </Link>
+              </>
+            )}
           </>
         }
       >
@@ -767,6 +776,8 @@ function useWorkspace() {
   return {
     shell,
     editor: {
+      query,
+      setInstructions,
       unsaved,
       app,
       rights,
@@ -861,6 +872,8 @@ export function RunsPage() {
   const { rights, initialRun, traceTab, runView, setTraceTitle } =
     useSession().runs;
   if (!rights.traces) return <p role="alert">Trace access is required.</p>;
+  if (initialRun?.startsWith("test-"))
+    return <TestRun id={initialRun.slice(5)} />;
   return (
     <Runs
       rights={rights}

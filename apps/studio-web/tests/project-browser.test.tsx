@@ -262,3 +262,38 @@ test("table review lists references and consumers without querying rows", () => 
   ])
     expect(html).toContain(key);
 });
+
+import { Dashboard } from "../src/components/Dashboard";
+import type { App, Rights } from "../src/api";
+test("everyday GTM home leaves technical definitions in Advanced", () => {
+  const items = [
+    "agent/gtm",
+    "memory-policy/gtm-memory",
+    "memory-policy/hr",
+    "model-definition/flash",
+    "continuation/one",
+  ].map((key) => ({
+    key,
+    id: key.split("/")[1],
+    kind: key.split("/")[0],
+    path: "src/agent360_src/file.rs",
+  }));
+  const html = renderToStaticMarkup(
+    <Dashboard
+      app={{ application: "GTM" } as App}
+      rights={{} as Rights}
+      items={items}
+      inspect={() => {}}
+      browse={() => {}}
+      open={() => {}}
+    />,
+  );
+  expect(html).toContain("Agents");
+  expect(html).not.toMatch(
+    /Components|Continuation|Memory policies|Model definitions|agent360_src|Git revision|agent\/gtm|memory-policy/i,
+  );
+});
+test("legacy selections survive typed navigation without importing other fields", () => {
+  const q = { component: "step/one", step: "first", tab: "graph", q: "find" };
+  expect(studioSearch({ ...q, secret: "omit" })).toEqual(q);
+});

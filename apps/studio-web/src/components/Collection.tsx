@@ -69,8 +69,20 @@ export function label(id: string) {
   return id;
 }
 
+export function friendlyName(id: string) {
+  return label(id)
+    .split(/[-_ ]+/)
+    .map((word) =>
+      /^(gtm|hr|api|crm|usd)$/i.test(word)
+        ? word.toUpperCase()
+        : word.charAt(0).toUpperCase() + word.slice(1),
+    )
+    .join(" ");
+}
+
 type Props = {
   catalog: Item[];
+  playground?: (key: string) => void;
   allowed: boolean;
   createTrigger?: () => void;
   title: string;
@@ -85,6 +97,7 @@ type Props = {
 export function Collection({
   catalog,
   allowed,
+  playground,
   createTrigger,
   title,
   icon: Icon,
@@ -263,34 +276,45 @@ export function Collection({
       <div className={grid ? "collection cards" : "collection rows"}>
         {results.map((i) => {
           return (
-            <a
-              key={i.key}
-              className="panel"
-              href={href(i.key)}
-              onClick={(e) => {
-                if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-                e.preventDefault();
-                select(i.key);
-              }}
-            >
-              {i.builtin ? (
-                <BuiltinIcon definition={i.builtin} />
-              ) : (
-                <KindIcon kind={i.kind} fallback={Icon} />
-              )}
-              <span className="component-name">
+            <div className="collection-entry" key={i.key}>
+              <a
+                className="panel"
+                href={href(i.key)}
+                onClick={(e) => {
+                  if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+                  e.preventDefault();
+                  select(i.key);
+                }}
+              >
                 {i.builtin ? (
-                  <span className="step-name">
-                    {i.name}
-                    <BuiltinBadge />
-                  </span>
+                  <BuiltinIcon definition={i.builtin} />
                 ) : (
-                  i.name || label(i.id)
+                  <KindIcon kind={i.kind} fallback={Icon} />
                 )}
-                <small>{i.caption ?? (i.name ? i.id : i.kind)}</small>
-              </span>
-              <ChevronRight size={16} />
-            </a>
+                <span className="component-name">
+                  {i.builtin ? (
+                    <span className="step-name">
+                      {i.name}
+                      <BuiltinBadge />
+                    </span>
+                  ) : (
+                    i.name || friendlyName(i.id)
+                  )}
+                  <small>{i.caption ?? label(i.kind)}</small>
+                </span>
+                <ChevronRight size={16} />
+              </a>
+              {playground && i.kind === "agent" && !i.internal && (
+                <RegistryButton
+                  size="sm"
+                  variant="secondary"
+                  aria-label={"Open playground for " + (i.name || i.id)}
+                  onClick={() => playground(i.key)}
+                >
+                  Playground
+                </RegistryButton>
+              )}
+            </div>
           );
         })}
       </div>
