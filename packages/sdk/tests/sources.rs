@@ -52,31 +52,10 @@ fn checkout() -> std::path::PathBuf {
     let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
         "agent360-connect-{}-{}",
         std::process::id(),
-        unix_time_ms()
+        nonce().unwrap()
     ));
     std::fs::create_dir(&path).unwrap();
     path
-}
-fn git(path: &std::path::Path, args: &[&str]) {
-    assert!(
-        std::process::Command::new("git")
-            .current_dir(path)
-            .args([
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "core.hooksPath=/dev/null"
-            ])
-            .args(args)
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
 }
 #[test]
 fn local_read_only_detached_and_unborn() -> Reply<()> {
@@ -245,58 +224,6 @@ fn durable_revalidation_switch_and_disconnect() -> Reply<()> {
     );
     std::fs::remove_dir_all(dir).unwrap();
     Ok(())
-}
-fn commit_fixture(
-    path: &std::path::Path,
-    assets: &std::collections::BTreeMap<String, Vec<u8>>,
-) -> String {
-    for (n, bytes) in assets {
-        let p = path.join(n);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, bytes).unwrap();
-    }
-    git(path, &["init", "-b", "main"]);
-    git(path, &["add", "."]);
-    git(path, &["commit", "-m", "fixture"]);
-    let output = std::process::Command::new("git")
-        .current_dir(path)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .unwrap();
-    String::from_utf8(output.stdout).unwrap().trim().into()
-}
-fn attest(
-    g: &Grant,
-    kind: &str,
-    pin: &str,
-    files: &std::collections::BTreeMap<String, Vec<u8>>,
-) -> Vec<Allow> {
-    use sha2::{Digest, Sha256};
-    let mut policy = allowed(g);
-    for a in &mut policy {
-        let digest = |p: &str| {
-            use std::fmt::Write;
-            let mut out = String::new();
-            for byte in Sha256::digest(&files[&format!("{}/{p}", a.project.root)]) {
-                write!(out, "{byte:02x}").unwrap()
-            }
-            out
-        };
-        a.evidence = Some(Evidence {
-            identity: Identity {
-                tenant: g.tenant.clone(),
-                provider: kind.into(),
-                instance: g.instance.clone(),
-                installation: g.installation.clone(),
-                repository: a.repository.clone(),
-                project: a.project.clone(),
-            },
-            commit: ObjectId(pin.into()),
-            entry_digest: digest("src/agent360_src/project.rs"),
-            index_digest: digest("studio.bindings.json"),
-        });
-    }
-    policy
 }
 #[test]
 fn same_inventory_and_provenance_for_every_source() -> Reply<()> {

@@ -23,6 +23,14 @@ struct Settings {
     grant: Grant,
     projects: Vec<Allow>,
     adapter: Adapter,
+    review: Option<ReviewConfig>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewConfig {
+    policy: ReviewPolicy,
+    token_env: Option<String>,
+    expires_ms: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
@@ -43,11 +51,42 @@ fn admin() -> Reply<SourceHost> {
     for item in cfg.installations {
         let g = item.grant;
         match item.adapter {
-            Adapter::Local { root } => host.register(g, item.projects, Local::open(&root)?)?,
+            Adapter::Local { root } => {
+                let instance = g.instance.clone();
+                host.register(g, item.projects, Local::open(&root)?)?;
+                if let Some(review) = item.review {
+                    check(
+                        review.policy.hosting == Hosting::Local
+                            && review.policy.scope.instance == instance
+                            && review.token_env.is_none()
+                            && review.expires_ms.is_none(),
+                    )?;
+                    host.enable_reviews(review.policy)?;
+                }
+            }
             Adapter::Hosted { cloud, token_env } => {
                 check(token_env.starts_with("AGENT360_SOURCE_PROVIDER_"))?;
                 let p = Hosted::new(cloud, g.installation.clone(), var(&token_env)?)?;
-                host.register(g, item.projects, p)?
+                if let Some(review) = item.review {
+                    let write_env = review.token_env.ok_or(Failure::Denied)?;
+                    check(
+                        write_env.starts_with("AGENT360_SOURCE_PROVIDER_")
+                            && token_env != write_env
+                            && review.policy.scope.instance == g.instance,
+                    )?;
+                    let token = var(&write_env)?;
+                    check(token != var(&token_env)?)?;
+                    let client = CloudReviews::new(
+                        cloud,
+                        review.policy.scope.clone(),
+                        token,
+                        review.expires_ms.ok_or(Failure::Denied)?,
+                    )?;
+                    host.register(g, item.projects, WithReviews(p, client))?;
+                    host.enable_reviews(review.policy)?;
+                } else {
+                    host.register(g, item.projects, p)?
+                }
             }
         }
     }
@@ -74,7 +113,7 @@ fn dispatch(p: Packet, build: impl FnOnce() -> Reply<SourceHost>) -> Reply<Value
 /// Public entry point for an independently compiled connector executable.
 pub fn serve_one(build: impl FnOnce() -> Reply<SourceHost>) {
     let packet =
-        serde_json::from_reader(std::io::stdin().take(16384)).map_err(|_| Failure::Invalid);
+        serde_json::from_reader(std::io::stdin().take(524289)).map_err(|_| Failure::Invalid);
     let result = packet
         .and_then(|p| dispatch(p, build))
         .unwrap_or_else(|e| json!({"error":e}));

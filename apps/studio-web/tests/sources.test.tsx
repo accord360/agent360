@@ -213,3 +213,130 @@ test.skipIf(!cli || !fixture)(
   },
   60000,
 );
+import {
+  RevisionSummary,
+  ReviewDiff,
+} from "../src/components/project/GitReview";
+
+test("review revisions and source changes are shown independently and escaped", () => {
+  const proposed = "a".repeat(40),
+    merged = "b".repeat(40),
+    deployed = "c".repeat(40);
+  const html = renderToStaticMarkup(
+    <RevisionSummary
+      deployed={deployed}
+      record={{
+        head: proposed,
+        id: "123",
+        branch: "branch",
+        base: "d".repeat(40),
+        remote: { id: "42", head: proposed, state: "merged", merged },
+      }}
+    />,
+  );
+  for (const s of [
+    "Proposed",
+    proposed,
+    "Merged",
+    merged,
+    "Deployed",
+    deployed,
+  ])
+    expect(html).toContain(s);
+  const diff = renderToStaticMarkup(
+    <ReviewDiff
+      plan={{
+        owners: ["sandbox/report-builder"],
+        affected: ["workflow/report"],
+        impacts: ["Security review"],
+        files: [
+          { path: "sandbox.rs", before: "old", after: "<script>test</script>" },
+        ],
+      }}
+    />,
+  );
+  for (const s of [
+    "sandbox.rs",
+    "Security review",
+    "workflow/report",
+    "&lt;script&gt;",
+  ])
+    expect(diff).toContain(s);
+  expect(diff).not.toContain("<script>");
+});
+
+test.skipIf(!fixture)(
+  "review gateway requires confirmation and updates history through the isolated SDK host",
+  async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "studio-review-")));
+    const env = { ...process.env };
+    const access = randomBytes(32).toString("hex");
+    const commit = "a".repeat(40);
+    try {
+      Object.assign(process.env, {
+        AGENT360_SOURCE_HOST: fixture,
+        AGENT360_SOURCE_SECRET: access,
+        AGENT360_SOURCE_PROVIDER_FIXTURE: root,
+        AGENT360_SOURCE_PROVIDER_PIN: commit,
+        AGENT360_SOURCE_PROVIDER_REVIEW_FIXTURE: "yes",
+      });
+      const session = (await invoke({ action: "login", access })).session;
+      const { data } = await invoke(
+        {
+          action: "open",
+          project: "gtm",
+          target: {
+            instance: "git",
+            locator: "org/mono",
+            branch: "main",
+            commit,
+          },
+        },
+        session,
+      );
+      expect(data.error).toBeUndefined();
+      const ticket = data.reviewTicket!;
+      expect(ticket).toBeTruthy();
+      const html = renderToStaticMarkup(
+        <SourceInventory view={data.view!} ticket={ticket} />,
+      );
+      expect(html).toContain("Propose a Git change");
+      expect(html).not.toContain(ticket);
+      const send = async (
+        operation: import("../src/api/sources").ReviewOperation,
+      ) =>
+        (await invoke({ action: "review", operation, ticket }, session)).data;
+      const path = "src/agent360_src/agents/prompts/sample.md",
+        after = "New instructions";
+      expect(
+        (await send({ kind: "read", path })).review?.plan?.files[0].before,
+      ).toBe("Sample instructions");
+      const preview = await send({ kind: "preview", path, after });
+      expect(preview.review?.plan?.files[0].after).toEqual(after);
+      expect((await send({ kind: "history" })).review?.history).toEqual([]);
+      const submit = {
+        kind: "submit" as const,
+        path,
+        after,
+        confirmation: preview.review!.confirmation!,
+      };
+      expect((await send({ ...submit, after: "changed" })).error).toBe("stale");
+      const receipt = await send(submit);
+      expect(receipt.review?.remote?.id).toBe("135");
+      expect((await send(submit)).review).toEqual(receipt.review);
+      const log = await send({ kind: "history" });
+      expect(log.review?.history).toHaveLength(1);
+      expect(JSON.stringify(log)).not.toContain(after);
+      expect(JSON.stringify(log)).not.toContain(access);
+      await invoke({ action: "refresh" }, session);
+      expect((await send(submit)).error).toBe("stale");
+      await invoke({ action: "disconnect" }, session);
+    } finally {
+      for (const k of Object.keys(process.env))
+        if (k.startsWith("AGENT360_SOURCE_")) delete process.env[k];
+      Object.assign(process.env, env);
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  30000,
+);

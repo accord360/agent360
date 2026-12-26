@@ -112,6 +112,8 @@ dependencies = [
  "agent360-storage",
  "base64 0.22.1",
  "getrandom 0.4.3",
+ "hmac",
+ "regex",
  "rusqlite",
  "schemars",
  "serde",

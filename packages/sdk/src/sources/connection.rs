@@ -5,17 +5,33 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
+mod reviews;
+pub use reviews::*;
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     List,
-    Repositories { instance: String },
-    Refs { instance: String, locator: String },
-    Projects { target: Target },
-    Open { target: Target, project: String },
+    Repositories {
+        instance: String,
+    },
+    Refs {
+        instance: String,
+        locator: String,
+    },
+    Projects {
+        target: Target,
+    },
+    Open {
+        target: Target,
+        project: String,
+    },
     Status,
     Refresh,
     Disconnect,
+    Review {
+        ticket: String,
+        operation: ReviewAction,
+    },
 }
 #[derive(Serialize, Deserialize)]
 struct Active {
@@ -30,6 +46,7 @@ pub struct SourceHost {
     principal: String,
     runtime: Option<Runtime>,
     db: Connection,
+    reviews: BTreeMap<(String, String), ReviewPolicy>,
 }
 fn db(_: rusqlite::Error) -> Failure {
     Failure::Unavailable
@@ -50,6 +67,7 @@ impl SourceHost {
         check(name(&tenant) && name(&principal) && state.is_absolute())?;
         let dbconn = Connection::open(state).map_err(db)?;
         dbconn.execute_batch("CREATE TABLE IF NOT EXISTS source_sessions(slot TEXT PRIMARY KEY, epoch TEXT NOT NULL, binding TEXT, expires INTEGER NOT NULL)").map_err(db)?;
+        dbconn.execute_batch(reviews::SCHEMA).map_err(db)?;
         dbconn
             .execute(
                 "DELETE FROM source_sessions WHERE expires <= ?1",
@@ -63,6 +81,7 @@ impl SourceHost {
             principal,
             runtime,
             db: dbconn,
+            reviews: Default::default(),
         })
     }
     pub fn register(
@@ -141,6 +160,14 @@ impl SourceHost {
     }
     pub fn execute(&self, session: &str, req: Request, c: &ExecutionControl) -> Reply<Value> {
         let slot = self.slot(session)?;
+        if let Request::Review { ticket, operation } = req {
+            let view = self.recheck(session, &ticket, c)?;
+            let data = self.review(&slot, &ticket, &view, operation, c)?;
+            if self.active(&slot)?.ticket != ticket {
+                return Err(Failure::Stale);
+            }
+            return Ok(json!({"review":data}));
+        }
         if matches!(req, Request::Disconnect) {
             self.db
                 .execute("DELETE FROM source_sessions WHERE slot=?1", [slot])
@@ -224,7 +251,8 @@ impl SourceHost {
                 } else {
                     prior.ok_or(Failure::Denied)?.ticket
                 };
-                let output = json!({"view":view,"ticket":ticket,"expires":expires});
+                let review_enabled = self.review_policy(&view).is_ok();
+                let output = json!({"view":view,"ticket":ticket,"expires":expires,"review_enabled":review_enabled});
                 saved = Some((
                     serde_json::to_string(&Active {
                         binding: view.binding,

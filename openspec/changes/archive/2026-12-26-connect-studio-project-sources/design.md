@@ -6,7 +6,7 @@
 
 ## Goals / Non-Goals
 
-Give customers one connection flow and one public extension point for their own Git services. Keep provider credentials and executable extensions on trusted hosts. The [local writer](../2026-12-25-edit-studio-projects-locally/design.md) and [remote review service](../../submit-studio-git-reviews/design.md) own mutations. Branch protection, CI and activation remain separate. No built-in cloud account is required for local or customer-operated repositories.
+Give customers one connection flow and one public extension point for their own Git services. Keep provider credentials and executable extensions on trusted hosts. The [local writer](../2026-12-25-edit-studio-projects-locally/design.md) and [remote review service](../2026-12-26-submit-studio-git-reviews/design.md) own mutations. Branch protection, CI and activation remain separate. No built-in cloud account is required for local or customer-operated repositories.
 
 ## Decisions
 

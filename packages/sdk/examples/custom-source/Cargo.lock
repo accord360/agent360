@@ -93,6 +93,8 @@ dependencies = [
  "agent360-providers",
  "agent360-storage",
  "getrandom 0.4.4",
+ "hmac",
+ "regex",
  "rusqlite",
  "schemars",
  "serde",
