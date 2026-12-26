@@ -340,3 +340,14 @@ test.skipIf(!fixture)(
   },
   30000,
 );
+
+test("technical inventory bookmark keeps its source identity and filter", async () => {
+  const { studioSearch } = await import("../src/navigation");
+  const selected = {
+    component: "memory-policy/gtm-memory",
+    kind: "memory-policy",
+    q: "gtm",
+    section: "components",
+  };
+  expect(studioSearch(selected)).toEqual(selected);
+});

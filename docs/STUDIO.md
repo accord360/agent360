@@ -126,8 +126,7 @@ component keys, and authorize editing, preview, publication, execution and
 tracing independently. Chat authorization alone grants no Studio access.
 
 The dashboard uses the authorized catalog for component counts and shortcuts.
-Open a workflow or tool to inspect its configuration. Agent Chat and the
-playground require execute access. With trace access you can open a recent
+Open a workflow or tool to inspect its configuration. Live chat requires execute access. The agent Playground also requires preview and full catalog access. With trace access you can open a recent
 run directly in the waterfall. Status totals cover up to 200 visible executions.
 Recent runs shows the five newest timestamped executions. Older checkpoints
 without a creation time remain available in Runs & traces.
@@ -140,7 +139,7 @@ category's view for your account and workspace. Select a component for its
 own detail page. Back restores the collection and search. The category,
 component and search text appear in the URL, so keep secrets out of search.
 
-For direct chat, open **Agents**, select an agent and choose **Chat**. This tab
+For direct chat, open **Agents**, select an agent and choose **Live chat**. This tab
 requires execute access. The selected agent receives web messages on a single
 thread until you start a new conversation or leave the detail page. The visible
 transcript lives in the current page. Starting over does not erase stored runs.
@@ -220,8 +219,7 @@ server checks the active generation and current registration constraints before
 committing one new generation. A changed registration or incompatible code-only
 setting can prevent restoration. The agent ID stays fixed. Other agents,
 shared transports and tools keep their current configurations.
-Playground calls execute the active configuration with real
-effects. Draft preview validates the proposed configuration in memory. For
+The legacy Live chat API executes the published configuration after confirmation. The isolated Playground uses private test state. Draft preview validates the proposed configuration in memory. For
 prompts the API also returns an offline echo of the system message and a
 12-seat Acme request. It never contacts a live model, invokes tools or
 writes to chat history.
@@ -252,7 +250,7 @@ project's explicit source map.
 
 ### Browse project components
 
-Open [Components](http://127.0.0.1:3000/components) under Workspace in GTM
+Open [Project → Advanced](http://127.0.0.1:3000/components) in GTM
 Studio. Search by name, file, workflow or attached agent. Select a group
 to see all entries and bookmark the filtered URL. Open agents, workflows,
 steps and tools in their editors. Under Surfaces, select an attached agent
@@ -331,7 +329,7 @@ authorized. The compiled index and checkout must match for local editing.
 A changed registration needs a new build. Existing version 1 projects can
 still use their original map.
 
-With the **author** role, use **Components → Review source** for code and
+With the **author** role, use **Project → Advanced → Review source** for code and
 portable JSON. **Agents → Tools**, **Surfaces**, **Settings** and **Versions**
 link to the same review process. A version restore prepares settings and
 instructions for a previous compatible generation. Unsupported changes,
@@ -339,7 +337,7 @@ including a memory implementation change, require a code review. Changes to
 store roles need separate migration review. Raw deletion of mapped definitions
 is disabled. A prompt-only role retains only its Markdown access.
 
-Use **Components → Create new, rename or retire a trigger** to review a
+Use **Project → Advanced → Create new, rename or retire a trigger** to review a
 standalone webhook or six-field UTC schedule. Select an existing workflow.
 A compatible browser plan can be imported explicitly. Supported imports use
 inherited webhook authentication at `/v1/webhooks/<id>` or UTC cron with
@@ -401,7 +399,7 @@ map are mounted read-only. Only the example's source tree is mounted writable
 on the development writer. Use a checkout writable by the container user.
 Never mount an untrusted checkout or store sensitive material in source files.
 
-1. In [Components](http://127.0.0.1:3000/components), verify the repository,
+1. In [Project → Advanced](http://127.0.0.1:3000/components), verify the repository,
    project directory, branch, target, commit, environment and running release.
    Build identifies the source inputs to a local build. The deployed commit
    remains unknown until verified deployment provenance is available.
@@ -593,7 +591,7 @@ requires access to every registration and its workflow. **Versions** can
 restore an older pair as a draft for publication. New runs use the new
 generation. Resumed runs keep their original generation.
 
-**Test** accepts input and optional expected output. Agent detail also
+**Test** accepts input and optional expected output. Confirm each published agent, model or tool invocation. For isolated agent work use **Playground**. Agent detail also
 contains direct model tests. Select the model under **Settings**. Tests of
 agents and models can call the configured provider. Use fixture mode for
 offline development. The GTM demo opts in the two agents, their models,
@@ -723,3 +721,39 @@ Use **Edit settings**, review the draft and publish with the appropriate grants.
 Open an agent’s Tools tab to see its registered assignments. Choose Enable
 or Disable, review the agent and environment, then publish. Only new runs
 use the change. See [operator commands and scope](mastra/operators.md).
+
+## Finding a task
+
+Dashboard opens the application overview. Open Agents for instructions, model, memory, tools and surfaces. Open Workflows for Definitions, Steps, Triggers or Triggered Workflows. A binding opens its own trigger on the same graph. The original /steps, /triggers and /triggered-workflows bookmarks remain valid. Tools lists reusable tools. Runs & traces opens recorded executions when authorized.
+
+For technical definitions, scoped paths, source review and release controls use Project → Advanced (/components). The overview omits internal inventory categories. Source access still requires an authorized mapping and a separate review.
+
+## Try a draft safely
+
+For a repeatable walkthrough use a disposable GTM stack with fixture inference, Slack disabled and a fresh database. Use an authorized Studio identity. Keep provider credentials and live data out of the fixture.
+
+1. Open **Agents → GTM Bot → Playground**. The Playground button in the Agents collection opens the same view. Check the agent, environment, Published selection, **Offline fixture** and **Mock tools**. On a narrow screen, open **Test details** for version and instructions.
+2. Choose **Try the qualification example** and send it. Northwind Demo has 12 seats and a USD 600 monthly budget. Inspect the reply for one mocked qualification. No lead is created.
+3. Send **What is the next step?**. The scripted Published reply asks for the seat count again. Open **Inspect**, then **Request context** and **Test memory**. The earlier exchange and verified count are present. The test completed, and its diagnostic explains why the simulated answer was unhelpful.
+4. Choose the same suggestion, switch to **Compare**, add **Reuse the verified seat count** and expand **Review differences**. Send once. Both branches start with the same limited history and private facts. Published repeats the question and Draft uses the 12 seats. A failed branch keeps the other result available. Choose **Continue from** a completed side to create a new thread using that answer.
+5. Select **View run details** and **Return to reply**. Reload to check the selected side. The inspector always describes the selected reply. The mode controls describe the next send. Use **Load tested draft** to restore a previous edit. Unsent edits live only in this page.
+6. **Open in editor** hands edits to the existing review flow. On linked projects review the mapped file with **Use tested instructions** when authorized. Check the Git diff before any write. Existing draft protections, model permissions and release checks still apply. Changing the active version makes older threads read-only for further execution. Start a new thread against the new baseline.
+7. Use **New thread** for an independent conversation or **Delete thread** to remove an idle test. Enter sends, Shift+Enter inserts a line, and Escape dismisses the history or details sheet. **Stop** requests cancellation. An already accepted provider call might still finish and incur charges. Reconnect resumes observation. Retry starts a new attempt with the current settings.
+
+This is an instruction-sensitive synthetic regression, independent of the actual GTM workflow. The ordinary offline probe displays an excerpt of the effective instructions and echoes the test input. It does not predict a live model's response. The test executor has no production tool handlers, action tokens, delivery callbacks or access to live conversation memory. It supports a bounded conversation prefix and declared synthetic facts. It cannot simulate arbitrary custom processors or reproduce a live Slack incident.
+
+The isolated run link opens a private record under Runs & traces. Its measured spans, stage events, effective settings, history and any available usage belong to the test. Live workflow runs and aggregate metrics remain separate. A stream sends committed snapshots with a sequence per turn. A gap replaces the previous snapshot. Individual partial chunks are transient. A schema-constrained answer stays buffered through validation. Expired or deleted data cannot be restored from this link.
+
+Enable the SDK model test registration (`.test_model()`), a default-loop agent with a permitted web binding, the host's test provider mapping and a StateStore. Optionally declare a trusted scenario in `RuntimeSettings.test_scenarios`. Treat fixture inputs and results as operator-visible synthetic data. Only approved model choices and instructions can be overlaid. External inference is a separate host opt-in. It sends the effective instructions, retained prefix and current input to the registered provider once per side with up to 1,024 output tokens per request. Provider charges and nondeterminism apply. A test turn has a 60-second deadline. An uncertain attempt becomes interrupted on access after the deadline. Never automatically retry a paid call.
+
+See the [browser walkthrough and evidence](STUDIO_PLAYGROUND_ACCEPTANCE.md) for the verified fixture, safeguards and comparison limits.
+
+### Agent test API
+
+The Studio gateway uses authenticated POST /v1/admin/agent-tests. Check agent_tests in capabilities first. An older host, a restricted catalog, an internal agent, a missing web route or a missing explicit model test registration cannot start this test. Studio read, execute and preview are required. Draft overrides also require edit. Traces require trace access. The shared developer token represents one principal. Use separate identities for private histories in shared installations.
+
+Use op=list with agent and optional offset to discover limits, permitted models and threads. Create a thread with op=create, then use op=read, delete or fork with agent and thread (fork also takes a branch run ID). Submit includes request with a unique event, current turn count as revision, text, mode (published, draft or compare), optional draft containing instructions and model, optional external flag and optional predecessor retry ID. Stop targets a thread and event. Read the matching stream by POST to /v1/admin/agent-tests/stream with agent, thread, event and cursor starting at zero. A 409 requires reconciliation. A 422 indicates invalid input or limits. No automated downgrade to dispatch is allowed.
+
+The existing harness StateStore holds one separately scoped versioned document per workspace, application, caller and agent. Existing SQLite and PostgreSQL schemas need no DDL. Memory stores lose data on restart. Defaults are 7 days from creation, 20 threads, 100 turns per thread, 8 KiB per input, 4 MiB total per document, one active test per owner and agent, and 30 admitted turns per minute. Expiry is checked on access and pruned on the next successful operation. Apply the same encryption and backup controls as for other private state.
+
+Live clients must request `op=live` with kind `playground`, `message-action` or `component-test` and the exact body after confirmation. The last kind applies to agent, model and tool panels and includes the component key, base generation and input. Pure workflow and step checks retain their existing contract. Send the resulting single-use proof as X-Studio-Confirmation within 90 seconds. Missing or invalid proof returns 428. Use sticky routing for this short-lived challenge. External inference defaults off. A host must separately grant IdentityVerifier::external_test_inference, register an approved provider and confirm the exact external request using op=confirm. Include that proof with op=submit. A changed input or expired grant requires fresh confirmation. Use synthetic data only.

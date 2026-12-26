@@ -101,6 +101,8 @@ export type App = {
   workspace: { environment: string; tenant: string; project: string };
 };
 export type Rights = {
+  agent_tests?: boolean;
+  live_confirmation?: boolean;
   reviewed_deployment?: boolean;
   linked?: boolean;
   source_author?: boolean;
@@ -139,6 +141,8 @@ export type Command = {
     | "runs"
     | "message-preview"
     | "message-action"
+    | "agent-tests"
+    | "test-stream"
     | "playground"
     | "connect"
     | "disconnect"
@@ -188,3 +192,20 @@ export async function api<T>(cmd: Command): Promise<T> {
   if (r.error || !r.json) throw new Error(r.error || "Studio is unavailable");
   return JSON.parse(r.json) as T;
 }
+
+// Return the upstream body directly so the gateway does not buffer the conversation.
+export const watchTest = createServerFn({ method: "POST" })
+  .validator((input: Config) => input)
+  .handler(async ({ data }) => {
+    if (
+      getRequestHeader("origin") !==
+      (process.env.STUDIO_ORIGIN || "http://127.0.0.1:3612")
+    )
+      return new Response(null, { status: 403 });
+    const { execute } = await import("./gateway.server");
+    const r = await execute(
+      { action: "test-stream", config: data },
+      getCookie("agent360-session"),
+    );
+    return r.stream ?? new Response(null, { status: r.status });
+  });

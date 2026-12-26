@@ -154,3 +154,44 @@ test("run release separates retained revisions, deployment and checkout", () => 
     "Recorded release unknown",
   );
 });
+
+import { Evidence } from "../src/components/agents/ReplyEvidence";
+import type { Branch, Thread, Turn } from "../src/api/playground";
+
+test("isolated evidence belongs to one reply and keeps unavailable spans distinct", () => {
+  const thread = {
+    plan: { release: "dev", generation: 9, history: 4, identity: {} },
+  } as Thread;
+  const turn = {
+    prefix: [["previous question", "previous answer"]],
+    request: { text: "follow-up" },
+  } as Turn;
+  const branch = {
+    side: "Draft",
+    status: "completed",
+    settings: { instructions: "private", model: "fixture" },
+    events: [{ stage: "mocked", ms: 1 }],
+    tools: ["demo"],
+    before: { fact: true },
+    reason: "fallback recorded",
+  } as Branch;
+  const html = (trace: boolean, b = branch) =>
+    renderToStaticMarkup(
+      <Evidence
+        expanded
+        trace={trace}
+        thread={thread}
+        branch={b}
+        turn={turn}
+      />,
+    );
+  expect(html(true)).toContain("Draft · completed");
+  expect(html(true)).toContain("Recorded spans unavailable");
+  expect(html(true)).toContain("fallback recorded");
+  expect(html(true)).toContain("previous question");
+  expect(html(false)).not.toMatch(/previous question|mocked|fact/);
+  expect(
+    html(true, { ...branch, side: "Published", reason: undefined }),
+  ).not.toContain("fallback recorded");
+  expect(html(true)).not.toContain("Send test message");
+});

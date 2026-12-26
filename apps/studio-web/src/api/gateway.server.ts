@@ -8,6 +8,7 @@ import { projectComponents } from "./project-components.server";
 import { title, triggeredWorkflows } from "../triggeredWorkflows";
 import type { Command, Item } from "./index";
 type Result = {
+  stream?: Response;
   status: number;
   json?: string;
   session?: string;
@@ -157,6 +158,12 @@ export async function execute(
       redirect: "error",
       headers: {
         Authorization: "Bearer " + token,
+        ...(input.ticket &&
+        (path === "playground" ||
+          path === "message-action" ||
+          path === "component-test")
+          ? { "X-Studio-Confirmation": input.ticket }
+          : {}),
         ...(cursor !== undefined
           ? { "Last-Event-ID": String(cursor), Accept: "text/event-stream" }
           : {}),
@@ -252,6 +259,14 @@ export async function execute(
         return { status: 200, json: JSON.stringify(rights), session: id };
       }
       case "test-component":
+        if (
+          !input.key?.startsWith("workflow/") &&
+          (!input.ticket || !(await call("capabilities")).live_confirmation)
+        )
+          return {
+            status: 428,
+            error: "Confirm live component execution on a compatible harness.",
+          };
         result = await call("component-test", {
           key: input.key,
           base: input.base,
@@ -286,11 +301,57 @@ export async function execute(
       case "message-preview":
         result = await call(input.action, input.config?.content);
         break;
-      case "message-action":
-        result = await call(input.action, input.config);
+      case "agent-tests":
+        result = await call("agent-tests", input.config);
         break;
+      case "test-stream": {
+        if (!session || !current) return { status: 401 };
+        const response = await fetch(
+          url.origin + "/v1/admin/agent-tests/stream",
+          {
+            method: "POST",
+            redirect: "error",
+            headers: {
+              Authorization: "Bearer " + token,
+              "Content-Type": "application/json",
+              Accept: "text/event-stream",
+            },
+            body: JSON.stringify(input.config),
+            signal: AbortSignal.timeout(70000),
+          },
+        );
+        if (!response.ok || !response.body) throw response;
+        const body = response.body.pipeThrough(
+          new TransformStream({
+            transform(frame, controller) {
+              if (
+                sessions.get(session) !== current ||
+                current.expires <= Date.now()
+              )
+                controller.error(new Error("Session expired"));
+              else controller.enqueue(frame);
+            },
+          }),
+        );
+        return {
+          status: 200,
+          stream: new Response(body, {
+            headers: {
+              "Cache-Control": "no-store",
+              "Content-Type": "text/event-stream",
+            },
+          }),
+        };
+      }
+      case "message-action":
       case "playground":
-        result = await call("playground", input.config);
+        if (!input.ticket || !(await call("capabilities")).live_confirmation)
+          return {
+            status: 428,
+            error:
+              "Live execution requires a compatible server and a fresh confirmation.",
+          };
+        result = await call(input.action, input.config);
         break;
       case "managed": {
         const rights = await call("capabilities");
@@ -558,7 +619,14 @@ export async function execute(
         error:
           "Source, active generation or review changed. Copy unsaved edits and reload before reviewing again.",
       };
+    if (input.action === "agent-tests" && status === 409)
+      return {
+        status,
+        error:
+          "The baseline, thread or quota changed. Refresh the thread and compare again. Keep a copy of your draft.",
+      };
     const messages: Record<number, string> = {
+      428: "Confirm this published action again.",
       401: "Studio authorization required. Check your token.",
       403: "You do not have access to this action.",
       404: "Component unavailable.",

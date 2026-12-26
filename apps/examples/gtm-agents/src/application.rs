@@ -222,6 +222,10 @@ fn configure_runtime(
         project
     };
     let mut staged = project.bind_launch_storage(config)?;
+    staged.runtime.test_scenarios.insert(
+        crate::constants::GTM.into(),
+        crate::agent360_src::settings::inputs::qualification(),
+    );
     staged.runtime.studio_tests = crate::agent360_src::settings::inputs::examples();
     if reporting {
         staged.runtime.ready_tables.extend(

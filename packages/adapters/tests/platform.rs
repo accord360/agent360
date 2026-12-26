@@ -3378,3 +3378,372 @@ fn surface_text_remains_safe_after_expiry() {
         .unwrap();
     assert!(action.submit::<()>(&audience("two"), || panic!()).is_err());
 }
+
+struct TestOperator;
+impl http::IdentityVerifier for TestOperator {
+    fn verify(&self, h: &HeaderMap) -> Result<VerifiedCaller> {
+        Identity.verify(h)
+    }
+    fn studio_access(&self, h: &HeaderMap) -> Option<http::StudioAccess> {
+        let mut a = Identity.studio_access(h)?;
+        a.execute = true;
+        a.edit = true;
+        a.preview = true;
+        Some(a)
+    }
+    fn external_test_inference(&self, h: &HeaderMap) -> bool {
+        h.contains_key("x-test-model")
+    }
+}
+fn lab_request(body: Value, token: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/v1/admin/agent-tests")
+        .header("authorization", token)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+async fn lab(router: &axum::Router, req: Request<Body>, code: u16) -> Value {
+    let r = router.clone().oneshot(req).await.unwrap();
+    let status = r.status();
+    let body = to_bytes(r.into_body(), 4194304).await.unwrap();
+    assert_eq!(status, code, "{}", String::from_utf8_lossy(&body));
+    serde_json::from_slice(&body).unwrap_or_default()
+}
+#[tokio::test]
+async fn playground_grants_restore_fencing_and_no_live_provider() {
+    let provider = Arc::new(Provider::default());
+    let store = Arc::new(MemoryRunStore::default());
+    let mut c = config(store.clone(), provider.clone());
+    c.runtime
+        .studio_model_providers
+        .insert("sales".into(), "probe".into());
+    c.providers.push(("probe".into(), provider.clone()));
+    let app = Arc::new(Application::from_config(c).unwrap());
+    let router = http::router(
+        app.clone(),
+        Arc::new(TestOperator),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    let req = |b| lab_request(b, "Bearer fixture");
+    let create = json!({"op":"create","agent":"sales"});
+    let mut limited = req(create.clone());
+    limited
+        .headers_mut()
+        .insert("x-limited", "1".parse().unwrap());
+    lab(&router, limited, 403).await;
+    lab(&router, req(json!({"op":"create","agent":"hr"})), 404).await;
+    let t = lab(&router, req(create), 200).await;
+    let read = json!({"op":"read","agent":"sales","thread":t["id"]});
+    lab(&router, lab_request(read.clone(), "Bearer other"), 404).await;
+    let request = json!({"event":"one","text":"synthetic","revision":0,"mode":"compare","draft":{"instructions":"Different instructions","model":"fixture"}});
+    let submit = json!({"op":"submit","agent":"sales","thread":t["id"],"request":request});
+    let mut bad = submit.clone();
+    bad["request"]["draft"]["model"] = json!("unapproved");
+    lab(&router, req(bad), 422).await;
+    let mut code = submit.clone();
+    code["request"]["draft"]["code"] = json!("forbidden");
+    lab(&router, req(code), 422).await;
+    let mut external = submit.clone();
+    external["request"]["external"] = json!(true);
+    lab(&router, req(external), 403).await;
+    lab(&router, req(submit.clone()), 200).await;
+    let mut watch = req(json!({"thread":t["id"],"agent":"sales","event":"one","cursor":0}));
+    *watch.uri_mut() = "/v1/admin/agent-tests/stream".parse().unwrap();
+    let res = router.clone().oneshot(watch).await.unwrap();
+    let frames =
+        String::from_utf8(to_bytes(res.into_body(), 4194304).await.unwrap().to_vec()).unwrap();
+    assert!(
+        frames.matches("data:").count() >= 2 && frames.contains("\"done\":true"),
+        "{frames}"
+    );
+    let finished = lab(&router, req(submit.clone()), 200).await;
+    assert_eq!(finished["turns"].as_array().unwrap().len(), 1);
+    let branches = &finished["turns"][0]["branches"];
+    assert!(branches[0]["answer"].as_str().unwrap().contains("Answer"));
+    assert!(
+        branches[1]["answer"]
+            .as_str()
+            .unwrap()
+            .contains("Different instructions")
+    );
+    assert_ne!(branches[0]["id"], branches[1]["id"]);
+    let mut resumed = req(json!({"thread":t["id"],"agent":"sales","event":"one","cursor":1}));
+    *resumed.uri_mut() = "/v1/admin/agent-tests/stream".parse().unwrap();
+    let response = router.clone().oneshot(resumed).await.unwrap();
+    let replay = String::from_utf8(
+        to_bytes(response.into_body(), 4194304)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(replay.contains("\"gap\":true") && replay.contains("\"done\":true"));
+    assert_eq!(replay.matches("data:").count(), 1);
+    assert!(branches[1]["spans"].as_array().unwrap().len() >= 3);
+    let page = lab(
+        &router,
+        req(json!({"op":"list","agent":"sales","offset":1})),
+        200,
+    )
+    .await;
+    assert_eq!(page["items"], json!([]));
+    let mut stale = submit.clone();
+    stale["request"]["event"] = json!("another");
+    lab(&router, req(stale), 409).await;
+    let mut clash = submit;
+    clash["request"]["text"] = json!("changed");
+    lab(&router, req(clash), 409).await;
+    for (tenant, project, environment) in [
+        ("elsewhere", "default", "development"),
+        ("local", "elsewhere", "development"),
+        ("local", "default", "staging"),
+    ] {
+        let other = Application::from_config_in(
+            config(store.clone(), provider.clone()),
+            agent360_application::Workspace {
+                tenant: tenant.into(),
+                project: project.into(),
+                environment: environment.into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            other
+                .test_history("fixture", "sales")
+                .unwrap()
+                .update(0, |m| Ok(m.is_empty()))
+                .unwrap()
+        );
+    }
+    let mut hidden = req(read.clone());
+    hidden
+        .headers_mut()
+        .insert("x-fixture-deny", "1".parse().unwrap());
+    assert_eq!(
+        lab(&router, hidden, 200).await["turns"][0]["branches"][0]["events"],
+        json!([])
+    );
+    assert!(provider.seen.lock().unwrap().is_empty());
+    let fork = lab(
+        &router,
+        req(json!({"op":"fork","agent":"sales","thread":t["id"],"run":branches[1]["id"]})),
+        200,
+    )
+    .await;
+    assert_eq!(fork["turns"][0]["branches"].as_array().unwrap().len(), 1);
+    let fresh = json!({"op":"submit","thread":fork["id"],"agent":"sales","request":{"mode":"published","text":"wait","event":"cancel","revision":1}});
+    lab(&router, req(fresh), 200).await;
+    let stop = json!({"op":"stop","thread":fork["id"],"agent":"sales","event":"cancel"});
+    lab(&router, lab_request(stop.clone(), "Bearer other"), 404).await;
+    lab(&router, req(stop), 200).await;
+    for _ in 0..30 {
+        let result = lab(
+            &router,
+            req(json!({"op":"read","agent":"sales","thread":fork["id"]})),
+            200,
+        )
+        .await;
+        if result["turns"][1]["status"] == "stopped" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    let stopped = lab(
+        &router,
+        req(json!({"op":"read","agent":"sales","thread":fork["id"]})),
+        200,
+    )
+    .await;
+    assert_eq!(stopped["turns"][1]["status"], "stopped");
+    assert!(provider.seen.lock().unwrap().is_empty());
+    lab(
+        &router,
+        req(json!({"op":"delete","agent":"sales","thread":t["id"]})),
+        200,
+    )
+    .await;
+    lab(&router, req(read), 404).await;
+    let mut live = req(json!({"agent":"sales","thread":"demo","event":"one","text":"x"}));
+    *live.uri_mut() = "/v1/admin/playground".parse().unwrap();
+    lab(&router, live, 428).await;
+}
+
+#[test]
+fn playground_history_survives_sqlite_restart_and_expires_privately() {
+    use agent360_application::playground::{TTL, Thread};
+    let path = std::env::temp_dir().join(format!("agent360-test-{}.db", getrandom::u64().unwrap()));
+    let open = || {
+        let mut c = config(
+            Arc::new(SqliteStore::open(&path).unwrap()),
+            Arc::new(Provider::default()),
+        );
+        c.runtime
+            .studio_model_providers
+            .insert("sales".into(), "fixture".into());
+        Application::from_config(c).unwrap()
+    };
+    {
+        let app = open();
+        let plan = app.test_plan("sales").unwrap();
+        app.test_history("first", "sales")
+            .unwrap()
+            .update(1, |list| {
+                list.insert(
+                    "one".into(),
+                    Thread {
+                        id: "one".into(),
+                        plan,
+                        expires: 1 + TTL,
+                        turns: vec![],
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+    let app = open();
+    for (owner, agent, now, count) in [
+        ("second", "sales", 2, 0),
+        ("first", "hr", 2, 0),
+        ("first", "sales", 2, 1),
+        ("first", "sales", 2 + TTL, 0),
+    ] {
+        assert_eq!(
+            app.test_history(owner, agent)
+                .unwrap()
+                .update(now, |m| Ok(m.len()))
+                .unwrap(),
+            count
+        );
+    }
+    drop(app);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn playground_external_requires_bound_consent_and_never_retries_a_partial_failure() {
+    struct FailDraft;
+    impl ModelProvider for FailDraft {
+        fn complete(&self, r: &ModelRequest) -> agent360_core::ModelResult<ModelResponse> {
+            assert!(r.tools.is_empty());
+            if r.messages[0].text_content() == "Draft only" {
+                return Err(agent360_core::ProviderError::new(
+                    "fixture",
+                    agent360_core::ProviderErrorKind::Timeout,
+                ));
+            }
+            Ok(ModelResponse::text("fixture", "Published only"))
+        }
+    }
+    let mut c = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    c.providers.push(("probe".into(), Arc::new(FailDraft)));
+    c.runtime
+        .studio_model_providers
+        .insert("sales".into(), "probe".into());
+    let app = Arc::new(Application::from_config(c).unwrap());
+    let router = http::router(app, Arc::new(TestOperator), http::HttpSettings::default()).unwrap();
+    let req = |b| {
+        let mut r = lab_request(b, "Bearer fixture");
+        r.headers_mut().insert("x-test-model", "1".parse().unwrap());
+        r
+    };
+    let t = lab(&router, req(json!({"op":"create","agent":"sales"})), 200).await;
+    let mut submit = json!({"op":"submit","thread":t["id"],"agent":"sales","request":{"text":"sensitive synthetic","event":"one","revision":0,"external":true,"mode":"compare","draft":{"instructions":"Draft only","model":"fixture"}}});
+    lab(&router, req(submit.clone()), 403).await;
+    let mut confirm = submit.clone();
+    confirm["op"] = json!("confirm");
+    let ticket = lab(&router, req(confirm.clone()), 200).await;
+    submit["proof"] = ticket["proof"].clone();
+    let mut changed = submit.clone();
+    changed["request"]["text"] = json!("different");
+    lab(&router, req(changed), 403).await;
+    lab(&router, req(submit.clone()), 403).await;
+    submit["proof"] = lab(&router, req(confirm), 200).await["proof"].clone();
+    lab(&router, lab_request(submit.clone(), "Bearer fixture"), 403).await;
+    lab(&router, req(submit.clone()), 200).await;
+    let read = json!({"op":"read","thread":t["id"],"agent":"sales"});
+    for _ in 0..40 {
+        let response = lab(&router, req(read.clone()), 200).await;
+        if response["turns"][0]["status"] == "failed" {
+            let b = &response["turns"][0]["branches"];
+            assert_eq!(b[0]["answer"], "Published only");
+            assert_eq!(b[1]["status"], "failed");
+            assert!(b[1]["answer"].is_null());
+            assert!(!b[1]["reason"].to_string().contains("sensitive"));
+            assert_eq!(
+                lab(&router, req(submit), 200).await["turns"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await
+    }
+    panic!("comparison did not finish");
+}
+
+#[test]
+fn playground_refuses_stale_pins_code_invalid_output_and_expired_work() {
+    use agent360_application::playground::{DEADLINE, Mode, Request, Thread};
+    let mut c = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    c.runtime
+        .studio_model_providers
+        .insert("sales".into(), "probe".into());
+    let app = Application::from_config(c).unwrap();
+    let mut plan = app.test_plan("sales").unwrap();
+    let input = Request {
+        text: "synthetic".into(),
+        mode: Mode::Published,
+        event: "first".into(),
+        external: false,
+        draft: None,
+        retry: None,
+        revision: 0,
+    };
+    plan.generation += 1;
+    assert!(app.validate_test("sales", &plan, &input).is_err());
+    plan.output = json!({"type":"integer"});
+    let mut t = Thread {
+        plan: plan.clone(),
+        id: "test".into(),
+        turns: vec![],
+        expires: 1000,
+    };
+    t.admit(input.clone(), 1, || "id".into()).unwrap();
+    let turn = &t.turns[0];
+    let mut deltas = 0;
+    assert!(
+        app.test_branch(&plan, turn, turn.branches[0].clone(), |_, part| {
+            if part.is_some() {
+                deltas += 1
+            }
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(deltas, 0);
+    let history = app.test_history("owner", "sales").unwrap();
+    history
+        .update(1, |m| {
+            m.insert(t.id.clone(), t);
+            Ok(())
+        })
+        .unwrap();
+    history
+        .update(1 + DEADLINE, |m| {
+            assert_eq!(m["test"].turns[0].status, "interrupted");
+            Ok(())
+        })
+        .unwrap();
+}

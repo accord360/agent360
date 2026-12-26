@@ -32,6 +32,7 @@ pub struct RuntimeSettings {
     /// Project-owned component defaults, validated against registered contracts on startup.
     pub source_defaults: std::collections::BTreeMap<String, Value>,
     /// Opt in trusted test targets with example inputs. Only pure workflows are accepted.
+    pub test_scenarios: std::collections::BTreeMap<String, crate::playground::Scenario>,
     pub studio_tests: std::collections::BTreeMap<String, Value>,
     /// Agent model key to its registered provider key, explicitly enabled for direct tests.
     pub studio_model_providers: std::collections::BTreeMap<String, String>,
@@ -56,6 +57,7 @@ impl Default for RuntimeSettings {
             run_timeout_ms: Some(120_000),
             source_defaults: Default::default(),
             studio_tests: Default::default(),
+            test_scenarios: Default::default(),
             studio_model_providers: Default::default(),
             application: "local".into(),
             release: "development".into(),

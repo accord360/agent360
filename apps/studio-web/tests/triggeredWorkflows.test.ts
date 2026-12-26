@@ -65,12 +65,29 @@ test("definition and binding views never leak sibling triggers", async () => {
     ],
   };
   expect(graphForTrigger(graph).entries).toEqual([]);
-  for (const route of routes.filter(r => r.destination === "workflow/gtm-flow")) {
-    const selected = rows.find(i => i.key === route.trigger)!;
+  for (const route of routes.filter(
+    (r) => r.destination === "workflow/gtm-flow",
+  )) {
+    const selected = rows.find((i) => i.key === route.trigger)!;
     const view = graphForTrigger(graph, selected);
-    expect(view.entries?.map(e => e.name)).toEqual([selected.id]);
+    expect(view.entries?.map((e) => e.name)).toEqual([selected.id]);
     expect(view.nodes).toBe(graph.nodes);
     expect(view.start).toBe("first");
   }
   expect(graph.entries).toHaveLength(2);
+});
+
+import { workflowViews } from "../src/navigation";
+test("bindings keep their bookmark and are separate from definitions", async () => {
+  expect(workflowViews.map((v) => v.path)).toEqual([
+    "/workflows",
+    "/steps",
+    "/triggers",
+    "/triggered-workflows",
+  ]);
+  expect(
+    (await triggeredWorkflows(rows, 1, read)).filter(
+      (r) => r.destination === "workflow/gtm-flow",
+    ),
+  ).toHaveLength(2);
 });

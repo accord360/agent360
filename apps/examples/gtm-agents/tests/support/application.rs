@@ -1402,3 +1402,152 @@ fn git_gtm_reconstructs_placements_and_contracts() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn playground_qualification_reuses_synthetic_context_only_in_draft() -> Result<()> {
+    use agent360_sdk::playground::{Mode, Request, Thread};
+    let mut cfg = configuration(Arc::new(MemoryRunStore::default()), false)?;
+    cfg.runtime.linked_sources = true;
+    use agent360_sdk::{
+        AgentRegistration, DeliveryOutcome, DeliveryRequest, DeliverySink, Executor, ModelProvider,
+        ModelRequest, ModelResponse, ModelResult, StateStore, Tool, ToolDefinition, VersionedState,
+    };
+    use serde_json::Value;
+
+    // Keep the real schemas and assignments. Fail at the live execution boundary,
+    // even if an apparently harmless read or an indirect delivery is attempted.
+    struct Live;
+    impl StateStore for Live {
+        fn load(&self, _: &str, _: &str) -> Result<Option<VersionedState>> {
+            panic!("live memory read")
+        }
+        fn list(&self, _: &str) -> Result<Vec<(String, VersionedState)>> {
+            panic!("live memory search")
+        }
+        fn compare_exchange(&self, _: &str, _: &str, _: Option<u64>, _: Value) -> Result<u64> {
+            panic!("live memory write")
+        }
+    }
+    impl DeliverySink for Live {
+        fn send(&self, _: &DeliveryRequest, _: &Invocation) -> Result<DeliveryOutcome> {
+            panic!("live delivery")
+        }
+    }
+    impl ModelProvider for Live {
+        fn complete(&self, _: &ModelRequest) -> ModelResult<ModelResponse> {
+            panic!("live inference")
+        }
+    }
+    struct LiveTool(Arc<dyn Tool>);
+    impl Tool for LiveTool {
+        fn definition(&self) -> ToolDefinition {
+            self.0.definition()
+        }
+        fn output_schema(&self) -> Option<Value> {
+            self.0.output_schema()
+        }
+        fn validate_input(&self, _: &Value) -> Result<()> {
+            panic!("live validation hook")
+        }
+        fn invoke(&self, _: Value) -> Result<Value> {
+            panic!("live tool")
+        }
+    }
+    struct LiveExecutor(Vec<(ToolDefinition, Option<Value>)>);
+    impl Executor for LiveExecutor {
+        fn tool_definitions(&self) -> Vec<ToolDefinition> {
+            self.0.iter().map(|(d, _)| d.clone()).collect()
+        }
+        fn tool_contracts(&self) -> Vec<(ToolDefinition, Option<Value>)> {
+            self.0.clone()
+        }
+        fn execute(&self, _: &str) -> Result<String> {
+            panic!("live or nested executor")
+        }
+    }
+    cfg.memory_store = Some(Arc::new(Live));
+    cfg.conversation_store = Some(Arc::new(Live));
+    for (_, sink) in &mut cfg.delivery_sinks {
+        *sink = Arc::new(Live);
+    }
+    for (_, provider) in &mut cfg.providers {
+        *provider = Arc::new(Live);
+    }
+    for (_, tool) in &mut cfg.tools {
+        *tool = Arc::new(LiveTool(tool.clone()));
+    }
+    for (_, executor) in &mut cfg.executors {
+        *executor = Box::new(LiveExecutor(executor.tool_contracts()));
+    }
+    for registration in &mut cfg.agents {
+        match registration {
+            AgentRegistration::Owned {
+                provider, tools, ..
+            } => {
+                *provider = Arc::new(Live);
+                for tool in tools {
+                    *tool = Arc::new(LiveTool(tool.clone()));
+                }
+            }
+            AgentRegistration::Handler { executor, .. } => {
+                *executor = Box::new(LiveExecutor(executor.tool_contracts()))
+            }
+            AgentRegistration::Borrowed { .. } => {
+                panic!("expected a project-owned GTM registration")
+            }
+        }
+    }
+    let app = Application::from_config(cfg)?;
+    let plan = app.test_plan(GTM)?;
+    let script = plan.scenario.clone().unwrap();
+    let mut thread = Thread {
+        id: "synthetic".into(),
+        plan: plan.clone(),
+        expires: u64::MAX,
+        turns: vec![],
+    };
+    let mut draft = plan.settings.clone();
+    draft.instructions.push_str(&script.instruction);
+    let mut counter = 0;
+    for (i, text) in [script.first, script.follow_up].into_iter().enumerate() {
+        let request = Request {
+            event: i.to_string(),
+            text,
+            revision: i,
+            mode: if i == 0 {
+                Mode::Published
+            } else {
+                Mode::Compare
+            },
+            draft: (i == 1).then(|| draft.clone()),
+            external: false,
+            retry: None,
+        };
+        app.validate_test(GTM, &plan, &request)?;
+        thread.admit(request, 1, || {
+            counter += 1;
+            counter.to_string()
+        })?;
+        let t = thread.turns.last_mut().unwrap();
+        for (j, b) in t.branches.clone().into_iter().enumerate() {
+            t.branches[j] = app.test_branch(&plan, t, b, |_, _| Ok(()))?;
+        }
+        t.end("completed");
+    }
+    let t = &thread.turns[1];
+    assert_eq!(t.prefix.len(), 1);
+    assert_eq!(t.branches[0].before, t.branches[1].before);
+    assert_eq!(t.branches[0].answer.as_ref(), Some(&script.regression));
+    assert_eq!(t.branches[1].answer.as_ref(), Some(&script.correction));
+    assert_eq!(
+        thread
+            .turns
+            .iter()
+            .flat_map(|t| &t.branches)
+            .map(|b| b.tools.len())
+            .sum::<usize>(),
+        1
+    );
+    assert_eq!(app.test_plan(GTM)?, plan);
+    Ok(())
+}

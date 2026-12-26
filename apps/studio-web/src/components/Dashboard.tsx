@@ -1,5 +1,6 @@
+import { friendlyName } from "./Collection";
 import { RegistryButton } from "@accord360/ui";
-import { stepLibrary } from "../stepLibrary";
+
 import { useEffect, useState } from "react";
 import {
   Button,
@@ -25,7 +26,7 @@ import {
 } from "lucide-react";
 import type { App, Item, Rights } from "../api";
 import { listRuns, type Run } from "../api/runs";
-import { DeploymentPanel } from "./project/DeploymentPanel";
+
 import { HarnessActivity } from "./HarnessActivity";
 import { label } from "./Collection";
 
@@ -226,7 +227,6 @@ export function Dashboard({
     { name: "Agents", icon: Bot, count: agents.length },
     { name: "Workflows", icon: Workflow, count: flows.length },
     { name: "Tools", icon: Wrench, count: tools.length },
-    { name: "Steps", icon: GitBranch, count: stepLibrary(items).length },
   ];
   return (
     <div className="workbench dashboard">
@@ -238,7 +238,9 @@ export function Dashboard({
           </small>
         </div>
         {rights.execute && agents.some((a) => !a.internal) && (
-          <Button onClick={() => inspect()}>
+          <Button
+            onClick={() => open(agents.find((a) => !a.internal)!.key, true)}
+          >
             <Play />
             Open playground
           </Button>
@@ -288,11 +290,11 @@ export function Dashboard({
                   {rights.execute && !a.internal && (
                     <Button
                       variant="secondary"
-                      aria-label={"Chat with " + a.id}
+                      aria-label={"Test " + a.id}
                       onClick={() => open(a.key, true)}
                     >
                       <MessageSquare />
-                      Chat
+                      Playground
                     </Button>
                   )}
                 </div>
@@ -319,7 +321,7 @@ export function Dashboard({
                   onClick={() => open(t.key)}
                 >
                   <Terminal />
-                  <span className="dash-name">{label(t.id)}</span>
+                  <span className="dash-name">{friendlyName(t.id)}</span>
                   <ChevronRight />
                 </RegistryButton>
               ))}
@@ -349,7 +351,7 @@ export function Dashboard({
                     onClick={() => open(w.key)}
                   >
                     <GitBranch />
-                    <span className="dash-name">{label(w.id)}</span>
+                    <span className="dash-name">{friendlyName(w.id)}</span>
                     <small>
                       {count} {count === 1 ? "step" : "steps"}
                     </small>
@@ -363,11 +365,7 @@ export function Dashboard({
         </div>
         {rights.traces && <Recent inspect={inspect} />}
       </div>
-      {rights.reviewed_deployment && (
-        <DeploymentPanel
-          key={JSON.stringify([app.workspace, app.application, app.generation])}
-        />
-      )}
+
       {rights.traces && <HarnessActivity />}
     </div>
   );

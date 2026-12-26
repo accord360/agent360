@@ -107,6 +107,9 @@ pub trait IdentityVerifier: Send + Sync {
     fn webhook_auth_method(&self) -> Option<&'static str> {
         None
     }
+    fn external_test_inference(&self, _: &HeaderMap) -> bool {
+        false
+    }
     fn studio_access(&self, _: &HeaderMap) -> Option<StudioAccess> {
         None
     }
@@ -154,6 +157,7 @@ impl Default for HttpSettings {
     }
 }
 struct HttpState<S> {
+    playground: Arc<admin::Tests>,
     app: Arc<Application<'static, S>>,
     identity: Arc<dyn IdentityVerifier>,
     settings: HttpSettings,
@@ -166,6 +170,7 @@ impl<S> Clone for HttpState<S> {
             identity: self.identity.clone(),
             settings: self.settings.clone(),
             slack_connections: self.slack_connections.clone(),
+            playground: self.playground.clone(),
         }
     }
 }
@@ -281,6 +286,7 @@ fn router_with_connections<S: RunStore + 'static>(
         .layer(axum::middleware::from_fn(observe_request))
         .layer(DefaultBodyLimit::max(constants::MAX_HTTP_BODY))
         .with_state(HttpState {
+            playground: Arc::default(),
             app,
             identity,
             settings,
@@ -425,7 +431,7 @@ async fn chat<S: RunStore + 'static>(
         }
     }
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MessageAction {
     thread: String,
@@ -1463,6 +1469,7 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
                 .layer(axum::middleware::from_fn(observe_request))
                 .layer(DefaultBodyLimit::max(constants::MAX_HTTP_BODY))
                 .with_state(HttpState {
+                    playground: Arc::default(),
                     app: app.clone(),
                     identity,
                     settings: self.http.clone(),
@@ -1866,6 +1873,7 @@ mod tests {
             ingress: Some(ingress),
         };
         let state = HttpState {
+            playground: Arc::default(),
             app: Arc::new(Application::new(MemoryRunStore::default())),
             identity: Arc::new(LocalIdentity),
             settings: HttpSettings::default(),
