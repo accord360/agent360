@@ -84,7 +84,7 @@ pub struct SourceView {
     pub local_apply: bool,
     pub remote_review: bool,
 }
-fn path(p: &ProjectBinding, file: &str) -> String {
+pub(super) fn path(p: &ProjectBinding, file: &str) -> String {
     if p.root == "." {
         file.into()
     } else {

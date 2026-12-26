@@ -8,6 +8,16 @@ belong to that server. Closing the browser does not stop a run.
 
 Open **Connect project** at `/connect-project` to inspect a local or hosted Git revision without signing into a harness. This requires an explicitly configured [source connector](SOURCE_PROVIDERS.md). It runs independently of the existing development writer.
 
+### Submit a Git review
+
+With an authorized hosted project selected, look for **Review access**. Choose a mapped file, edit the draft and use **Preview changes**. Check the repository, target, base commit, owners, affected placements, migration or policy warnings and every file diff. A local comparison cannot submit. Without a verified build, a configured review client and the required grants, discovery stays read-only.
+
+**Confirm and open review** writes the confirmed patch to a dedicated branch and requests review at the provider. To revise an open review against the same base, select its number under **Destination** and preview the complete replacement diff. Changes must have the same affected owners. Studio keeps the draft in the current tab on a conflict or denied operation. Copy it before refreshing, changing projects or leaving the page. A new review, merge or refresh cannot activate a release.
+
+If the response is lost, retry the same confirmation. **Review history** shows the last 20 submitted intents for this project and principal. **Check provider** reconciles a recorded head. A pending intent with no recorded head needs the same preview and submission to reconcile. A head changed outside Studio needs a fresh review. The proposed revision is the review branch commit. Merged is the provider's confirmed merge commit. Deployed comes from the independent runtime record and can remain older or unavailable.
+
+After review and merge in the Git service, switch a clean local checkout to the destination branch and run `git pull --ff-only`. No database export is involved. After a developer merges an independent change, use **Refresh** to resolve the new Git revision. Supply fresh verification evidence for that revision before submitting further changes. Rebuild and deploy through the ordinary release process.
+
 ## Navigation and diagnostics
 
 Dashboard lives at `/`. Browse `/agents`, `/workflows`, `/steps`, `/tools`,

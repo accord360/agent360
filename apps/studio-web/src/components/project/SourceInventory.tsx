@@ -2,7 +2,14 @@ import { useState } from "react";
 import { TextField } from "@accord360/ui";
 import { GitBranch } from "lucide-react";
 import type { View } from "../../api/sources";
-export function SourceInventory({ view }: { view: View }) {
+import { GitReview } from "./GitReview";
+export function SourceInventory({
+  view,
+  ticket,
+}: {
+  view: View;
+  ticket?: string;
+}) {
   const { identity, locator, revision, entry_path, entry_object } =
     view.binding;
   const [filter, set] = useState("");
@@ -67,16 +74,19 @@ export function SourceInventory({ view }: { view: View }) {
           : "File names and index claims come from Git. No matching build evidence is available."}
       </p>
       <div className="source-access">
-        <strong>Read only</strong>
+        <strong>
+          {ticket && view.remote_review ? "Review access" : "Read only"}
+        </strong>
         <span>
           Local apply ·{" "}
           {view.local_apply ? "separate writer required" : "unavailable"}
         </span>
         <span>
           Remote review ·{" "}
-          {view.remote_review ? "separate review required" : "unavailable"}
+          {ticket && view.remote_review ? "enabled" : "unavailable"}
         </span>
       </div>
+      {ticket && <GitReview view={view} ticket={ticket} />}
       <TextField
         aria-label="Filter declarations and files"
         placeholder="Filter declarations and files"

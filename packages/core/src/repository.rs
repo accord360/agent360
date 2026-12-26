@@ -120,9 +120,23 @@ pub struct ReviewSupport {
     pub reconciliation: bool,
     pub verified_events: bool,
 }
-/// Optional extension. A future review host must still authorize each mutation.
+mod review;
+pub use review::*;
+/// Optional, server-only extension. Each operation must reauthorize the scoped grant.
 pub trait ReviewExtension: Send + Sync {
     fn support(&self) -> ReviewSupport;
+    /// Atomically fast-forward the scoped branch, or reconcile an identical write.
+    fn write(&self, _: &ReviewContext<'_>, _: &ReviewPatch) -> Reply<ObjectId> {
+        Err(Failure::Unsupported)
+    }
+    /// Find by exact repository, source branch and base, including closed reviews.
+    fn find(&self, _: &ReviewContext<'_>) -> Reply<Option<RemoteReview>> {
+        Err(Failure::Unsupported)
+    }
+    /// Create only if absent. A retry must return the same review.
+    fn open(&self, _: &ReviewContext<'_>, _: &ObjectId) -> Reply<RemoteReview> {
+        Err(Failure::Unsupported)
+    }
 }
 /// One trusted implementation per configured provider instance and installation.
 /// Never return raw provider errors or fetch a moving head for a pinned read.

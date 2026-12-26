@@ -6,7 +6,7 @@ Build a trusted connector against `agent360_sdk::sources`. The independent [exam
 2. Resolve credentials privately, bind the installation to the current principal and tenant, and check expiration, cancellation and revocation before and after I/O. Scope repository access to exact approved ID and locator pairs. Reject replacements. Use bounded timeouts, page sizes and response sizes. Return only typed failures. No response body, URL, credential or exception text belongs in an error.
 3. Supply full lowercase SHA-1 or SHA-256 commit IDs and bounded branch lists. List only regular files, retain object identity, and read immutable objects at the pinned commit. Never follow links, redirects or server-provided URLs. The registry pages results against the authorized inventory and grant. Never cache an authorization decision across requests.
 4. Use `conformance::exercise` with a fixture containing two branches, a known file and an absent reference. Test revocation during reads and credential filtering separately. Run `cargo test -p agent360-sdk --test sources`.
-5. Read is the default. Implement `ReviewExtension` only for operations the adapter can prove. A grant and an implementation must both authorize review. This connector never dispatches writes. A future review service owns submission and reconciliation.
+5. Read is the default. Implement `ReviewExtension` only for operations the adapter can prove. A grant and an implementation must both authorize review. Review operations require a separately enabled, verified binding.
 
 ## Tested variants
 
@@ -95,7 +95,7 @@ Use the exact branch and full object ID returned by `refs` for `main` and `COMMI
 
 Only the trusted host may supply `Allow.evidence` from a verified build. Match `identity` (tenant, provider, instance, installation, repository ID and project), `commit`, `entry_digest` and `index_digest` to independently validated build records. The last two are lowercase SHA-256 digests over exact UTF-8 bytes. Do not promote a checkout's own hashes into trusted evidence. Unverified labels remain claims. Set an optional top-level `runtime` from an authenticated deployment record containing the same identity and the deployed commit. A different identity blocks combined operations. The picker does not infer runtime identity from names or the current Studio session.
 
-A separate planner must call `SourceHost::recheck` with the original session and ticket, require a verified view and matching capability and reauthorize the actual operation. Tickets alone grant no privileges. The source protocol accepts no apply, publish, commit, build, review or deploy command.
+A separate planner must call `SourceHost::recheck` with the original session and ticket, require a verified view and matching capability and reauthorize the actual operation. Tickets alone grant no privileges. The review RPC accepts only the selected ticket and typed review operations. Direct apply, publish, arbitrary commit, build and deploy commands remain unavailable.
 
 The [standalone example](../packages/sdk/examples/custom-source/src/main.rs) calls `serve_one` with its own registry. Build with `cargo build --manifest-path packages/sdk/examples/custom-source/Cargo.toml --locked`. Configure `AGENT360_SOURCE_HOST` to the resulting `private-git` binary and `AGENT360_SOURCE_PROVIDER_STATE` to a private absolute SQLite path. Use the same access secret flow as above. The example serves only synthetic repository objects. The CLI and Studio invoke the trusted host with `sources rpc`, send one bounded JSON request via stdin and consume one JSON response. Treat stdout as a private protocol. Never print provider errors, environment variables or request bodies.
 
@@ -110,3 +110,40 @@ export AGENT360_TEST_SOURCE_FIXTURE="$PWD/target/debug/examples/source_fixture"
 ```
 
 The test connector is only for disposable fixtures. The tests exercise both project roots, hosted clients against in-memory responses, a no-remote Git checkout, the independent provider, the Studio server gateway and rendered inventory. They test missing, stale and forged evidence separately from matching evidence, and verify that discovery leaves Git unchanged. No cloud account, Slack connection or provider write is exercised.
+
+## Optional Git review service
+
+Discovery is read-only by default. The review host must be isolated from untrusted code, have a private temporary directory, a trusted Git executable and a private SQLite state file per deployment. Keep the production browser and local writer separate. Use the SDK source host in a private process or an isolated service account. The development Compose connector remains local and read-only.
+
+For one hosted installation, set `grant.review` to true. Add a sibling `review` object alongside `grant`, `projects` and `adapter`. This example grants one prompt. Replace the sample IDs and the expiry with actual trusted values.
+
+```json
+{
+  "token_env": "AGENT360_SOURCE_PROVIDER_REVIEW",
+  "expires_ms": 0,
+  "policy": {
+    "hosting": "self_hosted",
+    "scope": {
+      "tenant": "org",
+      "principal": "dev",
+      "instance": "git",
+      "installation": "engineering",
+      "repository": { "id": "42", "locator": "engineering/mono" },
+      "project": "gtm",
+      "root": "apps/gtm",
+      "target": "main"
+    },
+    "owners": ["prompt/gtm"]
+  }
+}
+```
+
+Use `managed` for a managed installation. Match the grant, verified evidence, project root and full repository identity exactly. Use a separate installation-scoped write token with at most one hour remaining. Rotate it and its absolute millisecond expiry through the trusted host. Restrict pushes to the dedicated `agent360/` namespace at the provider and protect the destination. The connector uses Git over HTTPS for bare object transfers and the provider pull request endpoints for lookup and creation. See [GitHub](https://docs.github.com/en/rest/pulls/pulls), [Bitbucket Cloud](https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/) and [Azure Repos](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/create?view=azure-devops-rest-7.1). Offline fixtures cover these protocols. Live credentials and provider-specific branch rules require installation testing.
+
+For an independent connector, wrap the discovery implementation with `WithReviews(provider, extension)`. Implement `ReviewExtension` with a deterministic, expected-head write, an authoritative branch and destination lookup including closed reviews, and idempotent open. Validate the context before each effect. Call `SourceHost::enable_reviews` with a trusted policy. Run `conformance::review_access` plus the failure cases in `packages/sdk/tests/reviews.rs`. A local SDK host can enable comparison with `Hosting::Local` and explicit local and review grants. For the bundled local adapter, set policy hosting to `local`, grant both `local_apply` and `review`, and omit the review token and expiry. A local comparison cannot invoke remote submission.
+
+The connector verifies server-supplied file grants and every owner. Review operations accept a mapped file and its complete proposed text. Direct index edits are refused. For registration, table, workspace and sandbox edits an isolated trusted builder must independently check the proposed source and supply a `policy.checks` entry with the full base commit (`base`), project-relative `path`, lowercase SHA-256 over the exact proposed bytes (`after_digest`), regenerated index text (`index`) and affected component keys (`affected`). Include every impacted consumer and any additional index grant. The host must supply these checks outside Git. No builder runs in the writer. An unsupported transformation or missing check blocks submission. No migration or report action runs during review.
+
+A trusted webhook ingress must validate the provider's native signature and installation before calling `SourceHost::review_event`. Pass a separate installation relay key of at least 32 bytes, the exact JSON bytes of a `ReviewEvent` and their binary HMAC-SHA256. The normalized envelope contains identity, hosting, delivery ID, source branch and millisecond timestamp. It expires after five minutes. The connector ignores approval payloads, deduplicates deliveries, checks grants and fetches the current review independently. Manual inspection works without a webhook receiver. The SDK supplies the receiver boundary, not an internet-facing webhook endpoint.
+
+The local journal records intent fingerprints, affected owner IDs, revisions, delivery IDs and review state. It never stores source text or credentials. Back it up with the connector state and use a single shared journal for retries. Pending entries survive process restarts. The journal is separate from the application database and requires operator retention management.

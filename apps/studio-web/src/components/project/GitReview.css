@@ -1,0 +1,34 @@
+.git-review,
+.review-diff {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.git-review {
+  padding: 20px 0;
+  border-block: 1px solid var(--a360-border);
+}
+.git-review textarea {
+  font-family: monospace;
+  min-height: 240px;
+  white-space: pre;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.git-review .review-revisions {
+  margin-block: 12px;
+}
+.git-review .review-diff {
+  font-size: 14px;
+}
+.git-review .se-changes {
+  max-height: 28rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.git-review fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

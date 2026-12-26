@@ -13,7 +13,46 @@ export type Target = {
   branch: string;
   commit: string;
 };
+export type ReviewOperation =
+  | { kind: "read"; path: string }
+  | { kind: "history" }
+  | { kind: "inspect"; id: string }
+  | { kind: "preview"; path: string; after: string; previous?: string }
+  | {
+      kind: "submit";
+      path: string;
+      after: string;
+      previous?: string;
+      confirmation: string;
+    };
+export type ReviewRecord = {
+  id: string;
+  branch: string;
+  base: string;
+  head: string | null;
+  remote: {
+    id: string;
+    head: string;
+    merged: string | null;
+    state: "open" | "closed" | "merged";
+  } | null;
+};
+export type ReviewResult = {
+  history?: ReviewRecord[];
+  plan?: {
+    files: { path: string; before: string; after: string }[];
+    owners: string[];
+    affected: string[];
+    impacts: string[];
+  };
+  confirmation?: string;
+  branch?: string;
+  target?: string;
+  remote?: ReviewRecord["remote"];
+  id?: string;
+};
 export type SourceCommand =
+  | { action: "review"; ticket: string; operation: ReviewOperation }
   | { action: "login"; access: string }
   | { action: "status" | "refresh" | "disconnect" | "list" }
   | { action: "repositories"; instance: string }
@@ -51,6 +90,8 @@ export type View = {
   components: { key: string; class: string; files: string[] }[];
 };
 export type SourceResult = {
+  review?: ReviewResult;
+  reviewTicket?: string;
   installations?: Installation[];
   repositories?: { id: string; locator: string }[];
   refs?: Revision[];

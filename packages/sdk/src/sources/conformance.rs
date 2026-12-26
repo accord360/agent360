@@ -26,3 +26,31 @@ pub fn exercise(
     c.cancel();
     check(tree.read(file, &c) == Err(Failure::Cancelled))
 }
+
+/// Side-effect-free checks for both hosted and independently implemented extensions.
+pub fn review_access(access: &Access, scope: &ReviewScope) -> Reply<()> {
+    let c = ExecutionControl::default();
+    let ext = access.review_extension(scope, &c)?;
+    check(ext.support().expected_head && ext.support().reconciliation)?;
+    for key in [
+        "tenant",
+        "principal",
+        "installation",
+        "instance",
+        "target",
+        "repo",
+    ] {
+        let mut other = scope.clone();
+        match key {
+            "tenant" => other.tenant.push('x'),
+            "principal" => other.principal.push('x'),
+            "installation" => other.installation.push('x'),
+            "instance" => other.instance.push('x'),
+            "target" => other.target = "agent360/forbidden".into(),
+            _ => other.repository.id.push('x'),
+        }
+        check(access.review_extension(&other, &c).is_err())?;
+    }
+    c.cancel();
+    check(access.review_extension(scope, &c).is_err())
+}

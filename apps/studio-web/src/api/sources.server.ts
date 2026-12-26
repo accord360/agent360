@@ -20,6 +20,7 @@ const verbs = new Set([
   "status",
   "refresh",
   "disconnect",
+  "review",
 ]);
 const errors = new Set([
   "invalid",
@@ -77,6 +78,9 @@ function exchange(
           JSON.parse(
             JSON.stringify({
               view,
+              review: request.action === "review" ? raw.review : undefined,
+              reviewTicket:
+                view && raw.review_enabled === true ? raw.ticket : undefined,
               projects,
               refs,
               repositories,
@@ -99,7 +103,12 @@ export async function invoke(
 ): Promise<{ data: SourceResult; session?: string }> {
   const host = process.env.AGENT360_SOURCE_HOST;
   if (!host || !isAbsolute(host)) return { data: { error: "disabled" } };
-  if (!cmd || !verbs.has(cmd.action) || JSON.stringify(cmd).length > 4096)
+  if (
+    !cmd ||
+    !verbs.has(cmd.action) ||
+    Buffer.byteLength(JSON.stringify(cmd)) >
+      (cmd.action === "review" ? 516096 : 4096)
+  )
     return { data: { error: "invalid" } };
   for (const [k, s] of sessions)
     if (s.expires <= Date.now()) sessions.delete(k);
@@ -139,7 +148,7 @@ export async function invoke(
     s.expires <= Date.now()
   )
     return { data: { error: "stale" } };
-  if (data.error === "denied") {
+  if (data.error === "denied" && cmd.action !== "review") {
     sessions.delete(cookie);
     return { data: { error: "expired" } };
   }

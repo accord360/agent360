@@ -44,6 +44,11 @@ export function ConnectProject() {
     ),
     [refs, setRefs] = useState<Revision[]>([]),
     [projects, setProjects] = useState<Project[]>([]);
+  const [ticket, setTicket] = useState<string>();
+  function selected(s: SourceResult) {
+    setTicket(s.reviewTicket);
+    show(s.view);
+  }
   const [view, show] = useState<View>(),
     [busy, setBusy] = useState(true),
     [error, setError] = useState(""),
@@ -97,7 +102,7 @@ export function ConnectProject() {
   useEffect(() => {
     void run({ action: "list" }, (d) => {
       ready(d);
-      void run({ action: "status" }, (s) => show(s.view));
+      void run({ action: "status" }, selected);
     });
     return () => {
       seq.current++;
@@ -192,9 +197,7 @@ export function ConnectProject() {
                     </Button>
                     <Button
                       disabled={busy}
-                      onClick={() =>
-                        void run({ action: "refresh" }, (s) => show(s.view))
-                      }
+                      onClick={() => void run({ action: "refresh" }, selected)}
                     >
                       <RefreshCw size={15} />
                       Refresh
@@ -202,7 +205,8 @@ export function ConnectProject() {
                   </div>
                   <SourceInventory
                     view={view}
-                    key={view.binding.revision.commit}
+                    ticket={ticket}
+                    key={ticket ?? view.binding.revision.commit}
                   />
                 </>
               ) : (
@@ -344,7 +348,7 @@ export function ConnectProject() {
                       onClick={() =>
                         void run(
                           { action: "open", target, project: p.id },
-                          (d) => show(d.view),
+                          selected,
                         )
                       }
                     >
