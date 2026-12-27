@@ -58,12 +58,20 @@ impl ExecutionControl {
     }
     pub fn charge(&self, limit: usize) -> Result<()> {
         self.check()?;
-        self.calls
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < limit).then_some(n + 1)
-            })
-            .map(|_| ())
-            .map_err(|_| Error("composition call budget exhausted".into()))
+        // Keep the minimum supported compiler and never increment a saturated counter.
+        let mut current = self.calls.load(Ordering::Acquire);
+        while current < limit {
+            match self.calls.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(observed) => current = observed,
+            }
+        }
+        Err(Error("composition call budget exhausted".into()))
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);

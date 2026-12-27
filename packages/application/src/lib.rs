@@ -119,3 +119,5 @@ pub mod releases;
 pub mod inventory;
 pub mod operator;
 pub mod playground;
+
+pub mod workflows;
