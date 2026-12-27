@@ -1,6 +1,6 @@
 # Workspace and Sandbox verification
 
-The thirty scenarios below map to tests in [mounted.rs](../../../packages/sdk/tests/mounted.rs), the [external consumer](../../../scripts/fixtures/workspace-project.rs) and the indicated integration suites. Tests use synthetic data. No live deployment, desktop control, hosted embedding requests or messaging are required.
+The thirty scenarios below map to tests in [mounted.rs](../../../../packages/sdk/tests/mounted.rs), the [external consumer](../../../../scripts/fixtures/workspace-project.rs) and the indicated integration suites. Tests use synthetic data. No live deployment, desktop control, hosted embedding requests or messaging are required.
 
 | Capability | Scenario | Evidence |
 | --- | --- | --- |
