@@ -1,4 +1,4 @@
-//! Normalize only the selected types and configured uses. No endpoint starts here.
+//! Infer trigger types from configured uses. No endpoint starts here.
 use super::*;
 use crate::authoring::Named;
 use std::collections::BTreeSet;
@@ -48,7 +48,8 @@ impl TriggerKind {
 }
 #[derive(Default)]
 pub(super) struct Routing {
-    types: BTreeSet<TriggerKind>,
+    // Compatibility for older inventories that explicitly select SDK types.
+    explicit_types: BTreeSet<TriggerKind>,
     triggers: BTreeMap<&'static str, Named<WorkflowTrigger>>,
     pairs: Vec<(&'static str, &'static str)>,
     channels: BTreeMap<&'static str, (Option<TriggerPreset>, ProjectSource)>,
@@ -127,7 +128,7 @@ impl Named<Notification> {
 }
 impl ProjectBuilder {
     pub fn trigger_type(mut self, kind: TriggerKind) -> Result<Self> {
-        if !self.routing.types.insert(kind) {
+        if !self.routing.explicit_types.insert(kind) {
             return Err(Error(format!("duplicate SDK trigger type: {kind:?}")));
         }
         Ok(self)
@@ -138,26 +139,13 @@ impl ProjectBuilder {
     }
     pub(super) fn resolve_routes(mut self) -> Result<Self> {
         let Routing {
-            types,
+            explicit_types: _,
             mut triggers,
             pairs,
             channels,
             notifications,
         } = std::mem::take(&mut self.routing);
-        for (id, t) in &triggers {
-            if !types.contains(&t.value.kind) {
-                return Err(Error(format!(
-                    "trigger/{id}: missing selected SDK type {:?}",
-                    t.value.kind
-                )));
-            }
-        }
         for (id, (event, source)) in channels {
-            if !types.contains(&TriggerKind::UserMessage) {
-                return Err(Error(format!(
-                    "channel/{id}: missing selected USER_MESSAGE"
-                )));
-            }
             let Some(event) = event else { continue };
             if self.extensions.presets.contains_key(event.id)
                 || !self.declarations.iter().any(|(key, d)| {

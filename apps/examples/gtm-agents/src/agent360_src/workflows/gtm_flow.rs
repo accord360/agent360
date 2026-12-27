@@ -1,4 +1,4 @@
-use crate::deployment::constants::GTM_FLOW;
+use crate::agent360_src::settings::constants::GTM_FLOW;
 use agent360_sdk::{Error, Result};
 
 /// Validate an incoming gtm request before the configured generation step.
@@ -19,10 +19,10 @@ pub(crate) fn gtm_flow() -> agent360_sdk::Workflow<String, agent360_sdk::messagi
             .version("4")
             .then(validate_message::step(Effect::Pure))
             .then(
-                b.call_agent::<String, String>(crate::deployment::constants::GTM)?
+                b.call_agent::<String, String>(crate::agent360_src::settings::constants::GTM)?
                     .review_if(
                         b.review_required(),
-                        crate::deployment::constants::DEMO_OWNER,
+                        crate::agent360_src::settings::constants::DEMO_OWNER,
                     ),
             )
             .then(b.reply()?.text("reply"))

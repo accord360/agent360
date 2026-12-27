@@ -13,10 +13,10 @@ pub use state::{ProjectMemory, ProjectStorage};
 mod registry;
 mod resources;
 pub use registry::{
-    AgentChannel, AgentProcessor, AgentSettings, LlmAgent, ModelProcessor,
+    AgentChannel, AgentProcessor, AgentSandbox, AgentSettings, LlmAgent, ModelProcessor,
     Notification as AuthoredNotification, Project, ProjectAgent, ProjectBuilder, ProjectResource,
-    ProjectSource, ProjectTrigger, ReplyPolicy, SelectedAgent, TriggerKind, WebhookAccess,
-    WorkflowTrigger, generation_only,
+    ProjectSource, ProjectTrigger, ReplyPolicy, RuntimeWorkspaceView, SelectedAgent, TriggerKind,
+    WebhookAccess, WorkflowTrigger, WorkspaceRuntime, generation_only,
 };
 pub use resources::*;
 
@@ -138,5 +138,7 @@ fn project_layout_is_explicit_and_non_destructive() -> io::Result<()> {
     fs::remove_dir_all(root)
 }
 
+mod inline;
+pub use inline::{AgentIdentity, Identity, Workspace, WorkspaceMount};
 mod mounted;
 pub use mounted::*;

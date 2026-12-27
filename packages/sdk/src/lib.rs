@@ -34,6 +34,17 @@ pub use agent360_macros::{
 };
 
 pub mod authoring;
+mod code_mode;
+pub use code_mode::CodeMode;
+mod capabilities;
+mod generation;
+pub use capabilities::{AgentServices, Voice};
+pub mod guardrails;
+pub use generation::{AgentSelection, Generated, GenerationStream};
+mod remote_typescript;
+mod thread_stream;
+pub use remote_typescript::{RemoteJob, RemoteTypescript, RemoteWorker, WorkerIsolation};
+pub use thread_stream::{ThreadReply, ThreadStream};
 pub mod launch;
 pub use authoring::{
     AgentMemory, AgentWorkspace, ApplicationStorage, DataTable, LongTerm, ModelBinding,
@@ -45,7 +56,10 @@ pub use launch::Launcher;
 pub mod messaging;
 pub mod migration;
 pub mod project;
-pub use project::{Configured, SandboxBuilder, WorkspaceBuilder};
+pub use project::{
+    AgentIdentity, AgentSandbox, Configured, Identity, RuntimeWorkspaceView, SandboxBuilder,
+    WorkspaceBuilder, WorkspaceDefinition, WorkspaceRuntime,
+};
 pub mod workspace;
 pub use project::{
     AgentChannel, AgentProcessor, AgentSettings, LlmAgent, ModelProcessor, Project, ProjectAgent,
@@ -70,7 +84,9 @@ mod host;
 mod sequence;
 pub use authoring::{Workflow, WorkflowStep};
 pub use builder::{AgentBuilder, BuiltAgent, Model};
-pub use host::{ApplicationBuilder, BusyPolicy, Chat, Host, RunHandle, Session, WorkflowBuilder};
+pub use host::{
+    ApplicationBuilder, BusyPolicy, Chat, Host, RunHandle, Session, WorkSignal, WorkflowBuilder,
+};
 pub use sequence::{Branch, Each, Indexed, ItemOutcome, Sequence, TypedStep, map};
 #[doc(hidden)]
 pub use serde as __serde;
@@ -131,3 +147,4 @@ pub mod builtins;
 
 /// Scoped workspace capabilities and trusted execution adapters.
 pub use isolation::mounted;
+pub use mounted::WorkspaceSession;

@@ -427,12 +427,101 @@ impl<S: RunStore + 'static> Chat<S> {
     }
 }
 
+/// Transient background notifications derived solely from authorized committed state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkSignal {
+    Queued,
+    Running,
+    Waiting { questions: Vec<String> },
+    Completed,
+    Failed,
+    Cancelled,
+    HistoryGap,
+}
 pub struct RunHandle<S> {
     app: Arc<Application<'static, S>>,
     id: String,
     caller: VerifiedCaller,
 }
 impl<S: RunStore + 'static> RunHandle<S> {
+    pub fn tool_questions(&self) -> Result<Vec<ToolQuestion>> {
+        self.app.tool_questions(&self.id, &self.caller)
+    }
+    pub fn answer_tool(&self, answer: ToolAnswer) -> Result<GraphRun> {
+        self.app.answer_tool(&self.id, &self.caller, answer)
+    }
+    pub fn output(&self, after: Option<OutputCursor>) -> Result<OutputPage> {
+        self.app.observe_output(&self.id, &self.caller, after)
+    }
+    /// Follow committed reply frames until completion, human input or a gap.
+    /// Returning false detaches this reader only.
+    pub async fn follow_output(
+        &self,
+        mut cursor: Option<OutputCursor>,
+        mut receive: impl FnMut(OutputPage) -> bool,
+    ) -> Result<()> {
+        loop {
+            let app = self.app.clone();
+            let id = self.id.clone();
+            let caller = self.caller.clone();
+            let page =
+                crate::builder::blocking(move || app.observe_output(&id, &caller, cursor)).await?;
+            let stop = page.gap || page.idle();
+            let wait = !page.has_more;
+            cursor = Some(page.cursor.clone());
+            if (stop || !page.frames.is_empty()) && !receive(page) {
+                return Ok(());
+            }
+            if stop {
+                return Ok(());
+            }
+            if wait {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        }
+    }
+    /// Notify one subscribed caller when background work changes state. Reattach
+    /// after a human decision with the returned cursor. No notification writes memory.
+    pub async fn follow_work(
+        &self,
+        mut cursor: Option<OutputCursor>,
+        mut notify: impl FnMut(WorkSignal) -> bool,
+    ) -> Result<OutputCursor> {
+        let mut last = None;
+        loop {
+            let app = self.app.clone();
+            let id = self.id.clone();
+            let caller = self.caller.clone();
+            let page =
+                crate::builder::blocking(move || app.observe_output(&id, &caller, cursor)).await?;
+            let stop = page.gap || page.idle();
+            let signal = if page.gap {
+                WorkSignal::HistoryGap
+            } else if page.has_more {
+                cursor = Some(page.cursor);
+                continue;
+            } else {
+                match page.status {
+                    RunStatus::Queued => WorkSignal::Queued,
+                    RunStatus::Running => WorkSignal::Running,
+                    RunStatus::WaitingForInput
+                    | RunStatus::WaitingForApproval
+                    | RunStatus::Paused => WorkSignal::Waiting {
+                        questions: page.pending,
+                    },
+                    RunStatus::Succeeded => WorkSignal::Completed,
+                    RunStatus::Failed => WorkSignal::Failed,
+                    RunStatus::Cancelled => WorkSignal::Cancelled,
+                }
+            };
+            if last.as_ref() != Some(&signal) && !notify(signal.clone()) || stop {
+                return Ok(page.cursor);
+            }
+            last = Some(signal);
+            cursor = Some(page.cursor);
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
     pub fn observe(&self, after: Option<EventCursor>) -> Result<Observation> {
         self.app.observe_run(&self.id, &self.caller, after)
     }

@@ -32,6 +32,7 @@ pub struct ToolApproval {
     pub expires_at_ms: u64,
 }
 
+type Condition = dyn Fn(&ToolRequest) -> bool + Send + Sync;
 type Lookup = dyn Fn(&ToolRequest) -> Option<ToolApproval> + Send + Sync;
 
 #[derive(Clone, Default)]
@@ -39,6 +40,8 @@ pub struct ToolPolicy {
     allowed: Option<BTreeSet<String>>,
     protected: BTreeSet<String>,
     lookup: Option<Arc<Lookup>>,
+    conditions: Vec<Arc<Condition>>,
+    human: Vec<Arc<Condition>>,
 }
 impl std::fmt::Debug for ToolPolicy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -55,6 +58,25 @@ impl ToolPolicy {
     }
     pub fn require_approval(mut self, name: impl Into<String>) -> Self {
         self.protected.insert(name.into());
+        self
+    }
+    /// Request a durable caller decision in addition to the host approval policy.
+    pub fn ask_caller_when(
+        mut self,
+        condition: impl Fn(&ToolRequest) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.human.push(Arc::new(condition));
+        self
+    }
+    pub fn asks_caller(&self, request: &ToolRequest) -> bool {
+        self.human.iter().any(|f| f(request))
+    }
+    /// Additional restrictions are cumulative and evaluated on processed arguments.
+    pub fn require_approval_when(
+        mut self,
+        condition: impl Fn(&ToolRequest) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.conditions.push(Arc::new(condition));
         self
     }
     /// This read-only lookup can be called repeatedly during preflight and dispatch.
@@ -75,7 +97,8 @@ impl ToolPolicy {
     }
     pub fn permits(&self, request: &ToolRequest) -> bool {
         self.allows(&request.call.name)
-            && (!self.protected.contains(&request.call.name)
+            && (!(self.protected.contains(&request.call.name)
+                || self.conditions.iter().any(|condition| condition(request)))
                 || self
                     .lookup
                     .as_ref()

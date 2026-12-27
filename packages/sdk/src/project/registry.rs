@@ -1,5 +1,7 @@
 //! Explicit, project-local composition. Only validated declarations reach a host.
 mod agent;
+mod managed;
+pub use managed::{AgentSandbox, RuntimeWorkspaceView, WorkspaceRuntime};
 mod inputs;
 pub use inputs::AgentSettings;
 pub(crate) mod call_agent;
@@ -97,6 +99,7 @@ impl ProjectResource {
 
 /// References are resolved by kind within one project, irrespective of declaration order.
 pub struct ProjectAgent {
+    pub(super) network: bool,
     id: String,
     source: ProjectSource,
     pub(super) prompt: ProjectSource,
@@ -120,6 +123,7 @@ pub struct ProjectAgent {
 impl ProjectAgent {
     pub fn new(id: &str, source: ProjectSource, prompt: ProjectSource, model: &str) -> Self {
         Self {
+            network: false,
             id: id.into(),
             source,
             prompt,
@@ -225,6 +229,16 @@ impl ProjectAgent {
         self.policy.surfaces.insert(id.into());
         self
     }
+    pub fn tool_policy(mut self, policy: crate::ToolPolicy) -> Self {
+        self.policy.execution.tools = policy;
+        self
+    }
+    /// Use this agent's model as a single-hop router over the selected specialists.
+    pub fn network(mut self, agents: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.network = true;
+        self.policy.allowed_subagents = agents.into_iter().map(Into::into).collect();
+        self
+    }
     pub fn specialist(mut self, id: &str) -> Self {
         self.policy.allowed_subagents.insert(id.into());
         self
@@ -254,6 +268,11 @@ impl ProjectAgent {
             return Err(Error(format!("inactive profile {}", self.model)));
         };
         let mut model = model.as_ref().clone();
+        if let Some(select) = model.agent_fixtures {
+            let fixture = select(&self.id)?;
+            model.provider = fixture.provider;
+            model.id = fixture.id;
+        }
         if let Some(route) = &self.route {
             get("workflow", route)?;
             if self.policy.surfaces.is_empty() {
@@ -341,6 +360,11 @@ impl ProjectAgent {
                 let Definition::Model(other) = get("model-choice", name)? else {
                     continue;
                 };
+                let other = if name == &self.model {
+                    &model
+                } else {
+                    other.as_ref()
+                };
                 let p = other
                     .profile
                     .as_ref()
@@ -397,6 +421,22 @@ impl ProjectAgent {
                 .execution
                 .processors
                 .push(move |stage, frame: Frame<'_>| processor.apply(stage, frame));
+        }
+        if self.network {
+            if policy.allowed_subagents.is_empty()
+                || policy.allowed_subagents.contains(&self.id)
+                || self.handler.is_some()
+                || !self.tools.is_empty()
+                || !policy.execution.processors.is_empty()
+            {
+                return Err(Error(
+                    "network requires distinct specialists and an unmodified router".into(),
+                ));
+            }
+            policy.strategy = crate::AgentStrategy::Router {
+                provider: format!("network-{}", self.id),
+                model: model.id.clone(),
+            };
         }
         let mut agent = AgentBuilder::new(&self.id)
             .instructions(match self.preset {
@@ -478,6 +518,11 @@ fn lookup<'a>(
 
 type LateSelection = Box<dyn FnOnce(ProjectBuilder, &dyn std::any::Any) -> Result<ProjectBuilder>>;
 pub struct ProjectBuilder {
+    resumable_streams: bool,
+    attachments: BTreeMap<String, (&'static str, &'static str)>,
+    pub(crate) identity: Option<crate::Identity>,
+    owned_workspaces: BTreeMap<String, managed::OwnedWorkspace>,
+    runtimes: BTreeMap<String, Arc<WorkspaceRuntime>>,
     route_locations: RouteLocations,
     pub(crate) profile_inputs: BTreeMap<String, Vec<String>>,
     workflow_symbols: BTreeMap<&'static str, &'static str>,
@@ -485,7 +530,7 @@ pub struct ProjectBuilder {
     pending: Vec<(&'static str, LateSelection)>,
     pub(super) extensions: super::extensions::Extensions,
     id: String,
-    source: ProjectSource,
+    pub(super) source: ProjectSource,
     pub(super) declarations: Vec<(String, Declaration)>,
     pub(crate) optional_workflows: BTreeMap<&'static str, crate::authoring::OptionalWorkflow>,
     workflow_inputs: BTreeMap<&'static str, Box<dyn std::any::Any>>,
@@ -496,6 +541,11 @@ pub struct ProjectBuilder {
 }
 type RouteLocations = BTreeMap<&'static str, (u32, &'static str, &'static str)>;
 impl ProjectBuilder {
+    /// Disable reply journaling and output cursor access without disabling generation.
+    pub fn resumable_streams(mut self, enabled: bool) -> Self {
+        self.resumable_streams = enabled;
+        self
+    }
     #[doc(hidden)]
     pub fn pair_source(
         mut self,
@@ -653,6 +703,14 @@ impl ProjectBuilder {
             Definition::Workflow(graph),
         )
     }
+    /// Include an explicitly registered runtime module in reviewed source
+    /// evidence without making the module editable or executing it.
+    pub fn support(self, id: &str, source: ProjectSource) -> Self {
+        self.resource(
+            ProjectResource::new("registration", id, source, serde_json::json!({}))
+                .read_only("Reviewed project startup component"),
+        )
+    }
     pub fn resource(self, resource: ProjectResource) -> Self {
         self.add(
             &resource.kind.clone(),
@@ -757,6 +815,7 @@ impl ProjectBuilder {
         if let Some(name) = self.workflow_inputs.keys().next() {
             return Err(Error(format!("unselected optional workflow: {name}")));
         }
+        self.resolve_workspace_owners()?;
         ProjectBindings::new(&self.id, &self.declarations).validate()?;
         let mut setup = vec![];
         let mut scopes = BTreeMap::new();
@@ -995,6 +1054,9 @@ impl ProjectBuilder {
         self.extensions.validate()?;
         roles::validate(&declarations, &self.extensions)?;
         let project = Project {
+            resumable_streams: self.resumable_streams,
+            identity: self.identity,
+            runtimes: self.runtimes,
             route_locations: self.route_locations,
             profile_inputs: self.profile_inputs,
             workflow_symbols: self.workflow_symbols,
@@ -1009,6 +1071,7 @@ impl ProjectBuilder {
             workspace_usage,
             source: self.source,
         };
+        project.validate_workspace_runtimes()?;
         if let Some(hashes) = evidence {
             project.compiled_sources(hashes)?;
         } else {
@@ -1123,6 +1186,9 @@ fn valid_id(id: &str) -> bool {
 
 /// A validated, immutable registration plan. It never scans a directory for components.
 pub struct Project {
+    resumable_streams: bool,
+    pub(crate) identity: Option<crate::Identity>,
+    runtimes: BTreeMap<String, Arc<WorkspaceRuntime>>,
     pub(super) route_locations: RouteLocations,
     pub(super) profile_inputs: BTreeMap<String, Vec<String>>,
     pub(super) workflow_symbols: BTreeMap<&'static str, &'static str>,
@@ -1140,6 +1206,11 @@ pub struct Project {
 impl Project {
     pub fn builder(id: &str, source: ProjectSource) -> ProjectBuilder {
         ProjectBuilder {
+            attachments: Default::default(),
+            runtimes: Default::default(),
+            resumable_streams: true,
+            identity: None,
+            owned_workspaces: Default::default(),
             id: id.into(),
             source,
             extensions: Default::default(),
@@ -1198,6 +1269,18 @@ impl Project {
         }
         builder
     }
+    pub(super) fn studio_provider_key(&self, id: &str, agent: &ProjectAgent) -> String {
+        if self.agents.iter().any(|built| {
+            let other = &built.agent.name;
+            other != id
+                && self.agent_config(other).test_model
+                && self.agent_config(other).model == agent.model
+        }) {
+            format!("{}-{id}", agent.model)
+        } else {
+            agent.model.clone()
+        }
+    }
     fn agent_config(&self, id: &str) -> &ProjectAgent {
         let Definition::Agent(a) = &self.declarations[&format!("agent/{id}")].value else {
             unreachable!()
@@ -1226,6 +1309,7 @@ impl Project {
         &self,
         mut config: ApplicationConfig<'static, S>,
     ) -> Result<ApplicationConfig<'static, S>> {
+        config.runtime.resumable_streams &= self.resumable_streams;
         config.runtime.source_defaults = self.reviewed_settings()?;
         config.runtime.authored = self.authored()?;
         config.runtime.selected = self.selected()?;
@@ -1239,19 +1323,57 @@ impl Project {
                     .insert(id.clone(), limit);
                 config.runtime.call_ceilings.insert(id.clone(), ceiling);
             }
+            if let crate::AgentStrategy::Router { provider, .. } = &built.agent.policy.strategy {
+                config
+                    .providers
+                    .push((provider.clone(), built.provider.clone()));
+            }
             if agent.test_model {
+                // A shared profile can have different processors on each agent.
+                let target = self.studio_provider_key(id, agent);
                 config
                     .runtime
                     .studio_model_providers
-                    .insert(id.clone(), agent.model.clone());
-                config
-                    .providers
-                    .push((agent.model.clone(), built.provider.clone()));
+                    .insert(id.clone(), target.clone());
+                config.providers.push((target, built.provider.clone()));
             }
             if let Some(flow) = &agent.route {
                 let mut registration = match agent.handler {
                     Some(agent::Handler::Registration(handler)) => {
                         handler(built.clone().into_options())
+                    }
+                    Some(agent::Handler::Workspace(handler, description, command)) => {
+                        let runtime = self.agent_runtime(id, agent)?;
+                        function_authoring::function_agent(
+                            function_authoring::component_metadata::<String, String>(
+                                id,
+                                description,
+                            ),
+                            built.clone().into_options(),
+                            move |input: String, ctx| {
+                                if let Some((prefix, ordinary)) = command {
+                                    if ctx.invocation.review_evidence.is_none() {
+                                        let envelope;
+                                        let current = if ctx.invocation.selected_context_envelope {
+                                            envelope = serde_json::from_str::<Value>(&input)
+                                                .map_err(|_| {
+                                                    Error("invalid agent context".into())
+                                                })?;
+                                            envelope["current"].as_str().ok_or_else(|| {
+                                                Error("missing current message".into())
+                                            })?
+                                        } else {
+                                            &input
+                                        };
+                                        if let Some(draft) = current.strip_prefix(prefix) {
+                                            return runtime.invoke(draft.to_owned(), ctx, handler);
+                                        }
+                                    }
+                                    return ordinary(input, ctx);
+                                }
+                                runtime.invoke(input, ctx, handler)
+                            },
+                        )
                     }
                     Some(agent::Handler::Message(handler, description)) => {
                         function_authoring::function_agent(

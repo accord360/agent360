@@ -83,6 +83,7 @@ pub trait Middleware: Send + Sync + 'static {
     fn after(&self, outcome: Outcome);
 }
 type Handler = dyn Fn(RequestContext, Value) -> Result<Value> + Send + Sync;
+#[derive(Clone)]
 pub struct Route {
     path: String,
     permission: String,
@@ -194,6 +195,7 @@ impl HostAdapter for DefaultHost {
             .map_err(|_| Error("HTTP host stopped".into()))
     }
 }
+#[derive(Clone)]
 pub struct ServerSettings {
     prefix: String,
     listen: SocketAddr,
@@ -218,6 +220,24 @@ impl ServerSettings {
             routes: vec![],
             hooks: vec![],
         }
+    }
+    pub(crate) fn address(&self) -> SocketAddr {
+        self.listen
+    }
+    pub(crate) fn for_application(
+        mut self,
+        listen: SocketAddr,
+        identity: Arc<dyn IdentityVerifier>,
+    ) -> Result<Self> {
+        if self.identity.is_some() {
+            return Err(Error(
+                "set application authentication once with with_identity".into(),
+            ));
+        }
+        self.listen = listen;
+        self.identity = Some(identity);
+        self.validate(Capabilities::STANDARD)?;
+        Ok(self)
     }
     pub fn listen(mut self, addr: SocketAddr) -> Self {
         self.listen = addr;
@@ -314,16 +334,20 @@ impl ServerSettings {
         caps: Capabilities,
     ) -> Result<Router> {
         self.validate(caps)?;
-        let prefix = normalize(&self.prefix)?;
-        let identity = self.identity.ok_or_else(invalid)?;
         let application = Arc::from(app.application_key());
-        let mut routes = standard_routes(
+        let routes = standard_routes(
             app,
             Arc::new(Checked),
             HttpSettings::default(),
             ResolvedSlackConnections::default(),
             false,
+            None,
         )?;
+        self.wrap(routes, application)
+    }
+    pub(super) fn wrap(self, mut routes: Router, application: Arc<str>) -> Result<Router> {
+        let prefix = normalize(&self.prefix)?;
+        let identity = self.identity.ok_or_else(invalid)?;
         let mut permissions = BTreeMap::new();
         for route in self.routes {
             let path = normalize(&route.path)?;
@@ -379,7 +403,7 @@ struct Gate {
 // Never forward credentials or a caller-controlled identity assertion to the
 // built-in handler. Verification occurs exactly once in the outer boundary.
 tokio::task_local! {static REQUEST:RequestContext;}
-struct Checked;
+pub(super) struct Checked;
 impl IdentityVerifier for Checked {
     fn verify(&self, _: &HeaderMap) -> Result<VerifiedCaller> {
         REQUEST

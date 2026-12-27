@@ -79,7 +79,7 @@ The redundant standalone CLI and server crates have been removed.
 | `agent360-application` | Application registry, typed settings and dispatch across workflow and executor contracts |
 | `agent360-storage` | Memory, SQLite and PostgreSQL run/state adapters |
 | `agent360-providers` | OpenAI, Anthropic and Gemini HTTP adapters plus deterministic Echo fixture |
-| `agent360-gtm-agents` | GTM/HR application with offline fixtures and configured low-cost Gemini path |
+| `agent360-gtm-agents` | GTM/HR application with live Gemini and test-only fixtures |
 | `agent360-studio` | Connection and run view data alongside the [React Studio](STUDIO.md) application |
 
 Core provides the neutral executor and storage contracts. The application layer
@@ -111,7 +111,7 @@ Axum and the configured ingress. `app.start_cli(config)` reuses the same applica
 for local terminal commands. The [GTM agents app](../apps/examples/gtm-agents/README.md)
 shows both modes and Compose.
 
-The default fixture still needs no credentials. OpenAI, Anthropic and Gemini
+SDK starter and GTM tests need no credentials. OpenAI, Anthropic and Gemini
 implement the common synchronous model interface; see [PROVIDERS.md](PROVIDERS.md)
 for configuration, inference controls, source migration and offline acceptance.
 Custom providers can implement [native deltas](PROVIDERS.md#native-provider-deltas).
@@ -168,22 +168,19 @@ inspection. It uses only local delivery captures and enables no live schedule.
 
 ### GTM profiles
 
-Replace the old GTM provider wrapper with SDK `ModelBinding`. The host passes
-a fixture selection or a provider client and primary ID. Each primary profile
-uses its own offline implementation. Both opt into shared Gemini defaults
+GTM project.rs binds the Gemini client and primary ID using SDK `ModelBinding`. Each agent has a separate test double. Both opt into shared Gemini defaults
 and explicitly approve the two host-only alternatives listed in project.rs.
 Model choices use the same reviewed path for GTM and HR but remain independent.
 
 ```sh
-AGENT360_EXAMPLE_MODEL_PROVIDER=fixture cargo run --locked -p agent360-gtm-agents -- start-cli agents list
+cargo test --locked -p agent360-gtm-agents --test terminal
 cargo test --locked -p agent360-gtm-agents --bin gtm-agents
 cargo run --locked -p agent360-gtm-agents -- check-sources
 ```
 
-In fixture mode each agent has one selection and eight calls. In Gemini mode
-the host supplies `GEMINI_API_KEY` separately and can override the primary
-ID via `AGENT360_EXAMPLE_MODEL`. Only the default 3.1 Flash-Lite opts into
-Minimal thinking. The alternatives are 3.5 Flash-Lite and 3.6 Flash.
+For Cargo and Compose, supply `GEMINI_API_KEY` separately and override the primary
+ID via `AGENT360_EXAMPLE_MODEL`. Only the default 3.5 Flash-Lite opts into
+Minimal thinking. The approved alternative is 3.6 Flash.
 The host caps both agents at four calls and 1024 output tokens while the project
 allows up to eight calls. The configuration tests use an inert local API key
 and inspect options without making a provider request. Regenerate source

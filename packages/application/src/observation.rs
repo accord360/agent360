@@ -87,6 +87,111 @@ impl<S: RunStore> Application<'_, S> {
         Ok(result)
     }
 }
+/// Reply frames have an independent sequence from graph transitions.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OutputCursor {
+    application: String,
+    run: String,
+    sequence: usize,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct OutputPage {
+    pub cursor: OutputCursor,
+    pub frames: Vec<serde_json::Value>,
+    /// Current authorized question IDs, independent of the replay cursor.
+    pub pending: Vec<String>,
+    pub status: RunStatus,
+    pub gap: bool,
+    pub has_more: bool,
+}
+impl OutputPage {
+    pub fn idle(&self) -> bool {
+        !self.has_more && !matches!(self.status, RunStatus::Running | RunStatus::Queued)
+    }
+}
+impl<S: RunStore> Application<'_, S> {
+    /// A short replay window over already authorized Web reply frames.
+    /// On a gap inspect the run, then pass the returned cursor to continue.
+    pub fn observe_output(
+        &self,
+        id: &str,
+        caller: &VerifiedCaller,
+        after: Option<OutputCursor>,
+    ) -> Result<OutputPage> {
+        let check = || self.authorize(caller, Operation::SubscribeRun(id.into()));
+        check()?;
+        let run = self.inspect_run(id, caller)?;
+        if !self.settings.resumable_streams
+            || run.context.caller.is_empty()
+            || run.context.caller != caller.id()
+        {
+            return Err(Error("output unavailable".into()));
+        }
+        let frames = if run.context.explicit_reply || run.context.content_stream {
+            if !run.context.explicit_reply || !run.context.content_stream {
+                return Err(Error("output unavailable".into()));
+            }
+            self.message_frames(caller, id, 0)?
+        } else {
+            let mut frames: Vec<_> = run.events.iter().map(|e| serde_json::json!({"kind":"step","sequence":e.sequence,"step":e.step,"status":e.status})).collect();
+            if let Some(result) = &run.output {
+                frames.push(
+                    serde_json::json!({"kind":"result","sequence":frames.len()+1,"content":result}),
+                );
+            }
+            frames
+        };
+        let pending = if run.status == RunStatus::WaitingForInput {
+            self.tool_questions(id, caller)?
+                .into_iter()
+                .map(|q| q.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let latest = frames.len();
+        let invalid = || Error("invalid output cursor".into());
+        let start = match after {
+            None => 0,
+            Some(cursor)
+                if cursor.application == self.application_key()
+                    && cursor.run == id
+                    && cursor.sequence <= latest =>
+            {
+                cursor.sequence
+            }
+            _ => return Err(invalid()),
+        };
+        let expired = run
+            .created_ms
+            .is_some_and(|time| agent360_core::unix_time_ms() > time.saturating_add(86_400_000));
+        let gap = start < latest && (expired || start < latest.saturating_sub(48));
+        let end = if gap {
+            latest
+        } else {
+            (start + 16).min(latest)
+        };
+        let frames = if gap {
+            vec![]
+        } else {
+            frames.into_iter().skip(start).take(end - start).collect()
+        };
+        check()?;
+        Ok(OutputPage {
+            cursor: OutputCursor {
+                application: self.application_key().into(),
+                run: id.into(),
+                sequence: end,
+            },
+            frames,
+            pending,
+            status: run.status,
+            gap,
+            has_more: end < latest,
+        })
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

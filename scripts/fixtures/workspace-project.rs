@@ -3,7 +3,20 @@ use agent360_sdk::{
 };
 
 #[agent360_sdk::workspace(name = "code")]
-fn code() -> Result<Configured<AgentWorkspace>> {
+fn code() -> Result<agent360_sdk::WorkspaceDefinition> {
+    let root = std::env::current_dir().unwrap();
+    let runtime = agent360_sdk::WorkspaceRuntime::new("sample", "fixture")
+        .local_files("checkout", root.join("src-snapshot"), "rev")
+        .trusted_local(
+            &root.join("private-state"),
+            BTreeMap::from([("format-check".into(), copy_template()?)]),
+            |call, _| call.operation == "verify",
+        )?;
+    Ok(agent360_sdk::WorkspaceDefinition::new(files()?)
+        .sandbox("checks", checks())
+        .runtime(runtime))
+}
+fn files() -> Result<Configured<AgentWorkspace>> {
     AgentWorkspace::builder()
         .mount("/repo", LocalFilesystem::binding("checkout"))
         .mount("/tmp", MemoryFilesystem::per_run())
@@ -13,23 +26,61 @@ fn code() -> Result<Configured<AgentWorkspace>> {
         .search(Search::keyword().under("/repo/docs"))
         .build()
 }
-#[agent360_sdk::sandbox(name = "checks")]
-fn checks() -> Result<Configured<Sandbox>> {
+fn checks() -> agent360_sdk::SandboxBuilder {
     Sandbox::builder(LocalSandbox::trusted().command("format-check"))
-        .workspace("code")
         .stage_input("/repo/lib.rs", "lib.rs")
         .capture_output("result.json", "/reports/result.json")
-        .build()
 }
 
+#[agent360_sdk::agent(name = "checker")]
+fn checker() -> LlmAgent {
+    LlmAgent::new("Checker")
+        .model_profile("offline")
+        .instructions(ProjectSource::new(
+            "src/agent360_src/agents/prompts/checker.md",
+            "Check files.",
+        ))
+        .workspace("code", |r| {
+            r.mount("/repo")
+                .files([Files::Read])
+                .command("format-check")
+        })
+        .channels(["web"])
+        .on_message("review-change")
+        .handle_workspace(check)
+}
+fn check(
+    input: String,
+    _: &agent360_sdk::AgentContext<'_>,
+    workspace: &agent360_sdk::RuntimeWorkspaceView<'_>,
+) -> Result<String> {
+    let files = workspace.filesystem();
+    assert_eq!(files.read_file("/repo/lib.rs")?.data, b"{}");
+    assert!(files.read_file("/reports/result.json").is_err());
+    let sandbox = workspace.sandbox()?;
+    assert!(
+        sandbox
+            .execute_command(Call::new("unexpected", "undeclared"))
+            .is_err()
+    );
+    let call = Call::new(&input, "format-check");
+    let result = sandbox.execute_command(call.clone())?;
+    assert_eq!(result.candidates["result.json"], b"{}");
+    assert_eq!(sandbox.execute_command(call)?.candidates, result.candidates);
+    Ok("checked".into())
+}
 pub fn run() -> Result<()> {
-    let p = agent360_sdk::project! {"coding";workspace(code);sandbox(checks); model_profile(offline); agent(reviewer);step(review);workflow(review_change);}.build()?;
+    let p = agent360_sdk::project! {"coding";channel(web);workspace(code); model_profile(offline); agent(reviewer);agent(checker);step(review);workflow(review_change);}.build()?;
     let manual = Project::builder(
         "coding",
         ProjectSource::new("src/agent360_src/project.rs", include_str!("project.rs")),
     )
-    .mounted_workspace("code", code()?, code::source())
-    .execution_sandbox("checks", checks()?, checks::source())
+    .mounted_workspace("code", files()?, code::source())
+    .execution_sandbox(
+        "checks",
+        checks().workspace("code").build()?,
+        code::source(),
+    )
     .build()?;
     assert_eq!(p.workspace_spec("code")?, manual.workspace_spec("code")?);
     assert_eq!(p.sandbox_spec("checks")?, manual.sandbox_spec("checks")?);
@@ -58,6 +109,17 @@ fn reviewer() -> LlmAgent {
                 .files([Files::List, Files::Read])
                 .skill("lint-guide")
                 .search(SearchMode::Keyword)
+        })
+        .channels(["web"])
+        .on_message("review-change")
+        .handle_workspace(|_, _, workspace| {
+            assert_eq!(
+                workspace.filesystem().read_file("/repo/lib.rs")?.data,
+                b"{}"
+            );
+            assert!(workspace.filesystem().read_dir("/tmp").is_err());
+            assert!(workspace.sandbox().is_err());
+            Ok("read only".into())
         })
 }
 #[agent360_sdk::step(name = "review")]
@@ -107,6 +169,50 @@ fn exercise(p: &Project) -> Result<()> {
         "---\nname: lint-guide\n---\nReview formatting.",
     )
     .unwrap();
+    let config = p.config(Arc::new(agent360_sdk::MemoryRunStore::default()))?;
+    let executor = config
+        .agents
+        .iter()
+        .find_map(|a| match a {
+            agent360_sdk::AgentRegistration::Handler { key, executor, .. } if key == "checker" => {
+                Some(executor)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let mut invocation = agent360_sdk::Invocation {
+        run_id: "direct".into(),
+        ..Default::default()
+    };
+    assert!(
+        executor
+            .execute_with_context("verify", &invocation)
+            .is_err()
+    );
+    invocation.user_id = Some("one".into());
+    assert!(
+        executor
+            .execute_with_context("denied", &invocation)
+            .is_err()
+    );
+    assert_eq!(
+        executor.execute_with_context("verify", &invocation)?,
+        "checked"
+    );
+    let reviewer = config
+        .agents
+        .iter()
+        .find_map(|a| match a {
+            agent360_sdk::AgentRegistration::Handler { key, executor, .. } if key == "reviewer" => {
+                Some(executor)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        reviewer.execute_with_context("inspect", &invocation)?,
+        "read only"
+    );
     let w = p.workspace_spec("code")?;
     let s = Scope {
         tenant: "sample".into(),
@@ -137,7 +243,12 @@ fn exercise(p: &Project) -> Result<()> {
     p.agent("reviewer")?;
     let read = p.agent_files("reviewer", "code")?;
     let agent = open(&s, read.clone(), &["skill", "search"])?;
-    check_filesystem(&agent, &s, "/repo/lib.rs", b"{}")?;
+    let files_only = agent.workspace(&s)?;
+    assert!(files_only.sandbox().is_err());
+    assert_eq!(
+        files_only.filesystem().read_file("/repo/lib.rs")?.data,
+        b"{}"
+    );
     let skill = agent.resolve_skill(&s, "lint-guide", &[])?;
     let g = Grant::issue(&skill.revision, unix_time_ms() + 60000, &["activate"])?;
     assert!(
@@ -177,13 +288,7 @@ fn exercise(p: &Project) -> Result<()> {
     let second = open(&other, r.clone(), &rights)?;
     let scratch = root.join("scratch");
     fs::DirBuilder::new().mode(0o700).create(&scratch).unwrap();
-    let template = CommandTemplate::pin(
-        &fs::canonicalize("/bin/cp").unwrap(),
-        vec![
-            Argument::Literal("lib.rs".into()),
-            Argument::Literal("result.json".into()),
-        ],
-    )?;
+    let template = copy_template()?;
     let backend = LocalSandbox::enable(
         Trust::SingleOperator,
         &scratch,
@@ -197,19 +302,23 @@ fn exercise(p: &Project) -> Result<()> {
             .prepare(&worker, &d, &backend, call.clone())
             .is_err()
     );
-    let j = step.prepare(&worker, &d, &backend, call)?;
     let journal = PrivateReceipts::open(&root.join("journal"))?;
+    let workspace = step
+        .workspace(&worker)?
+        .with_sandbox(d, &backend, &journal)?;
+    let files = workspace.filesystem();
+    let j = workspace.sandbox()?.prepare(call)?;
     let g = Grant::issue(j.digest(), unix_time_ms() + 60000, &["launch"])?;
-    let out = j.run(&worker, &g, &journal, |_, _| {})?;
+    let out = j.run(&g)?;
     assert_eq!(out.candidates["result.json"], b"{}");
     let path = "/reports/result.json";
-    assert!(step.read(&worker, path).is_err());
+    assert!(files.read_file(path).is_err());
     let patch = j
-        .export(&worker, &g, &journal, "result.json", "accept")?
+        .export(&g, "result.json", "accept")?
         .review(|patch| patch.target() == path && patch.proposed() == Some(&b"{}"[..]))?;
-    let receipt = step.apply(&worker, &patch)?;
-    assert_eq!(step.apply(&worker, &patch)?, receipt);
-    check_filesystem(&step, &worker, path, b"{}")?;
+    let receipt = files.apply(&patch)?;
+    assert_eq!(files.apply(&patch)?, receipt);
+    assert_eq!(files.read_file(path)?.data, b"{}");
     assert!(second.read(&other, path).is_err());
     assert!(second.apply(&other, &patch).is_err());
     assert!(step.index(&worker, None).is_err());
@@ -219,4 +328,19 @@ fn exercise(p: &Project) -> Result<()> {
     assert!(consumers.get("workflow/review-change").is_some());
     println!("reviewer scoped to repo, review step owns staged result, sibling isolated");
     Ok(())
+}
+
+fn copy_template() -> Result<CommandTemplate> {
+    CommandTemplate::pin(
+        &fs::canonicalize("/bin/cp").unwrap(),
+        vec![
+            Argument::Literal("lib.rs".into()),
+            Argument::Literal("result.json".into()),
+        ],
+    )
+}
+
+#[agent360_sdk::channel(name = "web")]
+fn web() -> agent360_sdk::AgentChannel {
+    agent360_sdk::AgentChannel::web()
 }

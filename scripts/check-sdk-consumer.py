@@ -16,13 +16,15 @@ def check_inventory():
     entries = json.loads((app / "studio.bindings.json").read_text())["components"]
     obsolete = {
         "workflow/qualify-lead", "function/assess-lead", "registration/triggers",
+        "registration/releases", "registration/recovery",
         "registration/routes", "registration/graph", "settings/loader", "recovery/legacy",
     }
     mapped = {file for owners in entries.values() for file in owners}
-    present = {str(p.relative_to(app)) for p in tree.rglob("*") if p.is_file()}
+    present = {str(p.relative_to(app)) for p in tree.rglob("*") if p.is_file() and p.name != ".DS_Store"}
     if obsolete.intersection(entries) or mapped != present:
         raise RuntimeError("retired registration or stale GTM owner index")
-    for old in ("steps/legacy.rs", "steps/graph.rs", "steps/generate_response.rs",
+    for old in ("compatibility/releases.rs", "compatibility/recovery.rs",
+                "steps/legacy.rs", "steps/graph.rs", "steps/generate_response.rs",
                 "workflows/qualify_lead.rs", "triggers/routes.rs", "settings/defaults.rs",
                 "settings/inputs.rs", "models/offline.rs", "models/gemini_flash.rs"):
         if (tree / old).exists():

@@ -61,9 +61,8 @@ Use an isolated, quiesced backup for each deployment. Obtain the application ide
 
 | Existing consumer | Responsible owner | Required disposition and exit evidence |
 | --- | --- | --- |
-| `steps/legacy.rs`, answer, positional approvals and GTM/HR versions 2, 3 and generation-only | Runtime recovery | Preserve the original step, reviewer, input contract and deployment pin. Convert or drain prior executions, including positional runs, before removing readers. |
-| `application.rs::recovery`, prior intake, qualification workflow and function | GTM maintainers | Verify all demo and Gemini v1–v4 variants with and without approval. Retain meaningful graph and operation identities and compare call counts before retiring wrappers. |
-| `notifications/slack.rs`, notification-batch and notification-delivery v1/v2 and retained webhook routes | Messaging adapter | Inspect delivery, notification targets, child fanout, unfinished retries and operation receipts. Require stable child and recipient keys and a resume test proving a confirmed send is never repeated. |
+| GTM chat and lead intake | GTM maintainers | The example registers only v5. Verify pending reviews resume once and reuse the recorded assessment. Resolve earlier checkpoints with their original worker before rollout. |
+| Notification routes | Messaging adapter | Inspect outstanding deliveries, retries and receipts. Verify stable recipient keys and that restart never repeats a confirmed send. |
 | Release snapshots, grants, active deployment, pending approvals, queued and interrupted work | Deployment operator | Inspect every retained generation, linked account and supporting store. Drain or port with authorization and backup. Reject unknown versions or absent proofs. Keep old binaries while consumers remain. |
 | Report rows and render references | Storage owner | Reconcile lead and assessment relationships, retained artifacts, expiry and idempotency before moving versioned schemas. Do not parse business payloads in the diagnostics report. |
 | Graph helpers, duplicate descriptors, raw JSON and settings loaders, source-index and writer records | SDK and source reviewers | Compare all ten records with the source ownership table in the design. Regenerate bindings and test stale review and inactive historical links before deleting the obsolete entries. |
@@ -73,7 +72,7 @@ No automatic deletion follows from a scan. Pause the affected scope for migratio
 
 ## Regression evidence before conversion
 
-The GTM application fixture in `apps/examples/gtm-agents/tests/support/application.rs` pins IDs, source and permission boundaries and review behavior. Run `cargo test --locked -p agent360-gtm-agents --bin gtm-agents` without live credentials. The project-boundary test checks the ordered five-day calculation, exact parallel join text and an approval where an unrelated reviewer must have no effect. The registration, source review, historical answer, keyed webhook and reviewed chat tests cover durable placement identity, owner paths, role checks and exactly-once delivery. A graph refactor must preserve those observed outcomes even if internal constructors change.
+The GTM application fixture in `apps/examples/gtm-agents/tests/support/application.rs` pins IDs, source and permission boundaries and review behavior. Run `cargo test --locked -p agent360-gtm-agents --bin gtm-agents` without live credentials. The project-boundary test checks the ordered five-day calculation, exact parallel join text and an approval where an unrelated reviewer must have no effect. The registration, source review, keyed webhook and reviewed chat tests cover durable placement identity, owner paths, role checks and exactly-once delivery. A graph refactor must preserve those observed outcomes even if internal constructors change.
 
 The separate `add-named-model-profiles` contract must provide typed profile selection, directional provider evidence, per-agent eligibility, immutable resolved configuration and pinning before the profile-dependent integration. Maintain the synthetic GTM and HR provider separation and test the current eight-call reviewed ceiling and four-call live cap. Do not derive compatibility from a display name.
 
@@ -115,9 +114,9 @@ refusal without partial writes. `keyed_webhook_resumes_on_original_release`
 uses a closed SQLite copy and a synthetic sender. It restores the original
 release without dispatch, stops conversion after one row, verifies a repeated
 port, checks the same actor and child IDs and retries only the eligible child.
-`reviewed_chat_survives_upgrade_and_delivers_once` and
+`reviewed_chat_survives_restart_and_delivers_once` and
 `reviewed_assessment_resumes_on_its_original_graph_once` cover pending approval
-and prior intake. See [the release checklist](SDK_RELEASE_CHECKS.md).
+and same-release intake restart. See [the release checklist](SDK_RELEASE_CHECKS.md).
 
 ## Conversion and deletion ledger
 
@@ -131,10 +130,10 @@ on restored obsolete imports, stale file owners and superseded registrations.
 | Baseline consumer | Replacement or retirement condition |
 | --- | --- |
 | GTM host, module lists, inputs and duplicate template startup | Deleted both application modules and the starter's manual module tree. The SDK build hook generates selected imports. GTM deployment owns environment values, demo bindings and release recovery. The public starter launches with one macro. |
-| Shared graph plumbing, generation adapter and positional answer | Deleted all three old step files. The SDK owns workflow controls and Call Agent. Each chat graph has one workflow factory and a separate validation step. Preserve the existing validation and response placement keys. Retain the v1 answer and v2–v4 generation mappings only for their pinned executions. |
-| Qualification wrapper and function | The active workflow and function registrations are gone. Select the tool once. The intake step calls it with a typed binding. Keep the original v4 child mapping in deployment recovery until all affected pins and approvals are drained. The old URL directs the developer to the tool and historical runs. |
+| Chat and workflow controls | The SDK owns workflow controls and Call Agent. Preserve v5 validation, response and reply placement keys. |
+| Qualification | The intake step calls the registered tool directly with a typed binding. |
 | Trigger JSON, route loader and duplicate default loaders | Deleted the trigger JSON files, registry, destinations file and loader. The four source spans are generated from inline pairs. Each trigger owns its settings. The separate limits and Studio defaults files remain in use. Older projects that actually use a JSON lifecycle manifest still need the writer reader. |
-| Notification versions and retries | The project selects intent. SDK recovery maps v1–v2 notification-batch and notification-delivery plus the v3–v4 webhook destinations. Keep those mappings until receipts, fan-out plans and retained release references clear. |
+| Notification versions and retries | GTM uses the current SDK notification route. Shared migration helpers remain available to other projects. |
 | Model factories and example inputs | Removed the old models folder and settings helpers. The named profiles, offline fixture bindings and scenario inputs have separate owners. Removed the old JSON settings test helper. New tests use actual source definitions. |
 | Explicit builders | Resource, storage, step and channel helpers still back named descriptors and advanced embedding tests. They are live lower-level operations. The application inventory uses the single named selection form for each kind. |
 | SDK Sandbox and MCP Server declaration imports | The transition consumer runs against the 0.1.0 baseline. Use the public names in the matrix for the 0.2.0 candidate. The obsolete symbols no longer resolve. No package has been published. |

@@ -596,7 +596,7 @@ fn reporting_publication_preserves_receipts() -> Result<()> {
         let services = StorageServices::shared(db.clone(), false);
         let resource = Resources::offline_for_publication(&services, provision)?;
         let project =
-            crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(resource))?;
+            crate::agent360_src::integrations::inspection::declare_bound(&ModelBinding::Fixture, false, true, Some(resource))?;
         let mut cfg = project.config(db.clone())?;
         cfg.runtime.project_sources = Some(project.source_index()?);
         Ok::<_, agent360_sdk::Error>(cfg)

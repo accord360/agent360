@@ -50,8 +50,14 @@ pub struct AgentLoop<'a> {
     agent: &'a Agent,
     provider: &'a dyn ModelProvider,
     tools: &'a [&'a dyn Tool],
+    observer: Option<&'a (dyn Fn(&str) + Send + Sync)>,
 }
 impl<'a> AgentLoop<'a> {
+    /// Only provisional text is observable. With processors the full response is buffered.
+    pub fn observe_text(mut self, observer: &'a (dyn Fn(&str) + Send + Sync)) -> Self {
+        self.observer = Some(observer);
+        self
+    }
     pub fn turn(&self, input: TurnInput, limits: TurnLimits) -> TurnOutcome {
         let invocation = agent360_core::Invocation {
             control: Some(input.control),
@@ -75,6 +81,7 @@ impl<'a> AgentLoop<'a> {
             agent,
             provider,
             tools,
+            observer: None,
         }
     }
 }
@@ -177,8 +184,14 @@ fn run_turn(
         agent,
         provider,
         tools,
+        observer,
     } = *binding;
-    let limits = agent.policy.execution.limits.intersect(limits);
+    let limits = agent
+        .policy
+        .execution
+        .limits
+        .intersect(limits)
+        .intersect(invocation.network_limits);
     let mut scoped = invocation.clone();
     scoped.deadline_unix_ms = [
         limits.deadline_unix_ms,
@@ -195,6 +208,10 @@ fn run_turn(
             .deadline_unix_ms = Some(deadline);
     }
     let invocation = &scoped;
+    let check_run = || match host {
+        Some(host) => host.check_run_control(invocation),
+        None => invocation.check_control(),
+    };
     let configured;
     let agent = if let Some(settings) = &invocation.model_override {
         let mut resolved = agent.clone();
@@ -216,7 +233,10 @@ fn run_turn(
         agent
     };
     let context = invocation.trace.as_ref();
-    let emit = |phase, tool: Option<&str>| {
+    let hooks = &agent.policy.execution.hooks;
+    let mut hook_state = vec![serde_json::Value::Null; hooks.prompts.len()];
+    let emit = |phase: AgentPhase, tool: Option<&str>| {
+        hooks.emit(crate::TurnEvent::Phase(phase, tool));
         if let Some(sink) = &invocation.progress {
             sink.emit(AgentProgress {
                 agent: agent.name.clone(),
@@ -231,13 +251,14 @@ fn run_turn(
         .unwrap_or_else(|| telemetry::Operation::start(telemetry::AGENT));
     let _context = execution.enter_context();
     let mut history = vec![];
+    let mut views = Vec::new();
     let mut model_calls = 0;
     let mut model_finish_reason = None;
     let mut finish_reason = TurnFinishReason::Failed;
     let mut remaining = limits.max_calls.unwrap_or(usize::MAX);
     let mut remaining_tools = limits.max_tool_calls.unwrap_or(usize::MAX);
     let result = (|| {
-        invocation.check_control()?;
+        check_run()?;
         let processors = &agent.policy.execution.processors;
         let process_text = |stage, text: String| -> Result<String> {
             let mut value = serde_json::Value::String(text);
@@ -248,6 +269,18 @@ fn run_turn(
             Ok(text)
         };
         let input = process_text(crate::Stage::Input, input.to_owned())?;
+        if let Some(slot) = &invocation.accepted_input {
+            let current = if invocation.selected_context_envelope {
+                serde_json::from_str::<serde_json::Value>(&input)
+                    .ok()
+                    .and_then(|v| v.get("current")?.as_str().map(str::to_owned))
+            } else {
+                Some(input.clone())
+            };
+            if let Some(current) = current {
+                let _ = slot.set(current);
+            }
+        }
         let mut instructions = agent.instructions.clone();
         let validator = if let Some(schema) = output_schema {
             let validator = crate::agent_schema::compile("output", schema)?;
@@ -268,6 +301,7 @@ fn run_turn(
                 process_text(crate::Stage::Input, item.text_content())?,
             ));
         }
+        let accepted_prompt = input.clone();
         messages.push(Message::text(Role::User, input));
         let prompt_index = messages.len() - 1;
         let mut request = ModelRequest::new(&agent.model, messages);
@@ -286,13 +320,27 @@ fn run_turn(
                 .required_operations
                 .push(agent360_core::ModelOperation::StructuredOutput);
         }
+        if let Some(schema) = output_schema
+            && request
+                .options
+                .required_operations
+                .contains(&agent360_core::ModelOperation::StructuredOutput)
+        {
+            request.extensions = serde_json::json!({"output_schema":schema});
+        }
         let models = agent
             .max_model_calls
             .min(limits.max_model_calls.unwrap_or(usize::MAX));
         for turn in 0..models {
-            invocation.check_control()?;
-            if remaining == 0 {
+            check_run()?;
+            if remaining == 0 || model_calls >= models {
                 break;
+            }
+            // Start each request from the accepted input, excluding transient edits.
+            request.messages[prompt_index] = Message::text(Role::User, accepted_prompt.clone());
+            for (hook, state) in hooks.prompts.iter().zip(&mut hook_state) {
+                let prompt = hook(turn, &request.messages[prompt_index].text_content(), state)?;
+                request.messages[prompt_index] = Message::text(Role::User, prompt);
             }
             // Apply the model gate to the effective user message before each request.
             if !processors.is_empty()
@@ -300,6 +348,41 @@ fn run_turn(
             {
                 *text = process_text(crate::Stage::Model, std::mem::take(text))?;
             }
+            let cache = if let Some(cache) = &hooks.cache
+                && tools.is_empty()
+                && turn == 0
+                && !invocation.durable
+                && output_schema.is_none()
+                && invocation.model_override.is_none()
+                && !invocation.shared_reply
+                && (host.is_none() || !invocation.caller.is_empty())
+            {
+                let key = crate::git::digest(&(
+                    &invocation.application,
+                    &invocation.caller,
+                    &invocation.user_id,
+                    &invocation.conversation,
+                    &invocation.reply_surface,
+                    &invocation.reply_thread,
+                    &invocation.release_pin,
+                    invocation.config_generation,
+                    &agent.name,
+                    provider.descriptor().id,
+                    &request,
+                ))?;
+                if let Some(saved) = cache.get(&key) {
+                    check_run()?;
+                    let text = process_text(crate::Stage::Output, saved)?;
+                    check_run()?;
+                    if let Some(send) = observer {
+                        send(&text);
+                    }
+                    return Ok(text);
+                }
+                Some((cache, key))
+            } else {
+                None
+            };
             emit(
                 if turn == 0 {
                     AgentPhase::ModelStarted
@@ -308,7 +391,7 @@ fn run_turn(
                 },
                 None,
             );
-            invocation.check_control()?;
+            check_run()?;
             remaining -= 1;
             model_calls += 1;
             let durable = host.filter(|_| {
@@ -322,23 +405,88 @@ fn run_turn(
                 String::new()
             };
             let prior = durable
-                .map(|h| h.tool_plan(invocation, &key, None))
+                .map(|h| h.metered_tool_plan(invocation, &key, None))
                 .transpose()?
                 .flatten();
             let replay = prior.is_some();
-            let mut response = if let Some(saved) = prior {
+            let live = observer.filter(|_| {
+                processors.is_empty()
+                    && provider.streaming().is_some()
+                    && provider
+                        .capabilities(&request.model)
+                        .require(&[agent360_core::ModelOperation::Streaming])
+                        .is_ok()
+            });
+            let mut cost = 1;
+            let mut response = if let Some((saved, attempts)) = prior {
+                let extra = attempts
+                    .checked_sub(1)
+                    .ok_or_else(|| Error("invalid retry count".into()))?;
+                if extra > remaining || extra > models - model_calls {
+                    return Err(Error("saved call exceeds turn budget".into()));
+                }
+                remaining -= extra;
+                model_calls += extra;
                 if let Some(attempt) = &invocation.model_attempt {
                     attempt.mark_dispatched();
                 }
                 saved
             } else {
-                telemetry::observe_model(telemetry::MODEL, |_| {
-                    let result = provider.complete_checked(&request)?;
-                    model_finish_reason = Some(result.finish_reason);
-                    invocation.check_control()?;
-                    result.validate(provider.descriptor().id)?;
-                    Ok(result)
-                })?
+                let mut outbound = request.clone();
+                let mut retries = 0;
+                loop {
+                    let mut visible = false;
+                    let attempt = telemetry::observe_model(telemetry::MODEL, |_| {
+                        let result = if let Some(send) = live {
+                            agent360_core::stream_checked(provider, &outbound, |delta| {
+                                if let agent360_core::ModelDelta::Text(text) = delta {
+                                    visible = true;
+                                    send(text)
+                                }
+                            })?
+                        } else {
+                            provider.complete_checked(&outbound)?
+                        };
+                        model_finish_reason = Some(result.finish_reason);
+                        check_run()?;
+                        result.validate(provider.descriptor().id)?;
+                        Ok(result)
+                    });
+                    match attempt {
+                        Ok(value) => break value,
+                        Err(error) => {
+                            check_run()?;
+                            if visible
+                                || remaining == 0
+                                || model_calls >= models
+                                || !agent.policy.execution.errors.repair(
+                                    &error,
+                                    retries,
+                                    &mut outbound,
+                                    invocation.history.len(),
+                                    &agent.policy.studio_models,
+                                )
+                            {
+                                return Err(error.into());
+                            }
+                            check_run()?;
+                            if request.model != outbound.model {
+                                provider
+                                    .capabilities(&outbound.model)
+                                    .require(&outbound.options.required_operations)?;
+                                provider.validate_options(
+                                    &outbound.model,
+                                    &outbound.options,
+                                    !outbound.tools.is_empty(),
+                                )?;
+                            }
+                            cost += 1;
+                            retries += 1;
+                            remaining -= 1;
+                            model_calls += 1;
+                        }
+                    }
+                }
             };
             let calls: Vec<_> = response
                 .content
@@ -364,6 +512,17 @@ fn run_turn(
                     finish_reason = TurnFinishReason::InvalidOutput;
                     return Err(Error("agent output does not match schema".into()));
                 }
+                check_run()?;
+                if let Some((cache, key)) = cache
+                    && cost == 1
+                {
+                    cache.put(key, &text);
+                }
+                if live.is_none()
+                    && let Some(send) = observer
+                {
+                    send(&text)
+                }
                 return Ok(text);
             }
             // Reserve the entire batch before the first effect.
@@ -375,8 +534,15 @@ fn run_turn(
             remaining -= calls.len();
             remaining_tools -= calls.len();
             let checked = registry.authorize_batch(calls)?;
+            let nested: usize = checked.iter().map(|c| c.nested_calls()).sum();
+            if nested > remaining.min(remaining_tools) {
+                finish_reason = TurnFinishReason::BudgetExhausted;
+                return Err(Error("program exceeds turn call budget".into()));
+            }
+            remaining -= nested;
+            remaining_tools -= nested;
             if !replay && let Some(host) = durable {
-                host.tool_plan(invocation, &key, Some(&response))?;
+                host.metered_tool_plan(invocation, &key, Some((&response, cost)))?;
             }
             if let Some(host) = host
                 && invocation.service_revision.is_some()
@@ -400,6 +566,9 @@ fn run_turn(
                     return Err(Error("waiting for connection".into()));
                 }
             }
+            if let Some(host) = durable {
+                crate::ToolRegistry::prepare_questions(&checked, host)?;
+            }
             // Carry only approved, processed arguments into subsequent model requests.
             let arguments = response.content.iter_mut().filter_map(|block| match block {
                 ContentBlock::ToolCall { arguments, .. } => Some(arguments),
@@ -411,9 +580,9 @@ fn run_turn(
             request.messages.push(response.assistant_message());
             for call in checked {
                 let name = &call.request().call.name;
-                invocation.check_control()?;
+                check_run()?;
                 emit(AgentPhase::ToolStarted, Some(name));
-                invocation.check_control()?;
+                check_run()?;
                 let mut signal = execution.child(telemetry::TOOL);
                 let _scope = signal.enter_context();
                 let receipt = crate::ToolRegistry::invoke_in(call, host)
@@ -458,12 +627,56 @@ fn run_turn(
                         error: result.as_ref().err().map(ToString::to_string),
                     });
                 }
-                let output = result?;
-                invocation.check_control()?;
+                let mut output = result?;
+                if let Some(project) = hooks.views.get(&name) {
+                    let mut view = project(&output)?;
+                    processors.process(
+                        crate::Stage::ToolResult,
+                        &agent.model,
+                        Some(&name),
+                        &mut view,
+                        invocation,
+                    )?;
+                    if view.to_string().len() > 65536 {
+                        return Err(Error("tool view exceeds 64 KiB".into()));
+                    }
+                    views.push((name.clone(), id.clone(), view));
+                }
+                if let Some(project) = hooks.projections.get(&name) {
+                    output = project(&output)?;
+                    processors.process(
+                        crate::Stage::ToolResult,
+                        &agent.model,
+                        Some(&name),
+                        &mut output,
+                        invocation,
+                    )?;
+                }
+                check_run()?;
                 signal.success();
                 request
                     .messages
                     .push(Message::tool_result(id, name, output));
+            }
+            hooks.emit(crate::TurnEvent::Step {
+                model_calls,
+                tool_calls: history.len(),
+            });
+            check_run()?;
+            if let Some(stop) = &hooks.stop
+                && let Some(answer) = stop(model_calls, &history)?
+            {
+                let text = process_text(crate::Stage::Output, answer)?;
+                if let Some(validator) = &validator
+                    && !serde_json::from_str(&text).is_ok_and(|v| validator.is_valid(&v))
+                {
+                    finish_reason = TurnFinishReason::InvalidOutput;
+                    return Err(Error("agent output does not match schema".into()));
+                }
+                if let Some(send) = observer {
+                    send(&text);
+                }
+                return Ok(text);
             }
         }
         finish_reason = TurnFinishReason::BudgetExhausted;
@@ -477,7 +690,7 @@ fn run_turn(
             .into(),
         ))
     })();
-    let result = match invocation.check_control() {
+    let result = match check_run() {
         Err(error) => Err(error),
         Ok(()) => result,
     };
@@ -491,6 +704,15 @@ fn run_turn(
             AgentPhase::DeadlineExceeded
         }
         None if result.is_ok() => {
+            for (tool, call_id, value) in &views {
+                hooks.emit(crate::TurnEvent::ToolView {
+                    caller: &invocation.caller,
+                    run: &invocation.run_id,
+                    tool,
+                    call_id,
+                    value,
+                });
+            }
             execution.success();
             finish_reason = TurnFinishReason::Completed;
             AgentPhase::Completed
@@ -498,6 +720,11 @@ fn run_turn(
         None => AgentPhase::Failed,
     };
     emit(phase, None);
+    hooks.emit(crate::TurnEvent::Finish {
+        reason: finish_reason,
+        model_calls,
+        tool_calls: history.len(),
+    });
     TurnOutcome {
         result,
         tools: history,

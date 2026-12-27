@@ -88,10 +88,10 @@ The GTM example SHALL register executable local examples for chat, webhook and c
 ### Requirement: Runnable GTM SDK example
 
 The repository SHALL demonstrate the simplified SDK in GTM Agents. Its guide
-SHALL include runnable offline commands and identify opt-in network and credential requirements.
+SHALL include credential-free test commands and explain live Gemini network and credential requirements.
 
 #### Scenario: GTM and HR composition
-- **WHEN** a developer runs GTM Agents with the fixture provider
+- **WHEN** a developer runs GTM fixture tests
 - **THEN** the shared host preserves the GTM and HR policies, lead validation, approvals, thread scope and Slack access restrictions without requiring a cloud key
 
 ### Requirement: Tested GTM interfaces
@@ -101,15 +101,15 @@ and guides. Its guide SHALL show the supported SDK and terminal paths,
 including authenticated HTTP requests and responses for hosted chat.
 
 #### Scenario: Follow the GTM guide
-- **WHEN** a developer runs the documented offline CLI and HTTP chat examples
+- **WHEN** a developer runs the documented live CLI and HTTP chat examples
 - **THEN** both reach the same agent policy, expose usable correlation identifiers and permit inspection of the resulting runs
 
 ### Requirement: Keep one concise GTM inventory
-GTM SHALL explicitly select SDK and project declarations in one project file. Its sole associations SHALL be inline named trigger and workflow pairs. Agents SHALL name their channels, tools, memory, processors and profiles. Channels SHALL own transport settings. Workflow sources SHALL own placements. A project SHALL need neither an application assembly file nor a second module inventory.
+GTM SHALL explicitly select SDK and project declarations in one project file. Its only trigger-to-workflow associations SHALL be inline named trigger and workflow pairs. Agents SHALL name their channels, tools, memory, processors and profiles. Channels SHALL own transport settings. Workflow sources SHALL own placements. A project SHALL need neither an application assembly file nor a second module inventory.
 
 #### Scenario: Review the entire GTM selection
 - **WHEN** a developer inspects the project entry point
-- **THEN** it contains only necessary imports and declaration framing, named selections and inline pairs, with no settings overrides, runtime conditions, loaders, configuration closures, role conversions, handlers or channel bindings
+- **THEN** it contains necessary imports, declaration framing, project settings, named selections and inline pairs, with no component-local overrides, runtime conditions, loaders, configuration closures, role conversions, handlers or channel bindings
 - **AND** no separate triggered workflow folder, editable destination file or reverse registration is needed and selection alone enables no listener, delivery, store provisioning or grants
 
 #### Scenario: Select Slack once
@@ -192,3 +192,26 @@ The SDK and example release SHALL eliminate verified unused code, aliases, stale
 #### Scenario: End a public transition
 - **WHEN** the declared breaking version removes superseded public imports
 - **THEN** the supported migration example compiles on the replacement API with equivalent behavior and the release report lists every removal and remaining blocker without retaining parallel implementations
+
+### Requirement: GTM uses standard startup
+GTM SHALL match the starter one-line launch!() entry and eliminate deployment module dependencies in production and tests.
+
+#### Scenario: Preserve operational behavior
+- **WHEN** operators use demo, inspection, Slack and release commands after migration
+- **THEN** demo approval and identity policies, verified Slack linking and delivery restrictions, release hashes and pinned recovery remain available
+- **AND** restarting a compatible release preserves pending approvals and avoids duplicate deliveries
+
+### Requirement: Infer SDK trigger types
+Configured triggers and channels SHALL select their SDK behavior without separate built-in trigger declarations. Only configured triggers, channels and explicit pairs SHALL create project-specific routing entries.
+
+#### Scenario: GTM registers only named triggers
+- **WHEN** GTM selects daily capacity, GTM webhook, lead import, discount request and notification test
+- **THEN** the SDK validates their configuration, retains all four explicit workflow destinations and resolves channel events without extra trigger registrations
+
+### Requirement: Agent-owned memory
+
+GTM and HR SHALL attach named memory policies directly to their agent declarations. Selecting an agent SHALL include its policy and source evidence without a standalone project memory registration.
+
+#### Scenario: Selecting agents with distinct memory
+- **WHEN** the project selects GTM and HR
+- **THEN** both retain their original storage, history and thread scope with separate policy identities

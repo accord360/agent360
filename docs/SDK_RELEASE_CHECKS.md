@@ -11,7 +11,7 @@ a loopback Studio port, no Slack and no external model. Reviewed from Chromium a
 | --- | --- |
 | Sign in, open GTM and Channels | Running GTM profile, Slack and Web, eight messages, long-term off. The agent and each channel have separate owner links. |
 | Open Daily Capacity and Capacity Plan. Focus Review destination and press Enter from each | Both opened the same route with the same source, current capacity plan and the one allowed alternate. No horizontal page overflow on the narrow viewport. No destination was applied. |
-| Follow GTM Flow and old qualify-lead workflow URLs | Call Agent and Reply had separate effects. A route without allowed destinations explained the restriction. The retired workflow linked to its replacement tool and historical runs. |
+| Follow GTM Flow | Call Agent and Reply had separate effects. A route without allowed destinations explained the restriction. |
 | Edit only the disposable GTM instructions | Draft review added two lines in the prompt. Apply left the pre-existing deployment change intact. Studio reported different running instructions. After rebuilding the isolated harness and signing in again, the running instructions matched and the new line was present. |
 | Run the Playground example and follow View run details | One mocked qualification tool, fixture trace, private memory and generation 0 on the v5 demo. |
 | Submit synthetic Web inputs directly to the isolated fixture | Two unrecognized phrasings produced clarification with visible policy fallback. “Qualify Synthetic: 12 seats and USD 600 monthly budget.” produced a verified qualification. Runs showed three succeeded workflows, two marked fallback. The successful waterfall included tool validation, tool execution and model calls. No provider calls outside the fixture. |
@@ -105,7 +105,7 @@ The 84 scenarios below reference Rust test names or focused fixture files. Find 
 | Start outside the SDK workspace | `standalone_project` |
 | Choose a named MCP Server | `public_names_coexist_and_importing_grants_nothing` |
 | Compare forms and reject accidental authority | `public_attributes_and_explicit_descriptors_share_validation` |
-| Upgrade an existing application | `check-sdk-consumer.py`, `positional_checkpoint_resumes_with_named_agent_step` |
+| Upgrade an existing application | `check-sdk-consumer.py` |
 | Register ordinary and dependent workflows | `selection_is_order_independent_and_preserves_the_real_origin` |
 | Reject invalid references before opening services | `rejects_partial_projects_before_installation`, `optional_setup_waits_for_all_validation_and_does_not_run_during_inspection` |
 | Keep disabled resources dormant | `reporting_is_explicit_and_inspection_only_returns_contracts` |
@@ -134,7 +134,7 @@ The 84 scenarios below reference Rust test names or focused fixture files. Find 
 | Preserve branching and approvals | `showcase_runs_locally`, `graphs_keep_their_answer_step_and_review_policy` |
 | Preserve parallel and iterative semantics | `sdk_authoring_contracts_at_the_project_boundary`, `paths_require_selection_and_reduce_in_declared_order` |
 | Preserve report and trigger boundaries | `report_denies_implicit_access_and_invalid_input_before_side_effects`, `configured_cron_and_webhook_share_dispatch_and_dedup` |
-| Upgrade with pending work | `reviewed_chat_survives_upgrade_and_delivers_once`, `positional_checkpoint_resumes_with_named_agent_step` |
+| Restart v5 with pending work | `reviewed_chat_survives_restart_and_delivers_once` |
 | Classify before deleting | `check-sdk-consumer.py`, `scoped_release_audit` |
 | Resume and roll back a populated upgrade | `keyed_webhook_resumes_on_original_release`, `backup_fences_unknown_changes_and_ambiguous_delivery_before_writes`, `publication_worker` |
 | End a public transition | `check-sdk-consumer.py`, `standalone_project` |
@@ -167,7 +167,7 @@ The 84 scenarios below reference Rust test names or focused fixture files. Find 
 | Traverse or repeat safely | `typed_lists_bound_concurrency_and_keep_positions`, `ranges_and_fail_fast_lists_preserve_types_and_budget` |
 | Recover a control step | `guarded_repeat_checks_seed_and_bound_and_replays_only_decisions`, `durable_choices_and_item_checkpoints` |
 | Use one step with distinct targets | `call_agent_has_a_scoped_target_and_never_infers_reply` |
-| Review before invoking a model | `reviewed_chat_survives_upgrade_and_delivers_once` |
+| Review before invoking a model | `reviewed_chat_survives_restart_and_delivers_once` |
 | Recover after completion | `call_agent_reopens_a_partial_batch_without_repeating_dispatch_or_delivery` |
 | Resolve uncertainty safely | `call_agent_retries_only_a_proven_pre_dispatch_failure` |
 
@@ -199,9 +199,9 @@ The 84 scenarios below reference Rust test names or focused fixture files. Find 
 | Reuse and distinguish a custom step | `stable_identity_and_invalid_assembly`, `one_selected_reply_and_one_assessment_tool` |
 | Reject unsafe configuration | `forward_references_and_foreign_surface`, `slack_limits_and_required_controls` |
 | Omit a built-in | `one_selected_reply_and_one_assessment_tool`, `call_agent_has_a_scoped_target_and_never_infers_reply` |
-| Resume older work | `legacy_gtm_hr_history_reopens_without_sdk_placements`, `reviewed_chat_survives_upgrade_and_delivers_once` |
+| Resume v5 work | `reviewed_assessment_resumes_on_its_original_graph_once`, `reviewed_chat_survives_restart_and_delivers_once` |
 | Inspect actual step results | `approval_then_replay_has_one_reply`, `runs.test.tsx` |
-| Keep active and historical placement identity | `typed_project_preserves_release_and_placement_identity`, `previous_generation_only_approval_retains_the_string_contract` |
+| Keep current placement identity | `typed_project_preserves_release_and_placement_identity`, `graphs_keep_their_answer_step_and_review_policy` |
 
 ### studio-configuration
 
@@ -213,7 +213,7 @@ The 84 scenarios below reference Rust test names or focused fixture files. Find 
 | Identify shared tools and sandboxes | `project-browser.test.tsx`, `project-components.test.ts` |
 | Inspect an agent and its workflow | `authoring-context.test.tsx`, `steps.test.ts` |
 | Review a shared change | `registered-sources.mts`, `linked-gateway.test.ts`, `reviewed_gtm_diff_matrix`, `definition_placements_topology_and_registration_parity`, `checked_registration_in_an_editable_project_includes_generated_owners` |
-| Follow a historical qualification link | `authoring-context.test.tsx`, `reviewed_assessment_resumes_on_its_original_graph_once` |
+| Reuse a recorded assessment after restart | `reviewed_assessment_resumes_on_its_original_graph_once` |
 | Find a qualification workflow | `one_selected_reply_and_one_assessment_tool`, `composition-browser.mjs`, `composition.test.ts` |
 | Prevent a renamed inventory | `project-browser.test.tsx`, `composition-browser.mjs` |
 | Respect limited access | `project-components.test.ts`, `authoring-context.test.tsx`, `triggeredWorkflows.test.ts` |

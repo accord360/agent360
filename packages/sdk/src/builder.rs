@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, sync::Arc};
 /// An owned provider binding. Clones share the client, not the per-agent options.
 #[derive(Clone)]
 pub struct Model {
+    pub(crate) agent_fixtures: Option<fn(&str) -> Result<Model>>,
     pub(crate) provider: Arc<dyn ModelProvider>,
     pub(crate) id: String,
     pub(crate) options: GenerationOptions,
@@ -17,12 +18,18 @@ impl Model {
     }
     pub fn shared(provider: Arc<dyn ModelProvider>, id: impl Into<String>) -> Self {
         Self {
+            agent_fixtures: None,
             provider,
             id: id.into(),
             profile: None,
             options: Default::default(),
             deployment: None,
         }
+    }
+    /// Select a per-agent test double when a shared offline profile is bound.
+    pub fn with_agent_fixtures(mut self, select: fn(&str) -> Result<Model>) -> Self {
+        self.agent_fixtures = Some(select);
+        self
     }
     pub fn options(mut self, options: GenerationOptions) -> Self {
         let required = std::mem::take(&mut self.options.required_operations);
@@ -144,6 +151,18 @@ impl AgentBuilder {
         self.agent.policy.execution.processors.push(processor);
         self
     }
+    pub fn hooks(mut self, hooks: crate::TurnHooks) -> Self {
+        self.agent.policy.execution.hooks = hooks;
+        self
+    }
+    pub fn metadata(mut self, metadata: serde_json::Value) -> Self {
+        self.agent.policy.execution.metadata = metadata;
+        self
+    }
+    pub fn error_processors(mut self, errors: crate::ErrorProcessors) -> Self {
+        self.agent.policy.execution.errors = errors;
+        self
+    }
     pub fn tool_policy(mut self, policy: ToolPolicy) -> Self {
         self.agent.policy.execution.tools = policy;
         self
@@ -215,7 +234,7 @@ impl AgentBuilder {
 pub struct BuiltAgent {
     pub(crate) agent: Agent,
     pub(crate) provider: Arc<dyn ModelProvider>,
-    tools: Vec<Arc<dyn Tool>>,
+    pub(crate) tools: Vec<Arc<dyn Tool>>,
 }
 impl BuiltAgent {
     pub fn registration(self) -> AgentRegistration<'static> {

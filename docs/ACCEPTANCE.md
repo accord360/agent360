@@ -104,9 +104,9 @@ conformance, streaming, async cancellation and production guarantees remain unpr
 
 ## Low-cost Gemini runnable configuration — November 30, 2026
 
-The GTM/HR Compose API now defaults to Gemini `gemini-3.1-flash-lite`, with minimal
+The GTM/HR Compose API now defaults to Gemini `gemini-3.5-flash-lite`, with minimal
 thinking, 1024 output tokens and four model calls per invocation. Direct Cargo
-retains explicit fixture/Gemini selection and defaults to fixtures; Echo remains
+also uses Gemini and reserves fixtures for tests; Echo remains
 credential-free. Tests verify both agents' real-provider registration, override
 behavior, missing-key preflight and secret-safe CLI listing without model calls.
 The generated environment template and Compose configuration validate. Formatting,

@@ -1,31 +1,70 @@
 use super::*;
-use crate::authoring::Named;
+use crate::authoring::{AgentTool, AttachedProcessor, Named};
 
-type Message = fn(String, &AgentContext<'_>) -> Result<String>;
+impl ProjectBuilder {
+    fn first_attachment(
+        &mut self,
+        kind: &str,
+        name: &str,
+        owner: &'static str,
+        agent: &'static str,
+    ) -> Result<bool> {
+        let key = format!("{kind}/{name}");
+        if let Some(&(prior, consumer)) = self.attachments.get(&key) {
+            if prior != owner || consumer == agent || owner == "agent360_sdk::CodeMode" {
+                return Err(Error(format!(
+                    "conflicting {key} from {prior} on {consumer} and {owner} on {agent}"
+                )));
+            }
+            return Ok(false);
+        }
+        self.attachments.insert(key, (owner, agent));
+        Ok(true)
+    }
+}
+
+pub(super) type WorkspaceMessage =
+    fn(String, &AgentContext<'_>, &RuntimeWorkspaceView<'_>) -> Result<String>;
+pub(super) type Message = fn(String, &AgentContext<'_>) -> Result<String>;
 #[derive(Clone, Copy)]
 pub(super) enum Handler {
     Registration(fn(AgentOptions) -> AgentRegistration<'static>),
+    Workspace(
+        WorkspaceMessage,
+        &'static str,
+        Option<(&'static str, Message)>,
+    ),
     Message(Message, &'static str),
 }
 
 /// A typed declaration whose stable ID and source come from its owner.
 pub struct LlmAgent {
     agent: ProjectAgent,
+    tools: Vec<AgentTool>,
+    processors: Vec<AttachedProcessor>,
+    memory: Option<Named<crate::AgentMemory>>,
     settings: Option<AgentSettings>,
     evidence: Vec<ProjectResource>,
     description: &'static str,
     message: Option<Message>,
+    workspace_message: Option<WorkspaceMessage>,
+    command: Option<(&'static str, Message)>,
     bindings: Vec<(String, Arc<dyn Tool>)>,
 }
 impl LlmAgent {
     pub fn new(display: &str) -> Self {
         let unset = ProjectSource::new("", "");
         Self {
+            memory: None,
+            tools: vec![],
+            processors: vec![],
             settings: None,
             evidence: vec![],
             agent: ProjectAgent::new("", unset, unset, "").display_name(display),
             description: "",
             message: None,
+            workspace_message: None,
+            command: None,
             bindings: vec![],
         }
     }
@@ -49,7 +88,15 @@ impl LlmAgent {
         self.agent = self.agent.require_model(needs);
         self
     }
+    /// Attach a named policy and select it with this agent.
+    pub fn bind_memory(mut self, policy: Named<crate::AgentMemory>) -> Self {
+        self.agent = self.agent.memory(policy.name);
+        self.memory = Some(policy);
+        self
+    }
+    /// Reference a policy selected separately by the project.
     pub fn memory(mut self, id: &str) -> Self {
+        self.memory = None;
         self.agent = self.agent.memory(id);
         self
     }
@@ -60,6 +107,24 @@ impl LlmAgent {
             .extend(ids.into_iter().map(Into::into));
         self
     }
+    pub fn tools(mut self, tools: impl IntoIterator<Item = AgentTool>) -> Self {
+        for tool in tools {
+            self.agent = self.agent.tool(&tool.registration.0);
+            self.tools.push(tool);
+        }
+        self
+    }
+    pub fn processors(mut self, processors: impl IntoIterator<Item = AttachedProcessor>) -> Self {
+        for processor in processors {
+            self.agent = self.agent.processor(processor.definition.name);
+            self.processors.push(processor);
+        }
+        self
+    }
+    pub fn network(mut self, agents: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.agent = self.agent.network(agents);
+        self
+    }
     pub fn tool(mut self, id: &str) -> Self {
         self.agent = self.agent.tool(id);
         self
@@ -68,6 +133,18 @@ impl LlmAgent {
     pub fn bind_tool(mut self, binding: (String, Arc<dyn Tool>)) -> Self {
         self.agent = self.agent.tool(&binding.0);
         self.bindings.push(binding);
+        self
+    }
+    pub fn hooks(mut self, hooks: crate::TurnHooks) -> Self {
+        self.agent.policy.execution.hooks = hooks;
+        self
+    }
+    pub fn metadata(mut self, metadata: serde_json::Value) -> Self {
+        self.agent.policy.execution.metadata = metadata;
+        self
+    }
+    pub fn error_processors(mut self, errors: crate::ErrorProcessors) -> Self {
+        self.agent.policy.execution.errors = errors;
         self
     }
     pub fn tool_policy(mut self, policy: ToolPolicy) -> Self {
@@ -124,6 +201,22 @@ impl LlmAgent {
         self.agent = self.agent.message_flow(workflow);
         self
     }
+    /// Only open the workspace for a matching command. Verified continuations
+    /// and all ordinary messages retain their original handler.
+    pub fn workspace_command(
+        mut self,
+        prefix: &'static str,
+        handler: WorkspaceMessage,
+        ordinary: Message,
+    ) -> Self {
+        self.command = Some((prefix, ordinary));
+        self.workspace_message = Some(handler);
+        self
+    }
+    pub fn handle_workspace(mut self, handler: WorkspaceMessage) -> Self {
+        self.workspace_message = Some(handler);
+        self
+    }
     pub fn handle(mut self, handler: Message) -> Self {
         self.message = Some(handler);
         self
@@ -137,10 +230,15 @@ impl Named<LlmAgent> {
     pub fn select_agent(self, builder: ProjectBuilder) -> Result<ProjectBuilder> {
         let LlmAgent {
             mut agent,
+            tools,
+            processors,
+            memory,
             settings,
             mut evidence,
             bindings,
             message,
+            workspace_message,
+            command,
             description,
         } = self.value;
         if agent.display.as_deref().is_none_or(|d| d.trim().is_empty())
@@ -152,15 +250,52 @@ impl Named<LlmAgent> {
                 self.name
             )));
         }
-        if message.is_some() && agent.route.is_none() {
+        if message.is_some() && workspace_message.is_some() {
+            return Err(Error("duplicate message handlers".into()));
+        }
+        if (message.is_some() || workspace_message.is_some()) && agent.route.is_none() {
             return Err(Error(
                 "custom message handler requires a message workflow".into(),
             ));
         }
         agent.id = self.name.to_owned();
         agent.source = self.source;
-        agent.handler = message.map(|handler| Handler::Message(handler, description));
+        agent.handler = message
+            .map(|handler| Handler::Message(handler, description))
+            .or_else(|| workspace_message.map(|h| Handler::Workspace(h, description, command)));
         let mut builder = builder;
+        let mut seen = std::collections::BTreeSet::new();
+        for tool in tools {
+            if !seen.insert(tool.registration.0.clone()) {
+                return Err(Error(format!(
+                    "duplicate tool {} on {}",
+                    tool.registration.0, self.name
+                )));
+            }
+            if builder.first_attachment("tool", &tool.registration.0, tool.owner, self.name)? {
+                builder = builder.tool(tool.registration, tool.source);
+            }
+        }
+        seen.clear();
+        for processor in processors {
+            if !seen.insert(processor.definition.name.to_owned()) {
+                return Err(Error(format!(
+                    "duplicate processor {} on {}",
+                    processor.definition.name, self.name
+                )));
+            }
+            if builder.first_attachment(
+                "processor",
+                processor.definition.name,
+                processor.owner,
+                self.name,
+            )? {
+                builder = processor.definition.select_processor(builder)?;
+            }
+        }
+        if let Some(policy) = memory {
+            builder = policy.select_memory(builder)?;
+        }
         if let Some(settings) = settings {
             if agent.max_calls.is_some() {
                 return Err(Error("conflicting model call limits".into()));

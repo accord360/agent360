@@ -1,4 +1,4 @@
-use crate::deployment::constants::SLACK;
+use crate::agent360_src::settings::constants::SLACK;
 use agent360_sdk::AgentChannel;
 
 #[agent360_sdk::channel(name = SLACK)]
@@ -6,9 +6,7 @@ pub(crate) fn slack() -> AgentChannel {
     AgentChannel::slack().replies(
         "replies",
         agent360_sdk::project_source!("channels/replies.rs"),
-        |options: &agent360_sdk::ModelBinding| {
-            super::replies::private(options.live())
-        },
+        |options: &agent360_sdk::ModelBinding| super::replies::private(options.live()),
     )
 }
 

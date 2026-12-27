@@ -112,7 +112,7 @@ value from `AGENT360_EXAMPLE_TOKEN`. Restart the API after changing it.
 Keep credentials out of version control and browser URLs.
 
 ```sh
-export AGENT360_EXAMPLE_MODEL_PROVIDER=fixture
+: "${GEMINI_API_KEY:?Export GEMINI_API_KEY before starting GTM}"
 export AGENT360_TRACE_CAPACITY=12000
 cargo run --locked -p agent360-gtm-agents --bin gtm-agents -- start-api 127.0.0.1:3600
 ```
@@ -341,7 +341,7 @@ for host-managed references without source files. Never include credentials,
 resolved connection values or real payloads in a schema, sample or mapped file.
 
 [GTM's build](../apps/examples/gtm-agents/build.rs) hashes the tree and index.
-Its [host](../apps/examples/gtm-agents/src/deployment/mod.rs) verifies those hashes and
+Its [project configuration](../apps/examples/gtm-agents/src/agent360_src/project.rs) verifies those hashes and
 supplies `RuntimeSettings.project_sources`. The assembled application exports
 `Application::source_manifest()` and validates coverage before catalog writes.
 Step schemas use the portable settings file. Every shared owner must be
@@ -612,8 +612,7 @@ generation. Resumed runs keep their original generation.
 
 **Test** accepts input and optional expected output. Confirm each published agent, model or tool invocation. For isolated agent work use **Playground**. Agent detail also
 contains direct model tests. Select the model under **Settings**. Tests of
-agents and models can call the configured provider. Use fixture mode for
-offline development. The GTM demo opts in the two agents, their models,
+agents and models can call the configured provider. Use Cargo tests for offline model coverage. The GTM demo opts in the two agents, their models,
 `qualify_lead` and the pure `demo-follow-up` workflow. Other projects can
 register trusted targets and examples in `RuntimeSettings.studio_tests`
 and map model keys to providers in `studio_model_providers`. These tests
@@ -749,7 +748,7 @@ For technical definitions, scoped paths, source review and release controls use 
 
 ## Try a draft safely
 
-For a repeatable walkthrough use a disposable GTM stack with fixture inference, Slack disabled and a fresh database. Use an authorized Studio identity. Keep provider credentials and live data out of the fixture.
+For a repeatable walkthrough use a disposable GTM stack with live Gemini, synthetic prompts, Slack disabled and a fresh database. Use an authorized Studio identity. Supply the Gemini key only to the server. Model calls may incur charges.
 
 1. Open **Agents → GTM Bot → Playground**. The Playground button in the Agents collection opens the same view. Check the agent, environment, Published selection, **Offline fixture** and **Mock tools**. On a narrow screen, open **Test details** for version and instructions.
 2. Choose **Try the qualification example** and send it. Northwind Demo has 12 seats and a USD 600 monthly budget. Inspect the reply for one mocked qualification. No lead is created.

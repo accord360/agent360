@@ -1,30 +1,30 @@
 """Run from the workspace after cargo build --workspace. Uses only offline fixtures."""
 import json
 import os
-from pathlib import Path
+from gtm_fixture import fixture_command
 import socket
 import subprocess
 import tempfile
 import time
 import urllib.request
 
-bin_dir = Path("target/debug").resolve()
+fixture = fixture_command()
 with tempfile.TemporaryDirectory() as tmp:
     env = dict(PATH=os.environ["PATH"], HOME=tmp, AGENT360_EXAMPLE_MODEL_PROVIDER="fixture",
                AGENT360_EXAMPLE_DB=f"{tmp}/gtm.sqlite", AGENT360_EXAMPLE_TOKEN="test-fixture-token")
     opts = dict(cwd=tmp, env=env)
 
-    def run(binary, *args):
-        return subprocess.check_output([bin_dir / binary, *args], timeout=30, **opts)
+    def run(*args):
+        return subprocess.check_output([*fixture, *args], timeout=30, **opts)
 
     def cli(*args):
-        return json.loads(run("gtm-agents", "start-cli", *args, "--json"))
+        return json.loads(run("start-cli", *args, "--json"))
 
-    run("gtm-agents")
+    run()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         addr = "127.0.0.1:%d" % sock.getsockname()[1]
-    server = subprocess.Popen([bin_dir / "gtm-agents", "start-api", addr], **opts)
+    server = subprocess.Popen([*fixture, "start-api", addr], **opts)
     try:
         def request(path, body=None):
             headers = {"Authorization": "Bearer " + env["AGENT360_EXAMPLE_TOKEN"],

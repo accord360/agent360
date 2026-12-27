@@ -39,7 +39,7 @@ def main():
         fixture_env.write_text('AGENT360_EXAMPLE_TOKEN=acceptance-local-only\n'
                                'AGENT360_COMPOSE_POSTGRES_PASSWORD=acceptance-local-db-only\n'
                                'AGENT360_GTM_AGENTS_SLACK_MODE=fixture\n'
-                               'AGENT360_EXAMPLE_MODEL_PROVIDER=fixture\n')
+                               'GEMINI_API_KEY=unused-no-inference\n')
         fixture_env.chmod(0o600)
         def profile_config(profile):
             return json.loads(command([
@@ -133,11 +133,11 @@ def main():
             generated = studio_credential()
             before_ids = container_ids()
             command(compose + ['exec', '-T', 'example-gtm-agents-harness', '/usr/local/bin/gtm-agents',
-                               'start-cli', 'workflow', 'gtm-flow', run_id,
-                               '"Harmless Compose persistence acceptance fixture"'])
+                               'start-cli', 'workflow', 'lead-audit', run_id,
+                               '[{"company":"Example","seats":1}]'])
             before = inspect_run()
             assert before['status'] == 'succeeded'
-            assert before['workflow'] == 'gtm-flow'
+            assert before['workflow'] == 'lead-audit'
             # Explicitly replace BOTH containers while keeping this project's named volume.
             command(compose + ['up', '-d', '--force-recreate', '--wait', '--wait-timeout', '50',
                                'example-gtm-agents-postgres', 'example-gtm-agents-harness'])

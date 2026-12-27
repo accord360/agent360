@@ -1,8 +1,8 @@
 //! Read-only continuations of a completed assessment. Match only the outer
 //! envelope selected by the host, never JSON embedded in a chat message.
 use crate::{
+    agent360_src::settings::constants::{GTM, QUALIFY_LEAD},
     agent360_src::tools::qualify_lead::LeadInput,
-    deployment::constants::{GTM, QUALIFY_LEAD},
 };
 use agent360_sdk::Invocation;
 use serde_json::Value;

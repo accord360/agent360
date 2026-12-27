@@ -109,7 +109,7 @@ services:
     environment:
       AGENT360_EXAMPLE_MODEL_PROVIDER: "${AGENT360_EXAMPLE_MODEL_PROVIDER:-gemini}"
       AGENT360_EXAMPLE_RUN_TIMEOUT_MS: "${AGENT360_EXAMPLE_RUN_TIMEOUT_MS:-120000}"
-      AGENT360_EXAMPLE_MODEL: "${AGENT360_EXAMPLE_MODEL:-gemini-3.1-flash-lite}"
+      AGENT360_EXAMPLE_MODEL: "${AGENT360_EXAMPLE_MODEL:-gemini-3.5-flash-lite}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       AGENT360_TRACE_CAPACITY: "${AGENT360_TRACE_CAPACITY:-20000}"
       AGENT360_VICTORIA: "1"
@@ -192,7 +192,10 @@ services:
   example-gtm-agents:
     profiles: [demo]
     build: *gtm-agents-build
-    network_mode: none
+    environment:
+      AGENT360_EXAMPLE_MODEL_PROVIDER: "${AGENT360_EXAMPLE_MODEL_PROVIDER:-gemini}"
+      AGENT360_EXAMPLE_MODEL: "${AGENT360_EXAMPLE_MODEL:-gemini-3.5-flash-lite}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
     restart: "no"
 
   slack-tunnel-check:

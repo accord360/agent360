@@ -1,10 +1,10 @@
 use super::demo_follow_up::FOLLOW_UP;
 use crate::{
+    agent360_src::settings::constants::{DEMO_OWNER, GTM, QUALIFY_LEAD},
     agent360_src::{
         steps::internal_draft::internal_draft,
         tools::qualify_lead::{LeadInput, Qualification},
     },
-    deployment::constants::{DEMO_OWNER, GTM, QUALIFY_LEAD},
 };
 use agent360_sdk::{Branch, Callable, Effect, Error, Workflow, WorkflowBuilder, map};
 

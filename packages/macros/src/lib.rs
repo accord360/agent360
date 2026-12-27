@@ -178,6 +178,9 @@ fn named_args(f: ItemFn) -> syn::Result<Tokens> {
             pub fn metadata()->::agent360_sdk::ComponentMetadata{
                 ::agent360_sdk::function_authoring::component_metadata::<Arguments,#output>(#key,#description)
             }
+            pub fn attachment()->::agent360_sdk::authoring::AgentTool {
+                ::agent360_sdk::authoring::AgentTool::new(module_path!(),source(),register())
+            }
             pub fn tool()->(::std::string::String,::std::sync::Arc<dyn ::agent360_sdk::Tool>){ register() }
             pub fn register()->(::std::string::String,::std::sync::Arc<dyn ::agent360_sdk::Tool>){
                 definition().registration()
@@ -229,14 +232,14 @@ fn expand(
     }
     let count = signature.inputs.len();
     let valid = match kind {
-        Kind::Tool => count == 1,
+        Kind::Tool => (1..=2).contains(&count),
         Kind::Agent => count == 2,
         _ => (1..=2).contains(&count),
     };
     if !valid {
         return Err(syn::Error::new(
             signature.inputs.span(),
-            "expected one owned input parameter, plus a context parameter for agents (optional for steps/workflows)",
+            "expected one owned input parameter, plus a context parameter for agents (optional for tools/steps/workflows)",
         ));
     }
     let input = match &signature.inputs[0] {
@@ -280,10 +283,14 @@ fn expand(
         }
         let value = &option.value;
         match option_name.to_string().as_str() {
-            "effect" if matches!(kind, Kind::Tool | Kind::Step) && count == 1 => {
+            "effect"
+                if (matches!(kind, Kind::Tool) || matches!(kind, Kind::Step) && count == 1) =>
+            {
                 effect = Some(quote!(.effect(#value)));
             }
-            "require_approval" if matches!(kind, Kind::Tool | Kind::Step) && count == 1 => {
+            "require_approval"
+                if (matches!(kind, Kind::Tool) || matches!(kind, Kind::Step) && count == 1) =>
+            {
                 if !matches!(value,Expr::Lit(syn::ExprLit{lit:syn::Lit::Bool(v),..}) if v.value) {
                     return Err(syn::Error::new(
                         value.span(),
@@ -370,14 +377,22 @@ fn expand(
     } else {
         Tokens::new()
     };
+    let constructor = if count == 2 {
+        quote!(scoped)
+    } else {
+        quote!(new)
+    };
     let registration = match kind {
         Kind::Tool => quote! {
+            pub fn attachment()->#sdk::authoring::AgentTool {
+                #sdk::authoring::AgentTool::new(module_path!(),source(),register())
+            }
             pub fn tool() -> (::std::string::String, ::std::sync::Arc<dyn #sdk::Tool>) { register() }
             pub fn register() -> (::std::string::String, ::std::sync::Arc<dyn #sdk::Tool>) {
                 definition().registration()
             }
             pub fn definition() -> #sdk::authoring::Tool<#input, #output> {
-                #sdk::authoring::Tool::new(#key,#description,super::#name) #effect #approval
+                #sdk::authoring::Tool::#constructor(#key,#description,super::#name) #effect #approval
             }
         },
         Kind::Step => quote! {
@@ -648,6 +663,17 @@ fn declarations(d: Declarations, project: bool) -> Tokens {
         quote!((#start))
     };
     let calls = d.entries.into_iter().map(|(method, mut args, path)| {
+        if args.len() == 1 {
+            if method == "identity" && path.is_none() {
+                return quote!(.project_identity(#args)?);
+            }
+            if method == "workspace" && matches!(args.first(), Some(Expr::Struct(_))) {
+                return match path {
+                    Some(owner) => quote!(.inline_workspace_from(#args, ::agent360_sdk::project_source!(#owner))?),
+                    None => quote!(.inline_workspace(#args)?),
+                };
+            }
+        }
         if path.is_none()
             && args.len() == 1
             && let Expr::Path(name) = &args[0]
@@ -726,10 +752,10 @@ pub fn launch(input: TokenStream) -> TokenStream {
         }.into();
     }
     parse_macro_input!(input as syn::parse::Nothing);
-    let entry = compiled();
+    let evidence = embedded_inputs();
     quote! {
         mod agent360_src { include!(concat!(env!("OUT_DIR"),"/agent360_modules.rs")); }
-        fn main()->::agent360_sdk::Result<()>{ #entry.run() }
+        fn main()->::agent360_sdk::Result<()>{ ::agent360_sdk::launch::start(#evidence,agent360_src::project::project) }
     }
     .into()
 }

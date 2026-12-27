@@ -41,7 +41,9 @@ impl Server {
         let captured = seen.clone();
         let join = thread::spawn(move || {
             for (status, body, extra, delay) in responses {
-                let deadline = Instant::now() + Duration::from_secs(5);
+                // The listener starts before TLS and proxy discovery in the client.
+                // Bound fixture startup separately from request and body timeouts.
+                let deadline = Instant::now() + Duration::from_secs(60);
                 let mut stream = loop {
                     match listener.accept() {
                         Ok((s, _)) => break s,
@@ -1449,4 +1451,33 @@ fn explicit_requirements_block_unverified_legacy_clients() {
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     r.options.required_operations.clear();
     assert!(p.complete(&r).is_ok());
+}
+
+#[test]
+fn gemini_typed_output() {
+    let model = "gemini-3.5-flash-lite";
+    let server = Server::new(vec![(
+        200,
+        json!({"modelVersion":model,"candidates":[{"content":{"role":"model","parts":[{"text":"{\"ok\":true}"}]},"finishReason":"STOP"}]}),
+    )]);
+    let adapter = provider("gemini", server.config.clone());
+    let mut r = ModelRequest::new(model, vec![Message::text(Role::User, "ok?")]);
+    r.options
+        .required_operations
+        .push(ModelOperation::StructuredOutput);
+    r.extensions =
+        json!({"output_schema":{"type":"object","properties":{"ok":{"type":"boolean"}}}});
+    assert_eq!(
+        adapter.complete_checked(&r).unwrap().final_text().unwrap(),
+        "{\"ok\":true}"
+    );
+    let seen = server.finish();
+    assert_eq!(
+        seen[0].body["generationConfig"]["responseMimeType"],
+        "application/json"
+    );
+    assert_eq!(
+        seen[0].body["generationConfig"]["responseJsonSchema"],
+        r.extensions["output_schema"]
+    );
 }

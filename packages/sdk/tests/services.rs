@@ -1544,3 +1544,109 @@ fn opt_in_preset_after_company_lookup_never_borrows_a_shared_grant() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn connected_program_rechecks_branch_after_review() -> Result<()> {
+    use agent360_sdk::{
+        ChatSurface, CodeMode, Model, ModelProvider, ModelRequest, ModelResponse, ModelResult,
+        ProjectAgent, Role, ToolAnswer, ToolPolicy, builtins::REPLY,
+    };
+    struct Program;
+    impl ModelProvider for Program {
+        fn complete(&self, r: &ModelRequest) -> ModelResult<ModelResponse> {
+            if r.messages.last().unwrap().role == Role::Tool {
+                return Ok(ModelResponse::text(&r.model, "done"));
+            }
+            Ok(ModelResponse::tool_call(
+                &r.model,
+                "batch",
+                "execute",
+                json!({"code":r#"const a = await tools.lookup({"text":"first"});const b = a ? await tools.lookup({"text":"second"}) : null;return [a,b];"#}),
+            ))
+        }
+    }
+    let server = McpServer::builder("search")
+        .endpoint_ref("search")
+        .tool::<String, String>("find")
+        .server_app("drive", ["read"])
+        .requires_app("find", "calendar", ["read"])
+        .build()?;
+    let prompt = ProjectSource::new("src/agent360_src/agents/prompts/reader.md", "read");
+    let project=project!{"interactive",SRC;
+        connected_app(app("drive")?,SRC);connected_app(app("calendar")?,SRC);mcp_server(server,SRC);
+        reply(REPLY,SRC);step(agent360_sdk::builtins::CALL_AGENT);
+        model("echo",Model::new(Program,"fixture/program"),SRC);
+        surface("web",ChatSurface::Web,SRC);
+        agent(ProjectAgent::new("reader",SRC,prompt,"echo").surface("web").message_flow("lookup"));
+        agent(ProjectAgent::new("expert",SRC,prompt,"echo").tool("lookup").tool("execute").max_model_calls(2)
+            .tool_policy(ToolPolicy::default().ask_caller_when(|r| r.call.name=="lookup" && r.call.arguments["text"]=="second")));
+        execution("sdk-local",Some("expert"),Policy::user());
+        tool(Callable::<String,String>::mcp("search","find").map(|input:Ask|Ok(input.text),|s|Ok(!s.is_empty())).as_tool("lookup","Read the index"),SRC);
+        tool(CodeMode::new("execute",["lookup"],2)?.registration(),SRC);
+        resource_workflow(|p|WorkflowBuilder::new("lookup").then(p.call_agent::<String,String>("expert")?).then(p.reply()?.text("reply")).build(),SRC);
+        access(Access::new("tool/lookup","lookup","mcp-server/search","find","team"));
+    }.build()?;
+    for revoke in [true, false] {
+        let path = std::env::temp_dir().join(format!(
+            "connected-{}-{}-{revoke}.sqlite",
+            std::process::id(),
+            unix_time_ms()
+        ));
+        let driver = Arc::new(Offline::default());
+        let connect = Arc::new(PrivateAuth::default());
+        let open = |first| {
+            Application::from_config(configure_user(
+                &project,
+                Arc::new(SqliteStore::open(&path)?),
+                driver.clone(),
+                connect.clone(),
+                first,
+                true,
+            )?)
+        };
+        let caller = VerifiedCaller::new("alice")?;
+        let run = open(true)?
+            .dispatch(interaction("web", "ask"), &caller, None)?
+            .run;
+        assert_eq!(run.status, RunStatus::Paused, "{:?}", run.error);
+        assert!(driver.calls.lock().unwrap().is_empty());
+        let token = connect.delivered.lock().unwrap()[0].2.clone();
+        let waiting = open(false)?
+            .connect_callback(&caller, "web", "private", &token, "verified")?
+            .unwrap();
+        assert_eq!(
+            waiting.status,
+            RunStatus::WaitingForInput,
+            "{:?}",
+            waiting.error
+        );
+        assert_eq!(driver.calls.lock().unwrap().len(), 1);
+        let q = open(false)?.tool_questions(&run.id, &caller)?.remove(0);
+        assert!(q.approval);
+        assert_eq!(q.arguments["text"], "second");
+        let worker = open(false)?;
+        if revoke {
+            worker.service_directory()?.revoke("drive", 1)?;
+        }
+        let result = worker.answer_tool(
+            &run.id,
+            &caller,
+            ToolAnswer {
+                id: q.id,
+                value: json!(true),
+                reason: None,
+            },
+        );
+        if revoke {
+            assert!(!result.is_ok_and(|r| r.status == RunStatus::Succeeded));
+            assert_eq!(driver.calls.lock().unwrap().len(), 1);
+        } else {
+            let done = result?;
+            assert_eq!(done.status, RunStatus::Succeeded, "{:?}", done.error);
+            assert_eq!(driver.calls.lock().unwrap().len(), 2);
+        }
+        drop(worker);
+        std::fs::remove_file(path).unwrap();
+    }
+    Ok(())
+}

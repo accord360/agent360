@@ -77,6 +77,11 @@ impl WorkspaceBuilder {
         w.0.report = Some(ReportLimits { input, output });
         w
     }
+    /// Mount a single filesystem at the workspace root. For multiple
+    /// disjoint filesystems use explicit virtual paths with `mount`.
+    pub fn filesystem(self, filesystem: Filesystem) -> Self {
+        self.mount("/", filesystem)
+    }
     pub fn mount(mut self, path: &str, filesystem: Filesystem) -> Self {
         self.0.mounts.push(Mount {
             path: path.into(),
@@ -162,6 +167,61 @@ impl SandboxBuilder {
             return Err(Error("invalid execution view".into()));
         }
         Ok(Configured(self.0))
+    }
+}
+/// One workspace owns its mount table, optional command sandbox and host bindings.
+/// The project still indexes the sandbox separately for policy and review.
+pub struct WorkspaceDefinition {
+    files: Configured<RuntimeWorkspace>,
+    sandbox: Option<(&'static str, SandboxBuilder, Option<ProjectSource>)>,
+    runtime: Option<crate::WorkspaceRuntime>,
+}
+impl WorkspaceDefinition {
+    pub fn new(files: Configured<RuntimeWorkspace>) -> Self {
+        Self {
+            files,
+            sandbox: None,
+            runtime: None,
+        }
+    }
+    pub fn sandbox(mut self, id: &'static str, sandbox: SandboxBuilder) -> Self {
+        self.sandbox = Some((id, sandbox, None));
+        self
+    }
+    pub fn named_sandbox(mut self, sandbox: Named<Configured<Sandbox>>) -> Self {
+        self.sandbox = Some((
+            sandbox.name,
+            SandboxBuilder(sandbox.value.0, false),
+            Some(sandbox.source),
+        ));
+        self
+    }
+    pub fn runtime(mut self, runtime: crate::WorkspaceRuntime) -> Self {
+        self.runtime = Some(runtime);
+        self
+    }
+}
+impl Named<WorkspaceDefinition> {
+    pub fn select_workspace(self, b: ProjectBuilder) -> Result<ProjectBuilder> {
+        let WorkspaceDefinition {
+            files,
+            sandbox,
+            runtime,
+        } = self.value;
+        let mut b = b.mounted_workspace(self.name, files, self.source);
+        let mut runner = None;
+        if let Some((id, builder, owner)) = sandbox {
+            if !builder.0.workspace.is_empty() && builder.0.workspace != self.name {
+                return Err(Error("sandbox belongs to a different workspace".into()));
+            }
+            b = b.execution_sandbox(
+                id,
+                builder.workspace(self.name).build()?,
+                owner.unwrap_or(self.source),
+            );
+            runner = Some(id);
+        }
+        b.own_workspace(self.name, runner, runtime)
     }
 }
 impl Named<Configured<RuntimeWorkspace>> {

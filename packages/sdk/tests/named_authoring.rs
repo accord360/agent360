@@ -222,7 +222,14 @@ fn trigger_types_settings_and_pairs_are_independent() -> Result<()> {
             .count(),
         0
     );
-    assert!(first().select_trigger(base())?.build().is_err());
+    assert_eq!(
+        first()
+            .select_trigger(base())?
+            .build()?
+            .triggered_workflows()
+            .count(),
+        0
+    );
     assert!(selected()?.trigger_type(sdk::CRON).is_err());
     assert!(
         Named::new("wrong", FILE, sdk::USER_MESSAGE.verify(VerifiedCaller))
@@ -237,7 +244,7 @@ fn trigger_types_settings_and_pairs_are_independent() -> Result<()> {
     let with_flow = || {
         Ok::<_, Error>(
             increment::definition()
-                .select(selected()?, FILE)
+                .select(base(), FILE)
                 .workflow(echo("ready")?, FILE),
         )
     };
@@ -531,4 +538,47 @@ mod renamed_prelude {
         let _: McpServer = super::search()?;
         Ok(())
     }
+}
+
+#[agent360_sdk::tool(effect = agent360_sdk::Effect::Pure)]
+fn scoped_echo(value: u32, ctx: &agent360_sdk::Invocation) -> Result<u32> {
+    ctx.check_control()?;
+    Ok(value)
+}
+#[agent360_sdk::tool(name = "scoped_echo")]
+fn conflicting(value: u32) -> Result<u32> {
+    Ok(value)
+}
+
+#[test]
+fn typed_attachment_preserves_scope_and_rejects_conflicts() -> Result<()> {
+    let (_, tool) = scoped_echo::register();
+    assert_eq!(tool.minimum_effect(), Some(Effect::Pure));
+    assert_eq!(
+        tool.definition().input_schema,
+        scoped_echo::metadata().input_schema
+    );
+    assert!(!tool.definition().input_schema.to_string().contains("ctx"));
+    assert!(tool.invoke(json!(1)).is_err());
+    let ctx = agent360_sdk::Invocation::default();
+    assert_eq!(tool.invoke_with_context(json!(1), &ctx)?, json!(1));
+    assert!(tool.invoke_with_context(json!("bad"), &ctx).is_err());
+    let make = |name, attachment| {
+        Named::new(
+            name,
+            FILE,
+            agent360_sdk::LlmAgent::new("Agent")
+                .instructions(FILE)
+                .model_profile("local")
+                .tools([attachment]),
+        )
+    };
+    let builder = make("first", scoped_echo::attachment()).select_agent(base())?;
+    let shared = make("second", scoped_echo::attachment()).select_agent(builder)?;
+    assert!(
+        make("third", conflicting::attachment())
+            .select_agent(shared)
+            .is_err()
+    );
+    Ok(())
 }

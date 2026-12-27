@@ -1,1 +1,1 @@
-agent360_sdk::launch!(deployment);
+agent360_sdk::launch!();

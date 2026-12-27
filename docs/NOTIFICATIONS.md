@@ -119,4 +119,4 @@ config.notification_webhooks.push(NotificationWebhook {
 
 The trigger points to the notification route in the catalog. Studio lists eight project workflows in the GTM example. Internal SDK runs remain inspectable by authorized callers. The webhook accepts 2–16 distinct authorized recipients and preserves caller-supplied keys. Each transport request carries `text`, `a2ui` and a converted `ui` view. Read results from `children[i].content`.
 
-GTM release v3 maps the prior v1 and v2 webhook receipts back to `notification-batch`. Retired batch and `notification-delivery` graphs are compiled only for replay, pending work and eligible retries with the original release, child IDs and receipts. Keep these release mappings as long as that state must be recoverable. New webhook calls require no project delivery graphs.
+GTM v5 uses SDK delivery workflows. On restart, retry only eligible children and retain confirmed receipts. If older deliveries remain, resolve them with the matching release before switching workers.

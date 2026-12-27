@@ -5,9 +5,6 @@ pub const GTM: &str = "gtm";
 pub const HR: &str = "hr";
 pub const GTM_FLOW: &str = "gtm-flow";
 pub const HR_FLOW: &str = "hr-flow";
-pub const ANSWER_STEP: &str = "answer";
-pub const HR_MODEL: &str = "hr-model";
-pub const GTM_MODEL: &str = "gtm-model";
 pub const QUALIFY_LEAD: &str = "qualify_lead";
 pub const USER_MESSAGE: &str = "user-message";
 #[cfg(test)]

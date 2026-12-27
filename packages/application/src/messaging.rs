@@ -665,7 +665,9 @@ impl<S: RunStore> Application<'_, S> {
         match self.surface(surface)? {
             ChatSurface::Web => {
                 check(shared == permitted)?;
-                Ok(ctx.content_stream && self.surface_converter(surface)?.incremental())
+                Ok(self.settings.resumable_streams
+                    && ctx.content_stream
+                    && self.surface_converter(surface)?.incremental())
             }
             ChatSurface::Slack => {
                 let [team, channel, ts]: [String; 3] =
@@ -725,7 +727,10 @@ impl<S: RunStore> Application<'_, S> {
         after: usize,
     ) -> Result<Vec<Value>> {
         let run = self.inspect_run(id, caller)?;
-        if !run.context.content_stream || !run.context.explicit_reply {
+        if !self.settings.resumable_streams
+            || !run.context.content_stream
+            || !run.context.explicit_reply
+        {
             return Ok(vec![]);
         }
         check(caller.id() == run.context.caller)?;

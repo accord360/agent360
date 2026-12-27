@@ -1,5 +1,5 @@
 //! Explicit test notification webhook. No recurring live schedule or model call.
-use crate::deployment::constants::{DEMO_OWNER, GTM, SLACK};
+use crate::agent360_src::settings::constants::{DEMO_OWNER, GTM, SLACK};
 use agent360_sdk::authoring::NotificationRoute;
 
 #[agent360_sdk::notification(name = "slack-notifications")]

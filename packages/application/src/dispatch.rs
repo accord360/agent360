@@ -219,6 +219,9 @@ pub struct LongTermMemory {
 }
 #[derive(Debug, Clone, Default)]
 pub struct LoopPolicy {
+    pub hooks: crate::TurnHooks,
+    pub metadata: serde_json::Value,
+    pub errors: crate::ErrorProcessors,
     pub profiles: crate::ApprovedProfiles,
     pub facts: Option<crate::knowledge::FactPolicy>,
     pub working: Option<crate::knowledge::WorkingPolicy>,
@@ -986,7 +989,7 @@ impl<S: RunStore> Application<'_, S> {
             shared_reply: reply.is_some() && receipt.shared_reply.unwrap_or(false),
             reply_surface: reply.and(event.surface.clone()),
             reply_thread: reply.and(event.thread.clone()),
-            content_stream: content_stream && reply.is_some(),
+            content_stream: self.settings.resumable_streams && content_stream && reply.is_some(),
             config_generation: receipt.generation,
             release_pin: admitted.release_pin,
             triggered_workflow_id: Some(
@@ -1008,7 +1011,12 @@ impl<S: RunStore> Application<'_, S> {
         if reply.is_some() {
             self.verify_origin(&context, context.shared_reply)?;
         }
-        if let (Some(id), Some(target)) = (&conversation, &target) {
+        if let (Some(id), Some(target)) = (&conversation, &target)
+            && !self.policy(target).is_some_and(|p| {
+                !p.execution.processors.is_empty()
+                    && matches!(p.strategy, AgentStrategy::DefaultLoop)
+            })
+        {
             self.append_message(
                 caller,
                 id,
@@ -1463,13 +1471,51 @@ impl<S: RunStore> Application<'_, S> {
         }
         let policy = self.policy(key).cloned().unwrap_or_default();
         let selected = self.selected_context(key, input, context)?;
+        traced.selected_context_envelope = selected != input;
+        traced.accepted_input = (!policy.execution.processors.is_empty()
+            && traced.addressed_agent.as_deref() == Some(key)
+            && traced.trigger_event_id.is_some()
+            && traced.conversation.is_some()
+            && traced.delegation.is_empty())
+        .then(Default::default);
+        let context = &traced;
         let result = match &policy.strategy {
             AgentStrategy::DefaultLoop => {
                 let report = component
                     .executor
                     .execute_in(&selected, context, Some(self));
+                // Ordinary tool failures retain their attempt history. Guarded turns
+                // publish neither input nor history until their output is accepted.
+                if let Ok(accepted) = &report.result {
+                    context.check_control()?;
+                    if let Some(settings) = &context.model_override {
+                        crate::agent_schema::validate("output", &settings.output_schema, accepted)?;
+                    }
+                    if let Some(schema) = &context.requested_result {
+                        crate::agent_schema::validate("requested output", schema, accepted)?;
+                    }
+                    if let Some(id) = &context.conversation
+                        && let Some(current) =
+                            context.accepted_input.as_ref().and_then(|slot| slot.get())
+                    {
+                        self.append_message(
+                            &VerifiedCaller::new(context.caller.clone())?,
+                            id,
+                            ConversationMessage {
+                                id: format!("{}/incoming", context.run_id),
+                                target: key.into(),
+                                author: context.caller.clone(),
+                                content: json!(current),
+                                run_id: context.run_id.clone(),
+                                parent_step: None,
+                                author_user: context.user_id.clone(),
+                            },
+                        )?;
+                    }
+                }
                 if let Some(id) = &context.conversation
                     && policy.tool_history.enabled
+                    && (report.result.is_ok() || policy.execution.processors.is_empty())
                 {
                     let caller = VerifiedCaller::new(context.caller.clone())?;
                     for mut exchange in report.tools {
@@ -1489,13 +1535,19 @@ impl<S: RunStore> Application<'_, S> {
                 report.result?
             }
             AgentStrategy::Router { provider, model } => {
-                if component
+                let mut budget = policy.execution.limits.intersect(context.network_limits);
+                let calls = component
                     .agent
                     .as_ref()
-                    .is_some_and(|agent| agent.max_model_calls == 0)
-                {
-                    return Err(Error("model call limit reached".into()));
+                    .map_or(0, |agent| agent.max_model_calls)
+                    .min(budget.max_model_calls.unwrap_or(usize::MAX));
+                if calls < 2 || budget.max_calls.is_some_and(|n| n < 2) {
+                    return Err(Error(
+                        "network requires a routing and specialist call".into(),
+                    ));
                 }
+                budget.max_model_calls = Some(calls - 1);
+                budget.max_calls = budget.max_calls.map(|n| n - 1);
                 #[derive(Serialize, Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Choice {
@@ -1546,7 +1598,13 @@ impl<S: RunStore> Application<'_, S> {
                     model_signal.success();
                     choice
                 };
-                self.delegate(key, &choice.target, &choice.context, context)?
+                let mut routed = context.clone();
+                routed.network_limits = budget;
+                routed.history.clear();
+                routed.model_override = None;
+                routed.selected_context_envelope = false;
+                agent360_core::StepHost::check_run_control(self, &routed)?;
+                self.delegate(key, &choice.target, &choice.context, &routed)?
             }
             AgentStrategy::Workflow { key: workflow } => {
                 let run = self.run_agent_graph(key, workflow, selected, context)?;
