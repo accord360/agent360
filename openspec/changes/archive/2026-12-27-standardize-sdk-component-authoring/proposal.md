@@ -35,6 +35,6 @@ None. Extend the existing component contracts.
 
 ## Impact
 
-Depends on [add-named-model-profiles](../add-named-model-profiles/proposal.md) for profile resolution, provider evidence, snapshots and editor eligibility. This change owns the authoring vocabulary, `model_profiles/` layout and consuming examples. It adds no parallel model catalog.
+Depends on [add-named-model-profiles](../2026-12-27-add-named-model-profiles/proposal.md) for profile resolution, provider evidence, snapshots and editor eligibility. This change owns the authoring vocabulary, `model_profiles/` layout and consuming examples. It adds no parallel model catalog.
 
 Affects Rust SDK exports, macros, application and adapter lowering, starter templates, GTM, Studio, source review, release fixtures and documentation. Preserve supported contracts and pinned behavior. Removing supported exports requires the declared breaking release and a verified migration. No new provider integrations, live sends or automatic retargeting of pinned runs. See [design](design.md) and [tasks](tasks.md).
