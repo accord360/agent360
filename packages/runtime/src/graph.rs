@@ -367,7 +367,13 @@ pub fn run_graph(
     let scope = format!("execution:{}", context.application);
     let progress = context.progress.clone();
     let control = context.control.clone();
-    let (revision, mut run) = if let Some(saved) = store.load(&scope, id)? {
+    let checkpoint = store.load(&scope, id)?;
+    if let Some((key, revision)) = &context.checkpoint_fence
+        && (key != id || checkpoint.as_ref().map(|s| s.revision) != Some(*revision))
+    {
+        return Err(Error("stale scheduler delivery".into()));
+    }
+    let (revision, mut run) = if let Some(saved) = checkpoint {
         let run: GraphRun =
             serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
         if run.schema_version != 1
@@ -490,7 +496,10 @@ pub fn run_graph(
                     .steps
                     .values()
                     .any(|s| s.status == "waiting_for_connection");
-                r.status = if children || connecting {
+                let input = r.steps.values().any(|s| s.status == "waiting_for_input");
+                r.status = if input {
+                    RunStatus::WaitingForInput
+                } else if children || connecting {
                     RunStatus::Paused
                 } else {
                     RunStatus::WaitingForApproval
@@ -498,7 +507,9 @@ pub fn run_graph(
                 event(
                     r,
                     "",
-                    if connecting {
+                    if input {
+                        "waiting_for_input"
+                    } else if connecting {
                         "waiting_for_connection"
                     } else if children {
                         "waiting_for_children"
@@ -510,7 +521,7 @@ pub fn run_graph(
             })?;
         }
         Err(error) => {
-            session.update(|r| {
+            let committed = session.update(|r| {
                 r.stop_reason = agent360_core::StopReason::from_error(&error);
                 r.status = if r.stop_reason.is_some() {
                     RunStatus::Cancelled
@@ -528,7 +539,24 @@ pub fn run_graph(
                     },
                 );
                 Ok(())
-            })?;
+            });
+            if let Err(conflict) = committed {
+                // A second worker may have acknowledged the same cancellation
+                // while this worker was blocked in a producer or provider.
+                let local = session.snapshot();
+                if agent360_core::StopReason::from_error(&error).is_some()
+                    && let Some(row) = store.load(&session.scope, &local.id)?
+                    && let Ok(saved) = serde_json::from_value::<GraphRun>(row.value)
+                    && saved.status == RunStatus::Cancelled
+                    && saved.id == local.id
+                    && saved.context.caller == local.context.caller
+                    && saved.release == local.release
+                {
+                    session.trace.outcome(telemetry::CANCELLED);
+                    return Ok(saved);
+                }
+                return Err(conflict);
+            }
         }
     }
     let run = session.snapshot();
@@ -752,6 +780,7 @@ fn walk(
             context.attempt = session.snapshot().steps[&path].attempts as u32;
             context.trace = Some(step_signal.context());
             context.waiting_connection = Default::default();
+            context.waiting_input = Default::default();
             context.model_attempt = node.task.tracks_model_attempt().then(Default::default);
             let mut task_failed = false;
             let mut failure_output = None;
@@ -811,21 +840,30 @@ fn walk(
                 }
                 Err(error) => Err(error),
             };
-            if context
-                .waiting_connection
-                .load(std::sync::atomic::Ordering::Acquire)
+            let input = context
+                .waiting_input
+                .load(std::sync::atomic::Ordering::Acquire);
+            if input
+                || context
+                    .waiting_connection
+                    .load(std::sync::atomic::Ordering::Acquire)
             {
+                let waiting = if input {
+                    "waiting_for_input"
+                } else {
+                    "waiting_for_connection"
+                };
                 session.update(|r| {
                     let step = r
                         .steps
                         .get_mut(&path)
                         .ok_or_else(|| Error("missing step".into()))?;
-                    step.status = "waiting_for_connection".into();
+                    step.status = waiting.into();
                     if let Some(attempt) = step.attempt_history.last_mut() {
                         attempt.outcome = constants::PAUSED.into();
                         attempt.finished_unix_ms = Some(unix_ms());
                     }
-                    event(r, &path, "waiting_for_connection");
+                    event(r, &path, waiting);
                     Ok(())
                 })?;
                 step_signal.outcome(telemetry::PAUSED);
@@ -1077,6 +1115,26 @@ pub fn decide_as(
     canonical_user: Option<&str>,
     allow: bool,
 ) -> Result<()> {
+    decide_checked(
+        store,
+        application,
+        id,
+        step,
+        reviewer,
+        canonical_user,
+        (allow, None),
+    )
+}
+pub fn decide_checked(
+    store: &dyn StateStore,
+    application: &str,
+    id: &str,
+    step: &str,
+    reviewer: &str,
+    canonical_user: Option<&str>,
+    decision: (bool, Option<u64>),
+) -> Result<()> {
+    let (allow, expected) = decision;
     let parent = store
         .load(
             telemetry::TRACE_SCOPE,
@@ -1097,6 +1155,9 @@ pub fn decide_as(
         .ok_or_else(|| Error("run not found".into()))?;
     let mut run: GraphRun =
         serde_json::from_value(saved.value).map_err(|e| Error(e.to_string()))?;
+    if expected.is_some_and(|rev| rev != saved.revision) {
+        return Err(Error("stale scheduler delivery".into()));
+    }
     if matches!(run.status, RunStatus::Succeeded | RunStatus::Cancelled)
         || run.context.check_control().is_err()
         || store

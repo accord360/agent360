@@ -1,5 +1,5 @@
 use super::slack::{self, OfflineDelivery};
-use crate::deployment::constants::{
+use crate::agent360_src::settings::constants::{
     FIXTURE_MEMBER, FIXTURE_WORKSPACE, GTM, HR, SLACK, USER_MESSAGE, WEB,
 };
 use agent360_sdk::api::slack::{SlackAdapter, SlackMessage};

@@ -1,11 +1,11 @@
 # GTM agents
 
-[GTM Agents](src/agent360_src/project.rs) uses the typed SDK project builder. To exercise the offline HTTP and CLI paths together, use a
+[GTM Agents](src/agent360_src/project.rs) uses the typed SDK project builder. Run `cargo test --locked -p agent360-gtm-agents` for deterministic tests without credentials. For live HTTP and CLI chat, export `GEMINI_API_KEY` in your shell. Requests go to Gemini and may incur charges. To exercise both paths, use a
 clean shell without Slack or PostgreSQL settings. Run from the repository root.
 
 ```sh
 cargo build --locked -p agent360-gtm-agents
-export AGENT360_EXAMPLE_MODEL_PROVIDER=fixture
+: "${GEMINI_API_KEY:?Export GEMINI_API_KEY before starting GTM}"
 export AGENT360_EXAMPLE_TOKEN=local-fixture-token
 demo_dir="$(mktemp -d)"
 export AGENT360_EXAMPLE_DB="$demo_dir/gtm.sqlite"
@@ -29,13 +29,13 @@ target/debug/gtm-agents start-cli agents chat gtm "Qualify Acme: 12 seats and US
 The first response has this shape with generated identifiers and abbreviated content.
 
 ```json
-{"event_id":"…","thread":"…","conversation":"…","run_id":"…","status":"succeeded","content":{"text":"Offline GTM qualification: …","a2ui":[{"createSurface":"…"}]}}
+{"event_id":"…","thread":"…","conversation":"…","run_id":"…","status":"succeeded","content":{"text":"…","a2ui":[{"createSurface":"…"}]}}
 ```
 
 Expect USD 300 per month. Repeat the last command to replay the same run.
 Use a fresh event ID with the same thread for a follow-up. HTTP accepts the
 same explicit event_id, thread and content fields for retries and returns the
-full dispatch record. Stop the fixture and clean up in the same shell.
+full dispatch record. Stop the API and clean up in the same shell.
 
 ```sh
 kill "$server"
@@ -48,29 +48,27 @@ unset AGENT360_EXAMPLE_DB AGENT360_EXAMPLE_TOKEN AGENT360_EXAMPLE_MODEL_PROVIDER
 ## Standalone demos
 
 The example declares GTM and HR, eight active workflows and an optional
-report. The SDK starts it through `agent360_sdk::launch!(deployment);`.
-The deployment module binds the selected providers and runtime settings.
+report. The SDK starts it through `agent360_sdk::launch!();`.
+Register custom components and all project settings in project.rs. The SDK owns startup, defaults and wiring.
 
 For a direct loopback API, set `AGENT360_EXAMPLE_STUDIO_TOKEN` in the ignored
 repository-root `.env`, restart the API and copy the value into Studio.
 An exported token takes precedence. No other credentials are automatically
 imported from this file. See [Studio setup](../../../docs/STUDIO.md).
-Direct Cargo runs default to offline fixtures: the typed `qualify_lead` tool
-checks that 30 Acme seats at USD 25/month fit a USD 1200 budget. The Compose API
-defaults to Gemini for both GTM and HR; it requires your Gemini key. Neither path
-performs outreach.
+Cargo and Compose both use live Gemini for GTM and HR. The typed
+`qualify_lead` tool checks prices locally. The demo performs no outreach.
 
 Run from the repository root:
 
 ```sh
-AGENT360_EXAMPLE_MODEL_PROVIDER=fixture cargo run -p agent360-gtm-agents --bin gtm-agents --locked
+cargo run -p agent360-gtm-agents --bin gtm-agents --locked
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli help
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents list
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents prompt gtm 'Qualify Acme'
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents chat gtm 'Qualify Acme' --event cli-1 --thread thread-1
 ```
 
-No mode runs direct invocation, the optional independent gtm-note executor, GTM
+Running without arguments exercises direct invocation, the optional independent gtm-note executor, GTM
 Web/Slack through the same workflow, and HR through its separately selected workflow.
 Policy, providers and tools are configured per agent and shared with `Arc`. The root owns
 registration and shared runtime/store; authentication stays at the trusted adapter.
@@ -84,16 +82,11 @@ AGENT360_EXAMPLE_DB=/tmp/gtm-agents.sqlite cargo run -p agent360-gtm-agents --bi
 
 ## Low-cost Gemini configuration
 
-The real-provider path uses `GeminiProvider` through the same shared ModelProvider
-interface for GTM (including `qualify_lead`) and HR. Its default model is the stable
-`gemini-3.1-flash-lite`. As checked November 30, 2026, Google's standard text prices
-are **$0.25 per million input tokens** and **$1.50 per million output tokens**
-(including thinking). It supports function calling and costs less than the newer
-3.5 Flash-Lite ($0.30/$2.50). See [official pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite)
-and [model capabilities](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite).
-Google lists its shutdown date as May 7, 2027; review the
-[deprecation schedule](https://ai.google.dev/gemini-api/docs/deprecations#gemini-3-models)
-before that date. Availability still depends on your key and quota.
+GTM and HR both select the [flash-lite profile](src/agent360_src/model_profiles/flash_lite.rs).
+Cargo and Compose default to `gemini-3.5-flash-lite`. The approved alternative is
+`flash`. Set `AGENT360_EXAMPLE_MODEL` to override the primary model. Model calls
+can incur charges. Check the [provider pricing](https://ai.google.dev/gemini-api/docs/pricing)
+and availability for your account.
 
 Set your key in a private exported environment or gitignored `.env`. For a direct
 Cargo invocation, select Gemini explicitly:
@@ -111,27 +104,47 @@ budget is forced. Model overrides retain their native thinking defaults because
 not every model accepts minimal. These are output/call bounds, not a monetary
 budget or guarantee of total token spend.
 
-`AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` selects deterministic offline GTM/HR
-providers, including when a Gemini key exists in the environment. Missing keys in
-Gemini mode fail startup instead of silently falling back. CLI help/list and
-configuration tests never call a model. Studio shows the active model above the transcript. The offline fixture can
-demonstrate lead qualification and identifies itself for general questions.
-For open-ended chat, launch the application server with the Gemini settings
-exported in its process. The root .env fallback only loads the Studio token.
+Remove old `AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` settings. Normal startup
+rejects fixture selection or a missing or blank key. Source inspection and
+tests need no credentials. The root .env fallback only loads the Studio token.
 Only explicit qualification requests and factual replies to incomplete
 intake use the lead tool. Switching topics ends pending intake.
+
+## Typed qualification and optional batches
+
+Send GTM a complete lead to receive the validated qualification as JSON.
+
+```text
+/qualify-json {"company":"Example","seats":12,"monthly_budget_usd":400}
+```
+
+The tool calculates USD 300 per month for this lead. Ordinary chat still uses the selected Flash-Lite profile. HR has no qualification tool.
+
+The optional Cargo feature `code-mode` lets GTM assemble up to eight explicitly supplied leads into a bounded program. Each call uses the same qualification handler. The model cannot invent batch arguments. The command accepts a JSON array.
+
+```text
+/qualify-batch [{"company":"Example","seats":12,"monthly_budget_usd":400},{"company":"Second","seats":20,"monthly_budget_usd":550}]
+```
+
+Run the example offline from the repository root.
+
+```sh
+cargo test --locked -p agent360-gtm-agents --features code-mode --bin gtm-agents typed_qualification_and_batch_scope
+```
+
+Build and generate Studio bindings with the same features as the deployed binary. Restore the default index with `cargo run --locked -p agent360-gtm-agents -- generate-sources` when returning to the default build. The SDK [agent execution guide](../../../docs/AGENT_EXECUTION.md) covers typed formatting, human questions and the isolated TypeScript frontend.
 
 ## Application layout
 
 Start at [project.rs](src/agent360_src/project.rs). The harness builds this
-`Project` for offline runs and Gemini. Register new definitions there.
-[main.rs](src/main.rs) invokes `agent360_sdk::launch!(deployment)`. The SDK
+`Project` for inspection and live runs. Register new definitions there.
+[main.rs](src/main.rs) invokes `agent360_sdk::launch!()`. The SDK
 derives modules from the inventory imports, dispatches source commands, checks
-the selected workspace and runs the configured host. The [deployment](src/deployment/mod.rs)
+the selected workspace and runs the configured host. The project declaration
 supplies this example's provider, credential references, local operator and
-private Studio settings. [Inspection](src/deployment/inspection.rs) resolves
-fixtures without live credentials. [Release bindings](src/deployment/releases.rs)
-keep saved checkpoints on their original graphs. [Observability](src/agent360_src/observability/gtm_signals.rs)
+private Studio settings. [Inspection](src/agent360_src/integrations/inspection.rs) resolves
+model metadata without credentials or simulated inference.
+[Observability](src/agent360_src/observability/gtm_signals.rs)
 selects the optional private export policy. Agent settings own the shared
 model-call limits and Studio examples. Channel settings own inbound messages.
 The four inline pairs are the only workflow destinations in the inventory.
@@ -140,6 +153,8 @@ Each non-prompt file in [agents](src/agent360_src/agents/) exports an agent.
 [GTM](src/agent360_src/agents/gtm.rs) selects Web and Slack, thread-scoped
 history, qualification and the verified follow-up handler.
 [HR](src/agent360_src/agents/hr.rs) selects Web alone and has no lead tool.
+Each agent attaches its own policy with `.bind_memory(...)`. The SDK includes
+the policy when the project selects the agent.
 [GTM memory](src/agent360_src/memory/gtm_memory.rs) and
 [HR memory](src/agent360_src/memory/hr_memory.rs) each select the last eight
 authorized messages. Changing the bound in one module leaves the other
@@ -159,12 +174,12 @@ Neither policy opts into persistent writes, working facts or embeddings.
 | [settings](src/agent360_src/settings/) | Call limits, Studio defaults and shared constraints |
 | [storage](src/agent360_src/storage/primary.rs) | Primary store, logical role bindings, retention and adapter factory |
 | [tables](src/agent360_src/tables/) | Typed lead and qualification schemas |
-| [workspaces](src/agent360_src/workspaces/lead_reports.rs) | Report file bounds and expiry |
-| [sandboxes](src/agent360_src/sandboxes/report_builder.rs) | Pinned isolated renderer and limits |
-| [offline models](src/agent360_src/fixtures/offline.rs) and [inputs](src/agent360_src/fixtures/inputs.rs) | Offline providers and public example inputs |
-| [deployment fixtures](src/deployment/demo.rs) | Host-side Slack fixtures and offline scenarios |
+| [workspaces](src/agent360_src/workspaces/lead_reports.rs) | Report file bounds, expiry and isolated renderer |
+| [Draft workspace](src/agent360_src/workspaces/draft_files.rs) | Per-run draft mount and approved word count |
+| [offline models](src/agent360_src/fixtures/offline.rs) and [inputs](src/agent360_src/fixtures/inputs.rs) | Test-only responses and public example inputs |
+| [demo](src/agent360_src/integrations/demo.rs) | Slack test delivery and demo actions |
 
-The project selects four SDK trigger types. Configured triggers such as
+The SDK infers trigger types from the five named triggers and the channels. Triggers such as
 [daily capacity](src/agent360_src/triggers/daily_capacity.rs) and
 [GTM webhook](src/agent360_src/triggers/gtm_webhook.rs) own their settings.
 Four `triggered_workflow` pairs identify destinations directly in
@@ -182,7 +197,7 @@ rows. The store policy, definitions and relationships are also available through
 `inspect-sources` without database credentials.
 
 To opt into the ninth workflow, set `ENABLE_QUALIFICATION_REPORT` to `true`
-in [the report declaration](src/agent360_src/workflows/lead_qualification_report.rs) in a trusted checkout. Regenerate
+in [project.rs](src/agent360_src/project.rs) in a trusted checkout. Regenerate
 the index, review both files and rebuild. No setting or inbound chat can
 register the workflow. Disable it by reverting that declaration and regenerating
 the index. Keep durable data for any required recovery.
@@ -199,7 +214,7 @@ this optional job.
 cargo run --locked --offline -p agent360-gtm-agents -- generate-sources
 cargo run --locked --offline -p agent360-gtm-agents -- check-sources
 cargo run --locked --offline -p agent360-gtm-agents -- inspect-sources
-export AGENT360_EXAMPLE_MODEL_PROVIDER=fixture
+: "${GEMINI_API_KEY:?Export GEMINI_API_KEY before starting GTM}"
 export AGENT360_EXAMPLE_DB="$(mktemp -d)/report.db"
 export AGENT360_EXAMPLE_REPORT_IMAGE="$(docker image inspect --format '{{.Id}}' python:3.13-slim)"
 AGENT360_EXAMPLE_REPORT_PROVISION=true cargo run --locked --offline -p agent360-gtm-agents -- start-cli workflows run lead-qualification-report synthetic-1 '{"operation_id":"op-1","lead":{"company":"Synthetic","seats":40,"monthly_budget_usd":1500}}' --json
@@ -299,12 +314,11 @@ SDK **Reply** at `main/2:reply` delivers the approved response once. HR uses
 the same Reply without review. The CLI prints the text by default. JSON clients
 receive both `content.text` and `content.a2ui`. Direct workflow invocations
 and unaddressed webhooks use version `4-generation` and return a string.
-Release v1 checkpoints retain graph version 2 and `main/1:answer`. Releases v2 through v4 retain their original chat and generation-only graphs.
 
 ## Renamed application state
 
 The example now uses application `gtm-agents-demo`, agent `gtm`, workflow `gtm-flow`,
-and fixture releases `gtm-agents-demo-v5` / `gtm-agents-demo-approval-v5`. Gemini
+and test-only fixture releases `gtm-agents-demo-v5` / `gtm-agents-demo-approval-v5`. Gemini
 mode uses `gtm-agents-gemini-v5` / `gtm-agents-gemini-approval-v5`. Its Slack settings use the
 `AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_` prefix; Compose port/mode settings use
 `AGENT360_GTM_AGENTS_*`, and approval uses `AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL`.
@@ -591,8 +605,7 @@ and `example-gtm-agents-studio-web` at http://127.0.0.1:3000.
 waits for PostgreSQL, stores runs and Slack links in a named volume, and
 publishes its HTTP port on loopback. PostgreSQL defaults to 127.0.0.1:15432.
 The API selects Gemini/Flash-Lite by default and fails preflight without
-`GEMINI_API_KEY`. Set `AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` in `.env` for
-fixture model responses. Slack and ngrok credentials are still required. The default local development API token is `agent360-local-demo-only`.
+`GEMINI_API_KEY`. Use Cargo tests for simulated responses. Slack and ngrok credentials are still required. The default local development API token is `agent360-local-demo-only`.
 If port 8000 is already occupied by an older stack, set
 `AGENT360_GTM_AGENTS_API_PORT=8002` in your root `.env` or on the startup command.
 
@@ -681,7 +694,6 @@ Schema version 2 exposes `users.user_id`,
 The authenticated `/v1/webhooks/notification-test` route binds directly to SDK Notify Group.
 The SDK validates the keyed batch and runs private delivery children through
 the configured Slack installation. Neither execution plan is a project workflow.
-Release v3 keeps v1 and v2 notification definitions for historical recovery only.
 Recipients must be verified canonical users. Each selected user receives a new
 private DM thread. Users can reply in their thread with
 notification context retained. The demo owner is explicitly authorized to send.
@@ -717,12 +729,12 @@ assembly. The Slack Message event is wired only to GTM. HR remains web-only.
 Common budgets come from project settings with the host ceiling applied.
 The HR model uses the normal loop. GTM retains its verified follow-up handler.
 
-Release v5 selects `tool(qualify_lead)` once. The GTM agent calls it by name.
+GTM attaches `.tools([qualify_lead::attachment()])` and `.processors([lead_qualification::attachment()?])` directly. Selecting GTM includes both definitions. HR has neither permission.
 Lead intake uses the same tool directly in the `qualify-lead` step. Sales review receives the
 result with the qualification tool disabled. Try twelve seats at a monthly USD budget
 of 300 and 299 in the offline fixture. The first produces a demo plan and the second
 a budget review. Inspect the intake step's single assessment attempt.
-Release v4 retains its child workflow for existing runs. Retain the v1–v4 recovery definitions until old checkpoints and receipts drain.
+Only v5 runs can resume in this example. Before upgrading an existing installation, check for unfinished earlier runs and deliveries. Keep the matching worker available to drain them. Preserve the database, credentials and workspace identity bindings.
 Regenerate the Studio index after changing source and use check-sources before review.
 
 ### Build and workspace verification
@@ -741,6 +753,33 @@ For the container image, rebuild with
 Inspect the compiled metadata with
 `docker compose --profile gtm-agents run --rm --no-deps example-gtm-agents-harness inspect-sources`
 before restarting. Inspection requires no provider or Slack call.
+
+### Project identity
+
+The `identity(Identity { … })` entry in `project!` registers caller verification
+and a separate outbound credential provider. Local, bearer and Slack sign-in
+continue to use the caller policy. Only explicit host calls to
+`project.agent_token("gtm", None)` or `project.agent_token("hr", None)` read
+`AGENT360_EXAMPLE_GTM_AGENT_TOKEN` or `AGENT360_EXAMPLE_HR_AGENT_TOKEN`.
+These optional credentials are independent of Gemini. The example uses static
+tokens and rejects user delegation. Keep them out of messages and logs.
+
+### Draft workspace
+
+Send `/word-count Schedule a demo` to GTM or HR as a signed-in user. The
+response is `Word count: 3`. The prefix selects this command explicitly.
+Other messages follow the existing agent and review paths.
+
+[project.rs](src/agent360_src/project.rs) registers the top-level identity policy and
+the draft workspace. This workspace owns its per-run memory mount at `/drafts`,
+local sandbox and runtime. GTM and HR request the mount and word-count command
+through their workspace permissions. Each agent stages a nonblank draft up to
+16 KiB as `/drafts/draft.txt`. The SDK copies it to private scratch space, runs the
+pinned `/usr/bin/wc -w draft.txt` with fixed arguments, and cleans up scratch
+space. Draft text never becomes a command argument. The SDK keeps execution
+receipts in `$HOME/.agent360-gtm-drafts`. Use this command on trusted,
+single-operator Unix hosts with a writable home directory. Ordinary chat and
+source inspection do not need the executable or create this directory.
 
 ### Report workspace
 

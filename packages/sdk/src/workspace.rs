@@ -1,5 +1,6 @@
 //! Trusted host grants intersect a repository manifest. Discovery never loads project code.
 pub mod deployment;
+pub use crate::project::{Workspace, WorkspaceMount};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

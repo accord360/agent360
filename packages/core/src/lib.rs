@@ -34,7 +34,25 @@ pub struct ToolDefinition {
     pub input_schema: Value,
 }
 
+/// A bounded, fully decoded sequence. Only the agent registry can dispatch it.
+pub struct ToolProgram {
+    /// Optional earlier boolean result or result field required for each call.
+    pub conditions: Vec<Option<(usize, Option<String>)>>,
+    pub version: String,
+    pub calls: Vec<(String, Value)>,
+    pub returns: Vec<usize>,
+}
 pub trait Tool: Send + Sync {
+    fn program_tools(&self) -> Option<&[String]> {
+        None
+    }
+    fn program(&self, _input: &Value) -> Result<Option<ToolProgram>> {
+        Ok(None)
+    }
+    /// A typed clarification before entering the effectful handler.
+    fn question(&self) -> Option<(&str, &Value)> {
+        None
+    }
     /// Minimum recovery policy declared by a typed implementation.
     fn minimum_effect(&self) -> Option<composition::Effect> {
         None

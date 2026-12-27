@@ -237,7 +237,7 @@ fn scopes_and_partial_acquisition() -> Result<()> {
 
 fn memory() -> Result<(Scope, Lease, Grant)> {
     let w = AgentWorkspace::builder()
-        .mount("/", MemoryFilesystem::per_run().limit_bytes(64))
+        .filesystem(MemoryFilesystem::per_run().limit_bytes(64))
         .tools([Files::List, Files::Read, Files::ProposeWrite, Files::Delete])
         .build()?
         .0;
@@ -976,9 +976,13 @@ fn reviewed_skill_with_assets() -> Result<()> {
         )?;
     }
     assert!(l.resolve_skill(&s, "guide", &[]).is_err());
+    let session = l.workspace(&s)?;
+    assert_eq!(session.list_skills()?.len(), 2);
+    assert!(session.get_skill("guide").is_err());
     let info = l.resolve_skill(&s, "/a/guide", &["guide"])?;
+    assert_eq!(info, session.get_skill("/a/guide")?);
     let g = Grant::issue(&info.revision, unix_time_ms() + 60000, &["activate"])?;
-    assert_eq!(l.activate_skill(&s, &info, &g)?.assets["a.md"], b"notes");
+    assert_eq!(session.activate_skill(&info, &g)?.assets["a.md"], b"notes");
     assert!(l.requested().commands.is_empty());
     assert!(
         l.activate_skill(&s, &l.resolve_skill(&s, "/b/guide", &[])?, &g)
@@ -1435,5 +1439,386 @@ fn agent_command_references_require_explicit_selection() -> Result<()> {
     assert_eq!(r.commands, ["format-check"]);
     assert_eq!(r.files, [Files::Read]);
     assert!(p.agent_sandbox("other", "checks").is_err());
+    Ok(())
+}
+
+#[test]
+fn workspace_session_files_require_scope_review_and_current_grants() -> Result<()> {
+    let (scope, lease, grant) = memory()?;
+    let other = Scope {
+        subject: "someone-else".into(),
+        ..scope.clone()
+    };
+    assert!(lease.workspace(&other).is_err());
+    let workspace: agent360_sdk::WorkspaceSession<'_> = lease.workspace(&scope)?;
+    assert!(workspace.sandbox().is_err());
+    let fs = workspace.filesystem();
+    assert!(fs.read_file("/../outside").is_err());
+    assert!(fs.write_file("deny", "/note", "draft", |_| false).is_err());
+    assert!(fs.read_dir("/")?.is_empty());
+    fs.write_file("save", "/note", "hello", |p| p.target() == "/note")?;
+    assert_eq!(fs.read_dir("/")?, ["note"]);
+    assert_eq!(fs.read_file("/note")?.data, b"hello");
+    assert!(fs.delete_file("deny-delete", "/note", |_| false).is_err());
+    fs.delete_file("remove", "/note", |p| p.proposed().is_none())?;
+    assert!(fs.read_dir("/")?.is_empty());
+    let pending = fs
+        .propose_write("pending", "/note", "pending")?
+        .review(|_| true)?;
+    grant.revoke();
+    assert!(fs.apply(&pending).is_err());
+    assert!(fs.read_dir("/").is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_session_commands_share_staged_files_and_replay_receipts() -> Result<()> {
+    let s = scope();
+    let lease = command_lease(&s)?;
+    let backend = Isolated::default();
+    let tmp = Temp::new();
+    let receipts = PrivateReceipts::open(&tmp.0.join("jobs"))?;
+    let spec = Sandbox::builder(SandboxSpec::new(Provider::Custom, "checks").command("check"))
+        .workspace("code")
+        .timeout(Duration::from_secs(1))
+        .stage_input("/input", "in")
+        .capture_output("result", "/output")
+        .build()?
+        .0;
+    let mut other = spec.clone();
+    other.workspace = "another".into();
+    assert!(
+        lease
+            .workspace(&s)?
+            .with_sandbox(other, &backend, &receipts)
+            .is_err()
+    );
+    let (_, files_only, _) = memory()?;
+    assert!(
+        files_only
+            .workspace(&s)?
+            .with_sandbox(spec.clone(), &backend, &receipts)
+            .is_err()
+    );
+    let workspace = lease
+        .workspace(&s)?
+        .with_sandbox(spec, &backend, &receipts)?;
+    let fs = workspace.filesystem();
+    fs.write_file("save", "/input", "approved", |_| true)?;
+    let sandbox = workspace.sandbox()?;
+    assert!(sandbox.prepare(Call::new("bad", "undeclared")).is_err());
+    let call = Call::new("check-one", "check");
+    let approve = |digest: &str| Grant::issue(digest, unix_time_ms() + 60000, &["launch"]);
+    assert!(
+        sandbox
+            .execute_command(call.clone(), |_| approve("wrong"))
+            .is_err()
+    );
+    assert_eq!(backend.calls.load(Ordering::Relaxed), 0);
+    let result = sandbox.execute_command(call.clone(), approve)?;
+    assert_eq!(result.exit, 0);
+    assert_eq!(result.candidates["result"], b"approved");
+    let job = sandbox.prepare(call)?;
+    let grant = approve(job.digest())?;
+    assert_eq!(job.run(&grant)?.candidates, result.candidates);
+    assert_eq!(backend.calls.load(Ordering::Relaxed), 1);
+    assert!(fs.read_file("/output").is_err());
+    let patch = job.export(&grant, "result", "publish")?;
+    fs.apply(&patch.review(|p| p.target() == "/output")?)?;
+    assert_eq!(fs.read_file("/output")?.data, b"approved");
+    grant.revoke();
+    assert!(job.reconcile(&grant).is_err());
+    Ok(())
+}
+
+#[test]
+fn workspace_owns_mounts_and_validates_sandbox_owner() -> Result<()> {
+    use agent360_sdk::{WorkspaceDefinition, authoring::Named};
+    let project = || Project::builder("coding", SOURCE);
+    let workspace = || -> Result<_> {
+        let files = AgentWorkspace::builder()
+            .mount("/repo", MemoryFilesystem::per_run().read_only())
+            .mount("/out", MemoryFilesystem::per_run())
+            .tools([Files::Read, Files::ProposeWrite])
+            .build()?;
+        Ok(WorkspaceDefinition::new(files))
+    };
+    let runner =
+        || Sandbox::builder(SandboxSpec::new(Provider::Custom, "isolated").command("check"));
+    let selected = Named::new(
+        "code",
+        SOURCE,
+        workspace()?.sandbox("checks", runner().stage_input("/repo/lib.rs", "lib.rs")),
+    );
+    let p = selected.select_workspace(project())?.build()?;
+    assert_eq!(p.workspace_spec("code")?.mounts.len(), 2);
+    assert_eq!(p.sandbox_spec("checks")?.workspace, "code");
+    let foreign = Named::new(
+        "code",
+        SOURCE,
+        workspace()?.sandbox("checks", runner().workspace("other")),
+    );
+    assert!(foreign.select_workspace(project()).is_err());
+    let missing = Named::new(
+        "code",
+        SOURCE,
+        workspace()?.sandbox("checks", runner().stage_input("/private/key", "key")),
+    );
+    assert!(missing.select_workspace(project())?.build().is_err());
+    Ok(())
+}
+
+#[test]
+fn inline_workspace_and_identity_are_checked_without_fetching_credentials() -> Result<()> {
+    use agent360_sdk::{
+        AgentIdentity, Identity, Model, ProjectAgent,
+        prelude::EchoProvider,
+        settings::SecretString,
+        workspace::{Workspace, WorkspaceMount},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Tokens(Arc<AtomicUsize>);
+    impl AgentIdentity for Tokens {
+        fn get_token(&self, id: &str, subject: Option<&SecretString>) -> Result<SecretString> {
+            assert_eq!(id, "reviewer");
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(SecretString::new(if subject.is_some() {
+                "delegated-test-value"
+            } else {
+                "autonomous-test-value"
+            }))
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let builder = agent360_sdk::project! {"coding",SOURCE;
+        identity(Identity{callers:Some(||panic!("inspection resolved caller policy")),agents:Some(Arc::new(Tokens(calls.clone())))});
+        workspace(Workspace{
+            id:"code",
+            filesystem:MemoryFilesystem::per_run().read_only(),
+            mounts:vec!["/repo".into(),WorkspaceMount::new("/out",MemoryFilesystem::per_run())],
+            tools:vec![Files::Read,Files::ProposeWrite],
+            sandbox:Some(("check",Sandbox::builder(SandboxSpec::new(Provider::Custom,"private").command("lint")).stage_input("/repo/lib.rs","lib.rs"))),
+            ..Default::default()
+        });
+    };
+    let project = builder
+        .model("offline", Model::new(EchoProvider, "fixture/echo"), SOURCE)
+        .agent(ProjectAgent::new(
+            "reviewer",
+            SOURCE,
+            ProjectSource::new("src/agent360_src/agents/prompts/reviewer.md", "Read."),
+            "offline",
+        ))
+        .build()?;
+    let w = project.workspace_spec("code")?;
+    assert_eq!(w.mounts[0].filesystem.mode, Access::ReadOnly);
+    assert_eq!(w.mounts[1].filesystem.mode, Access::Review);
+    assert_eq!(project.sandbox_spec("check")?.workspace, "code");
+    assert!(project.agent_token("unknown", None).is_err());
+    assert!(
+        project
+            .agent_token("reviewer", Some(&SecretString::new(" ")))
+            .is_err()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        project.agent_token("reviewer", None)?.expose(),
+        "autonomous-test-value"
+    );
+    assert_eq!(
+        project
+            .agent_token("reviewer", Some(&SecretString::new("subject")))?
+            .expose(),
+        "delegated-test-value"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(
+        !serde_json::to_string(&project.source_index()?)
+            .unwrap()
+            .contains("test-value")
+    );
+    assert!(
+        Project::builder("coding", SOURCE)
+            .project_identity(Identity::default())?
+            .project_identity(Identity::default())
+            .is_err()
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a reviewed local Node 24 Linux image by immutable ID"]
+fn typed_program_in_pinned_workspace() -> Result<()> {
+    let image = std::env::var("AGENT360_TEST_NODE_IMAGE").unwrap();
+    let backend = DockerTypescript::pinned(&image)?;
+    let s = scope();
+    let w = AgentWorkspace::builder()
+        .mount("/", MemoryFilesystem::per_run())
+        .tools([Files::Read])
+        .build()?
+        .0;
+    let r = Requested::default()
+        .command("typescript-v1")
+        .files(w.tools.clone());
+    let lease = Lease::open(
+        &s,
+        "code",
+        &w,
+        r.clone(),
+        issue(&s, &w, &r),
+        &Bindings::new(),
+        None,
+    )?;
+    let mut spec = SandboxSpec::new(Provider::Docker, "typescript").command("typescript-v1");
+    spec.workspace = "code".into();
+    spec.timeout_ms = 10000;
+    spec.max_output_bytes = 16384;
+    let tmp = Temp::new();
+    let receipts = PrivateReceipts::open(&tmp.0.join("jobs"))?;
+    let session = lease
+        .workspace(&s)?
+        .with_sandbox(spec, &backend, &receipts)?;
+    let mut call = Call::new("program", "typescript-v1");
+    call.stdin = br#"const x: unknown = await tools.double({"value":21}); const y: number = await tools.double({"value":2}); return [y,x];"#.to_vec();
+    let result = session.sandbox()?.execute_command(call, |digest| {
+        Grant::issue(digest, unix_time_ms() + 15000, &["launch"])
+    })?;
+    let code = String::from_utf8(result.stdout).unwrap();
+    assert!(!code.contains("unknown"));
+    use agent360_sdk::{Agent, CodeMode, Invocation, ToolCall, ToolRegistry, named_tool};
+    use serde_json::json;
+    let (_, tool) = CodeMode::new("run", ["double"], 2)?.registration();
+    let (_, double) = named_tool(
+        "double",
+        "Double",
+        json!({"type":"object"}),
+        |args: serde_json::Value| Ok(args["value"].as_u64().unwrap() * 2),
+    );
+    let agent = Agent::new("worker", "help", "fixture");
+    let ctx = Invocation::default();
+    let mut registry = ToolRegistry::new(&agent, &[tool.as_ref(), double.as_ref()], &ctx)?;
+    let checked = registry.authorize_batch(vec![ToolCall {
+        id: "outer".into(),
+        name: "run".into(),
+        arguments: json!({"code":code}),
+    }])?;
+    assert_eq!(
+        ToolRegistry::invoke(checked.into_iter().next().unwrap())?.result?,
+        json!([4, 42])
+    );
+    for bad in [
+        "return process.env;",
+        "return require('fs').readFileSync('/etc/passwd');",
+        "return fetch('https://example.com');",
+        "while(true){}",
+    ] {
+        assert!(tool.validate_input(&json!({"code":bad})).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn remote_frontend_checks_isolation_and_stops_runaway_jobs() -> Result<()> {
+    use agent360_sdk::{RemoteJob, RemoteTypescript, RemoteWorker, WorkerIsolation};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    };
+    struct Worker(bool, Arc<AtomicUsize>);
+    struct JobGuard(String, Arc<AtomicUsize>);
+    impl RemoteWorker for Worker {
+        fn isolation(&self) -> Result<WorkerIsolation> {
+            Ok(WorkerIsolation {
+                revision: "fixture-v1".into(),
+                no_network: self.0,
+                no_host_files: true,
+                no_credentials: true,
+                hard_deadline: true,
+                memory_limit_bytes: 1048576,
+            })
+        }
+        fn start(
+            &self,
+            _: &str,
+            rev: &str,
+            source: &str,
+            _: u64,
+            _: usize,
+        ) -> Result<Box<dyn RemoteJob>> {
+            assert_eq!(rev, "fixture-v1");
+            self.1.fetch_add(1, SeqCst);
+            Ok(Box::new(JobGuard(source.into(), self.1.clone())))
+        }
+    }
+    impl RemoteJob for JobGuard {
+        fn poll(&mut self) -> Result<Option<Vec<u8>>> {
+            Ok(match self.0.as_str() {
+                "spin" => None,
+                "overflow" => Some(vec![0; 16385]),
+                _ => Some(self.0.replace(": number", "").into_bytes()),
+            })
+        }
+        fn close(&mut self) -> Result<()> {
+            self.1.fetch_sub(1, SeqCst);
+            Ok(())
+        }
+    }
+    struct Control(Vec<u8>, std::cell::Cell<usize>);
+    impl ProcessControl for Control {
+        fn check(&self) -> Result<()> {
+            if self.1.get() == 0 {
+                return Err(agent360_sdk::Error("cancelled".into()));
+            }
+            self.1.set(self.1.get() - 1);
+            Ok(())
+        }
+        fn chunk(&mut self, _: bool, b: &[u8]) -> Result<()> {
+            self.0.extend_from_slice(b);
+            Ok(())
+        }
+    }
+    let active = Arc::new(AtomicUsize::new(0));
+    let bind = |safe, rev| RemoteTypescript::new(Box::new(Worker(safe, active.clone())), rev);
+    assert!(bind(false, "fixture-v1").is_err());
+    assert!(bind(true, "wrong").is_err());
+    let backend = bind(true, "fixture-v1")?;
+    let mut spec = SandboxSpec::new(Provider::Custom, "remote").command("typescript-v1");
+    spec.workspace = "code".into();
+    spec.timeout_ms = 20;
+    spec.max_output_bytes = 16384;
+    spec.isolated = true;
+    for (source, ticks) in [
+        ("spin", 1000),
+        ("spin", 2),
+        ("overflow", 1000),
+        ("const a: number = 1;", 1000),
+    ] {
+        let mut call = Call::new("remote", "typescript-v1");
+        call.stdin = source.as_bytes().to_vec();
+        let mut ctrl = Control(vec![], ticks.into());
+        let res = backend.execute(
+            Dispatch {
+                call: &call,
+                spec: &spec,
+                input: &Manifest::new(),
+                key: "job",
+                shared: None,
+            },
+            &mut ctrl,
+        );
+        if source.starts_with("const") {
+            res?;
+            assert_eq!(ctrl.0, b"const a = 1;")
+        } else {
+            assert!(res.is_err());
+            assert!(ctrl.0.is_empty());
+        }
+        assert_eq!(active.load(SeqCst), 0);
+    }
     Ok(())
 }

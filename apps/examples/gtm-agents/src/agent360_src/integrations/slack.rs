@@ -1,4 +1,4 @@
-use crate::deployment::constants::{FIXTURE_MEMBER, FIXTURE_WORKSPACE, SLACK};
+use crate::agent360_src::settings::constants::{FIXTURE_MEMBER, FIXTURE_WORKSPACE, SLACK};
 use agent360_sdk::slack::SlackDelivery;
 use agent360_sdk::{Application, VerifiedCaller};
 use agent360_sdk::{Error, Result, RunStore};

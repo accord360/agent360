@@ -1,4 +1,4 @@
-use crate::deployment::constants::WEB;
+use crate::agent360_src::settings::constants::WEB;
 use agent360_sdk::AgentChannel;
 
 #[agent360_sdk::channel(name = WEB)]

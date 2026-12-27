@@ -152,7 +152,7 @@ def fixture(root):
     # Generate only in the proposal checkout. The worker must verify committed
     # metadata and must never repair a stale generated index during publication.
     git(editor, "switch", "-qc", "report")
-    declaration = editor/SRC/"workflows/lead_qualification_report.rs"
+    declaration = editor/SRC/"project.rs"
     declaration.write_text(declaration.read_text().replace(
         "ENABLE_QUALIFICATION_REPORT: bool = false", "ENABLE_QUALIFICATION_REPORT: bool = true"))
     worker.repo = editor

@@ -16,6 +16,9 @@ pub use lease::*;
 mod memory;
 pub use memory::*;
 
+mod session;
+pub use session::*;
+
 mod router;
 pub use router::*;
 

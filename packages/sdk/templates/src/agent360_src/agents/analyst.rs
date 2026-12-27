@@ -1,3 +1,4 @@
+use super::super::tools::double::double;
 use agent360_sdk::{LlmAgent, project_source};
 
 #[agent360_sdk::agent(name = "analyst")]
@@ -5,7 +6,7 @@ pub fn analyst() -> LlmAgent {
     LlmAgent::new("Analyst")
         .instructions(project_source!("agents/prompts/analyst.md"))
         .model_profile("offline")
-        .tool("double")
+        .tools([double::attachment()])
 }
 
 #[test]

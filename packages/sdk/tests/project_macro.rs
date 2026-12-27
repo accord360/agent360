@@ -155,13 +155,11 @@ fn selected_channels_own_default_or_custom_inbound_events() -> Result<()> {
         )
     };
     let channel = |policy| Named::new("slack", SRC, policy);
-    assert!(
-        channel(AgentChannel::slack())
-            .select_channel(base()?)?
-            .build()
-            .is_err()
-    );
-    let selected = || base()?.trigger_type(builtins::USER_MESSAGE);
+    // Explicit USER_MESSAGE remains compatible, but channels need no type declaration.
+    channel(AgentChannel::slack())
+        .select_channel(base()?.trigger_type(builtins::USER_MESSAGE)?)?
+        .build()?;
+    let selected = base;
     let custom = TriggerPreset {
         id: "customer-message",
         label: "Customer message",

@@ -16,7 +16,7 @@ pub use slack::{SlackAgent, SlackFixture};
 pub use storage::{LaunchStore, StorageCapabilities, StorageServices};
 
 use crate::incoming::api::{
-    http::ApiConfig,
+    http::{ApiConfig, server::ServerSettings},
     slack_connection::{SlackConnectionMode, SlackConnections},
 };
 use agent360_application::{
@@ -102,6 +102,7 @@ pub struct ApplicationDefinition {
     environment_prefix: String,
     storage_capabilities: StorageCapabilities,
     offline_storage: fn() -> Result<agent360_storage::MemoryRunStore>,
+    server: Option<ServerSettings>,
     listen: SocketAddr,
     supplied_storage: Option<StorageServices>,
     storage_plan: Option<StoragePlan>,
@@ -172,6 +173,7 @@ impl ApplicationDefinition {
             environment_prefix: "AGENT360_".into(),
             storage_capabilities: StorageCapabilities::default(),
             offline_storage: || Ok(Default::default()),
+            server: None,
             listen: DEFAULT_LISTEN,
             supplied_storage: None,
             storage_plan: None,
@@ -210,6 +212,13 @@ impl ApplicationDefinition {
         self
     }
 
+    /// Configure public routes and ordered middleware. Identity comes from
+    /// the same application policy as the CLI and other API endpoints.
+    pub fn with_server(mut self, server: ServerSettings) -> Self {
+        self.listen = server.address();
+        self.server = Some(server);
+        self
+    }
     pub fn with_listen_address(mut self, listen: SocketAddr) -> Self {
         self.listen = listen;
         self
@@ -275,7 +284,7 @@ impl ApplicationDefinition {
         self
     }
 
-    /// Configure an offline demo that accepts arguments after `demo`.
+    /// Configure a demo that accepts arguments after `demo`.
     pub fn with_demo_arguments(
         mut self,
         demo: impl Fn(LaunchApp, &VerifiedCaller, &[String]) -> Result<()> + 'static,
@@ -427,7 +436,7 @@ impl Launcher {
             );
         }
         println!(
-            "discover-env [LISTEN] [--storage memory|sqlite|postgres] [API options]\nenv-example [--write PATH | --check PATH]\ndemo [arguments] runs the offline demo; without a mode, run it with defaults."
+            "discover-env [LISTEN] [--storage memory|sqlite|postgres] [API options]\nenv-example [--write PATH | --check PATH]\ndemo [arguments] runs the configured demo. Omitting the mode uses project defaults."
         );
     }
 
@@ -753,6 +762,9 @@ impl Launcher {
             }
         };
         let mut api = ApiConfig::new(command.listen, identity);
+        if let Some(server) = self.definition.server.clone() {
+            api.server = Some(server.for_application(command.listen, api.identity.clone())?);
+        }
         #[cfg(unix)]
         {
             api.private_studio = private_studio;

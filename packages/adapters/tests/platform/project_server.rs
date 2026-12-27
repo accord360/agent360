@@ -131,6 +131,14 @@ fn mount_refuses_bad_policy_before_serving() {
 #[tokio::test]
 async fn hooks_unwind_and_scope_only_verified_requests() -> Result<()> {
     let journal = Journal::default();
+    let denied = settings()
+        .route(custom("/q"))
+        .middleware(Layer("outer", journal.clone(), true))
+        .middleware(Layer("inner", journal.clone(), false))
+        .mount(app(), Capabilities::STANDARD)?;
+    assert_eq!(call(denied, "/q", "fixture", r#"{"seats":1}"#).await.0, 403);
+    assert_eq!(*journal.lock().unwrap(), ["outer", "outer:Rejected"]);
+    journal.lock().unwrap().clear();
     let make = |reject| {
         settings()
             .route(custom("/q"))

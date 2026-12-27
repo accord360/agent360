@@ -1,8 +1,36 @@
-//! Offline providers. The host selects these only in fixture mode.
-use crate::{agent360_src::processors::lead_qualification, deployment::constants::QUALIFY_LEAD};
-use agent360_sdk::{Error, ModelProvider, ModelRequest, ModelResponse, Role};
+//! Inspection requires model metadata but cannot perform inference.
+#[cfg(test)]
+use crate::{
+    agent360_src::processors::lead_qualification, agent360_src::settings::constants::QUALIFY_LEAD,
+};
+#[cfg(test)]
+use agent360_sdk::Role;
+use agent360_sdk::{Error, ModelProvider, ModelRequest, ModelResponse};
 
+pub(crate) fn model() -> agent360_sdk::Model {
+    let model = agent360_sdk::Model::new(InspectionOnly, "fixture/flash-lite");
+    #[cfg(test)]
+    let model = model.with_agent_fixtures(|id| match id {
+        crate::agent360_src::settings::constants::GTM => {
+            Ok(agent360_sdk::Model::new(GtmFixture, "fixture/gtm"))
+        }
+        crate::agent360_src::settings::constants::HR => {
+            Ok(agent360_sdk::Model::new(HrFixture, "fixture/hr"))
+        }
+        _ => Err(Error("unknown fixture agent".into())),
+    });
+    model
+}
+struct InspectionOnly;
+impl ModelProvider for InspectionOnly {
+    fn complete(&self, _: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
+        Err(Error("source inspection cannot run models".into()).into())
+    }
+}
+
+#[cfg(test)]
 pub(crate) struct GtmFixture;
+#[cfg(test)]
 impl ModelProvider for GtmFixture {
     fn complete(&self, request: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
         let message = request
@@ -37,7 +65,9 @@ impl ModelProvider for GtmFixture {
     }
 }
 
-pub(crate) struct HrFixture;
+#[cfg(test)]
+struct HrFixture;
+#[cfg(test)]
 impl ModelProvider for HrFixture {
     fn complete(&self, request: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
         let prompt = request

@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSettings {
+    /// Permit authorized reply frame storage and output cursor access.
+    pub resumable_streams: bool,
     pub selected: crate::selected::Selected,
     pub composition_budget: usize,
     pub authored: crate::inventory::Authored,
@@ -47,6 +49,7 @@ impl Default for RuntimeSettings {
     fn default() -> Self {
         Self {
             selected: Default::default(),
+            resumable_streams: true,
             composition_budget: 256,
             authored: Default::default(),
             linked_sources: false,
@@ -927,6 +930,16 @@ impl<'a, S: RunStore> Application<'a, S> {
         verified_reviewer: &crate::VerifiedCaller,
         allow: bool,
     ) -> Result<()> {
+        self.decide_checked(id, step, verified_reviewer, allow, None)
+    }
+    pub(crate) fn decide_checked(
+        &self,
+        id: &str,
+        step: &str,
+        verified_reviewer: &crate::VerifiedCaller,
+        allow: bool,
+        revision: Option<u64>,
+    ) -> Result<()> {
         let store = self
             .runtime
             .store()
@@ -944,18 +957,36 @@ impl<'a, S: RunStore> Application<'a, S> {
         self.authorize(verified_reviewer, crate::Operation::ResumeRun(id.into()))?;
         self.check_saved_release(&self.graph_run(id)?)?;
         let user = self.ensure_user(verified_reviewer)?;
-        agent360_runtime::graph::decide_as(
+        agent360_runtime::graph::decide_checked(
             store,
             &self.settings.application,
             id,
             step,
             verified_reviewer.id(),
             Some(&user.user_id),
-            allow,
+            (allow, revision),
         )
     }
 }
 impl<S: RunStore> StepHost for Application<'_, S> {
+    fn check_run_control(&self, ctx: &Invocation) -> Result<()> {
+        ctx.check_control()?;
+        if let Some(root) = ctx.control_root.as_deref().filter(|id| !id.is_empty())
+            && let Some(store) = self.runtime.store().state_store()
+            && store
+                .load(
+                    &format!("run_cancellation:{}", self.settings.application),
+                    root,
+                )?
+                .is_some()
+        {
+            if let Some(control) = &ctx.control {
+                control.cancel();
+            }
+            return Err(agent360_core::StopReason::Cancelled.error());
+        }
+        Ok(())
+    }
     fn allows_fact_tool(&self, ctx: &Invocation, agent: &str, tool: &str) -> bool {
         self.check_fact_tool(ctx, agent, tool, None).is_ok()
     }
@@ -1023,12 +1054,70 @@ impl<S: RunStore> StepHost for Application<'_, S> {
         }
         Err(Error("composition budget conflict".into()))
     }
+    fn pin_program(
+        &self,
+        ctx: &Invocation,
+        request: &crate::ToolRequest,
+        digest: &str,
+    ) -> Result<()> {
+        let conflict = || Error("incompatible program continuation".into());
+        let store = self
+            .runtime
+            .store()
+            .state_store()
+            .filter(|s| s.capabilities().persistent)
+            .ok_or_else(conflict)?;
+        let scope = serde_json::json!([
+            "program.v1",
+            self.application_key(),
+            ctx.run_id,
+            ctx.step_id,
+            ctx.placement_path
+        ])
+        .to_string();
+        let id = crate::git::digest(&(&request.agent, &request.call.id))?;
+        let pin = serde_json::json!([
+            digest,
+            ctx.release_pin,
+            ctx.composition_revision,
+            ctx.caller,
+            ctx.user_id
+        ]);
+        if let Some(row) = store.load(&scope, &id)? {
+            if row.value != pin {
+                return Err(conflict());
+            }
+        } else {
+            store.compare_exchange(&scope, &id, None, pin)?;
+        }
+        Ok(())
+    }
+    fn tool_answer(
+        &self,
+        ctx: &Invocation,
+        request: &crate::ToolRequest,
+        prompt: &str,
+        schema: &Value,
+        approval: bool,
+    ) -> Result<Value> {
+        self.request_tool_input(ctx, request, prompt, schema, approval)
+    }
     fn tool_plan(
         &self,
         ctx: &Invocation,
         id: &str,
         write: Option<&agent360_core::ModelResponse>,
     ) -> Result<Option<agent360_core::ModelResponse>> {
+        Ok(self
+            .metered_tool_plan(ctx, id, write.map(|p| (p, 1)))?
+            .map(|(p, _)| p))
+    }
+    fn metered_tool_plan(
+        &self,
+        ctx: &Invocation,
+        id: &str,
+        write: Option<(&agent360_core::ModelResponse, usize)>,
+    ) -> Result<Option<(agent360_core::ModelResponse, usize)>> {
         if !ctx.durable {
             return Ok(None);
         }
@@ -1042,8 +1131,9 @@ impl<S: RunStore> StepHost for Application<'_, S> {
             ctx.placement_path
         ])
         .to_string();
-        if let Some(plan) = write {
-            let value = serde_json::to_value(plan).map_err(|_| denied())?;
+        if let Some((plan, attempts)) = write {
+            let mut value = serde_json::to_value(plan).map_err(|_| denied())?;
+            value["_agent360_attempts"] = serde_json::json!(attempts);
             if value.to_string().len() > 131072 {
                 return Err(denied());
             }
@@ -1052,7 +1142,25 @@ impl<S: RunStore> StepHost for Application<'_, S> {
         }
         store
             .load(&scope, id)?
-            .map(|r| serde_json::from_value(r.value).map_err(|_| denied()))
+            .map(|mut r| {
+                let attempts = match r
+                    .value
+                    .as_object_mut()
+                    .ok_or_else(denied)?
+                    .remove("_agent360_attempts")
+                {
+                    Some(n) => n
+                        .as_u64()
+                        .and_then(|v| usize::try_from(v).ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(denied)?,
+                    None => 1,
+                };
+                Ok((
+                    serde_json::from_value(r.value).map_err(|_| denied())?,
+                    attempts,
+                ))
+            })
             .transpose()
     }
     fn tool_result(
@@ -1126,9 +1234,11 @@ impl<S: RunStore> StepHost for Application<'_, S> {
         self.verify_origin(ctx, shared)
     }
     fn reply_frame(&self, ctx: &Invocation, shared: bool, frame: Value) -> Result<()> {
+        self.check_run_control(ctx)?;
         self.push_frame(ctx, shared, frame)
     }
     fn finish_reply(&self, ctx: &Invocation, shared: bool, view: Value) -> Result<Value> {
+        self.check_run_control(ctx)?;
         self.render_reply(ctx, shared, view)
     }
 

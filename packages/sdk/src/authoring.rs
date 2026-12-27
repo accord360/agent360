@@ -90,10 +90,45 @@ pub use agent360_macros::{model_profile, notification, trigger};
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
 
+/// An explicit attachment retaining its original declaration and source.
+pub struct AgentTool {
+    pub(crate) owner: &'static str,
+    pub(crate) source: crate::ProjectSource,
+    pub(crate) registration: (String, Arc<dyn crate::Tool>),
+}
+impl AgentTool {
+    #[doc(hidden)]
+    pub fn new(
+        owner: &'static str,
+        source: crate::ProjectSource,
+        registration: (String, Arc<dyn crate::Tool>),
+    ) -> Self {
+        Self {
+            owner,
+            source,
+            registration,
+        }
+    }
+}
+pub struct AttachedProcessor {
+    pub(crate) owner: &'static str,
+    pub(crate) definition: Named<crate::AgentProcessor>,
+}
+impl AttachedProcessor {
+    #[doc(hidden)]
+    pub fn new(owner: &'static str, definition: Named<crate::AgentProcessor>) -> Self {
+        Self { owner, definition }
+    }
+}
+type ScopedHandler =
+    Arc<dyn Fn(serde_json::Value, &crate::Invocation) -> Result<serde_json::Value> + Send + Sync>;
+
 /// A reusable, typed tool. Creation and direct unit testing never publish it
 /// or grant access. The caller must bind the selected tool to each consumer.
 pub struct Tool<I, O> {
     function: Function<I, O>,
+    question: Option<(String, serde_json::Value)>,
+    scoped: Option<ScopedHandler>,
     effect: crate::Effect,
     approval: bool,
 }
@@ -106,11 +141,63 @@ impl<I: DeserializeOwned + JsonSchema + 'static, O: Serialize + JsonSchema + 'st
     ) -> Self {
         Self {
             function: Function::new(name, description, handler),
+            scoped: None,
+            question: None,
             effect: crate::Effect::Reconcile,
             approval: false,
         }
     }
 
+    /// Host-supplied invocation data is never included in the tool schema.
+    pub fn scoped(
+        name: &str,
+        description: &str,
+        handler: fn(I, &crate::Invocation) -> Result<O>,
+    ) -> Self {
+        let mut tool = Self::new(name, description, |_| {
+            Err(crate::Error("tool requires an invocation".into()))
+        });
+        tool.scoped = Some(Arc::new(move |value, ctx| {
+            ctx.check_control()?;
+            let input = serde_json::from_value(value)
+                .map_err(|_| crate::Error("invalid tool input".into()))?;
+            serde_json::to_value(handler(input, ctx)?)
+                .map_err(|_| crate::Error("invalid tool output".into()))
+        }));
+        tool
+    }
+    /// Request a separate typed answer before running the tool. The model cannot supply it.
+    /// A client executes this operation and submits its scoped, typed result.
+    pub fn client(name: &str, description: &str, prompt: &str) -> Self
+    where
+        O: DeserializeOwned,
+    {
+        Self::asking(name, description, prompt, |_: I, answer: O, _| Ok(answer))
+    }
+    pub fn asking<A: DeserializeOwned + JsonSchema + 'static>(
+        name: &str,
+        description: &str,
+        prompt: &str,
+        run: impl Fn(I, A, &crate::Invocation) -> Result<O> + Send + Sync + 'static,
+    ) -> Self {
+        let mut tool = Self::new(name, description, |_| {
+            Err(crate::Error("tool requires a durable answer".into()))
+        });
+        let mut schema = schemars::schema_for!(A).to_value();
+        if let Some(fields) = schema.as_object_mut() {
+            fields.remove("$schema");
+        }
+        tool.question = Some((prompt.into(), schema));
+        tool.scoped = Some(Arc::new(move |value, ctx| {
+            ctx.check_control()?;
+            let invalid = || crate::Error("invalid tool clarification".into());
+            let answer = serde_json::from_value(ctx.tool_answer.clone().ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+            let input = serde_json::from_value(value).map_err(|_| invalid())?;
+            serde_json::to_value(run(input, answer, ctx)?).map_err(|_| invalid())
+        }));
+        tool
+    }
     pub fn effect(mut self, effect: crate::Effect) -> Self {
         self.effect = effect;
         self
@@ -133,6 +220,8 @@ impl<I: DeserializeOwned + JsonSchema + 'static, O: Serialize + JsonSchema + 'st
             key,
             Arc::new(DeclaredTool {
                 body,
+                scoped: self.scoped.clone(),
+                question: self.question.clone(),
                 effect: self.effect,
                 approval: self.approval,
             }),
@@ -141,11 +230,18 @@ impl<I: DeserializeOwned + JsonSchema + 'static, O: Serialize + JsonSchema + 'st
 }
 
 struct DeclaredTool {
+    question: Option<(String, serde_json::Value)>,
+    scoped: Option<ScopedHandler>,
     body: Arc<dyn crate::Tool>,
     effect: crate::Effect,
     approval: bool,
 }
 impl crate::Tool for DeclaredTool {
+    fn question(&self) -> Option<(&str, &serde_json::Value)> {
+        self.question
+            .as_ref()
+            .map(|(prompt, schema)| (prompt.as_str(), schema))
+    }
     fn minimum_effect(&self) -> Option<crate::Effect> {
         Some(self.effect)
     }
@@ -160,6 +256,16 @@ impl crate::Tool for DeclaredTool {
     }
     fn validate_input(&self, input: &serde_json::Value) -> Result<()> {
         self.body.validate_input(input)
+    }
+    fn invoke_with_context(
+        &self,
+        input: serde_json::Value,
+        ctx: &crate::Invocation,
+    ) -> Result<serde_json::Value> {
+        match &self.scoped {
+            Some(run) => run(input, ctx),
+            None => self.body.invoke_with_context(input, ctx),
+        }
     }
     fn invoke(&self, input: serde_json::Value) -> Result<serde_json::Value> {
         self.body.invoke(input)

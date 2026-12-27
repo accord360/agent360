@@ -39,7 +39,16 @@ fn scoped<S: StateStore + RunStore + 'static>(
     store: Arc<S>,
     workspace: Workspace,
 ) -> Result<Application<'static, Arc<S>>> {
+    configured(graph, store, workspace, true)
+}
+fn configured<S: StateStore + RunStore + 'static>(
+    graph: Graph,
+    store: Arc<S>,
+    workspace: Workspace,
+    replay: bool,
+) -> Result<Application<'static, Arc<S>>> {
     let mut c = ApplicationConfig::new(store.clone());
+    c.runtime.resumable_streams = replay;
     let reg = AgentBuilder::new("sales")
         .instructions("safe")
         .model(Model::new(Fixture, "fixture"))
@@ -221,11 +230,83 @@ fn ui(_: &str, emit: &mut dyn FnMut(Content) -> Result<()>) -> Result<()> {
     Ok(())
 }
 #[test]
+fn disabled_replay_keeps_generation_without_a_journal() -> Result<()> {
+    let store = Arc::new(MemoryRunStore::default());
+    let open = |enabled| {
+        configured(
+            WorkflowBuilder::new("flow")
+                .then(reply("reply").producer(produce))
+                .build()?,
+            store.clone(),
+            Workspace::default(),
+            enabled,
+        )
+    };
+    let mut app = open(false)?;
+    let turn = app.dispatch_stream(
+        event("private-event", "web", json!("hi")),
+        &caller(),
+        None,
+        None,
+    )?;
+    assert_eq!(turn.messages.last().unwrap().content["text"], "Hi there");
+    assert!(app.observe_output(&turn.run.id, &caller(), None).is_err());
+    assert!(
+        open(true)?
+            .message_frames(&caller(), &turn.run.id, 0)?
+            .is_empty()
+    );
+    app.bind_notification_transport("sales", "web", "test", Arc::new(Sink::default()))?;
+    let user = app
+        .bind_surface_user(&caller(), "web", "test", "U1")?
+        .user_id;
+    let notice = Notice::new(
+        Destination::new_conversation(user),
+        Content::text("private"),
+    );
+    let run = app.run_workflow(
+        "inbox_single",
+        "hidden-result",
+        json!(notice),
+        Invocation {
+            caller: "service".into(),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(run.status, RunStatus::Succeeded);
+    let service = VerifiedCaller::new("service")?;
+    assert!(app.observe_output(&run.id, &service, None).is_err());
+    assert!(
+        !open(true)?
+            .observe_output(&run.id, &service, None)?
+            .frames
+            .is_empty()
+    );
+    Ok(())
+}
+#[test]
 fn streams_and_groups() -> Result<()> {
     let private = app(WorkflowBuilder::new("flow")
         .then(reply("reply").producer(produce))
         .build()?)?;
     let turn = private.dispatch_stream(event("e", "web", json!("hi")), &caller(), None, None)?;
+    let page = private.observe_output(&turn.run.id, &caller(), None)?;
+    assert!(page.idle() && !page.gap);
+    assert!(
+        private
+            .observe_output(&turn.run.id, &caller(), Some(page.cursor.clone()))?
+            .frames
+            .is_empty()
+    );
+    assert!(
+        private
+            .observe_output(
+                &turn.run.id,
+                &VerifiedCaller::new("bob")?,
+                Some(page.cursor)
+            )
+            .is_err()
+    );
     let streamed = private.message_frames(&caller(), &turn.run.id, 0)?;
     assert_eq!(streamed[0]["content"]["text"], "Hi ");
     assert_eq!(streamed[1]["content"]["text"], "Hi there");
@@ -797,6 +878,14 @@ fn bounded_stream_reopens_after_partial_output() -> Result<()> {
     let first = open()?.dispatch_stream(turn.clone(), &caller(), None, None)?;
     assert_eq!(first.run.status, RunStatus::Failed);
     let client = open()?;
+    let gap = client.observe_output(&first.run.id, &caller(), None)?;
+    assert!(gap.gap && gap.frames.is_empty());
+    assert!(
+        open()?
+            .observe_output(&first.run.id, &caller(), Some(gap.cursor))?
+            .frames
+            .is_empty()
+    );
     assert_eq!(
         client.message_frames(&caller(), &first.run.id, 63)?.len(),
         1
@@ -832,9 +921,21 @@ fn cancelled_stream_cannot_post_final() -> Result<()> {
         }
         emit(Content::text("never"))
     }
-    let client = app(WorkflowBuilder::new("cancel")
-        .then(reply("reply").producer(produce_until_stopped))
-        .build()?)?;
+    let path = std::env::temp_dir().join(format!(
+        "agent360-control-{}-{}.sqlite",
+        std::process::id(),
+        unix_time_ms()
+    ));
+    let open = || {
+        with_store(
+            WorkflowBuilder::new("cancel")
+                .then(reply("reply").producer(produce_until_stopped))
+                .build()?,
+            Arc::new(SqliteStore::open(&path)?),
+        )
+    };
+    let client = open()?;
+    let reader = open()?;
     let turn = event("cancel", "web", json!("start"));
     std::thread::scope(|scope| -> Result<()> {
         let task = scope.spawn(|| client.dispatch_stream(turn.clone(), &caller(), None, None));
@@ -843,13 +944,38 @@ fn cancelled_stream_cannot_post_final() -> Result<()> {
             std::thread::sleep(Duration::from_millis(1));
         }
         let id = client.delivery_run(&turn, &caller())?.unwrap().id;
-        client.cancel_run(&id, &caller())?;
+        let prefix = reader.observe_output(&id, &caller(), None)?;
+        assert_eq!(prefix.frames.len(), 1);
+        assert_eq!(prefix.frames[0]["content"]["text"], "first");
+        let other = open()?;
+        assert_eq!(
+            other
+                .observe_output(&id, &caller(), Some(prefix.cursor.clone()))?
+                .status,
+            RunStatus::Running
+        );
+        assert!(
+            other
+                .cancel_run(&id, &VerifiedCaller::new("foreign")?)
+                .is_err()
+        );
+        other.cancel_run(&id, &caller())?;
         GO.store(true, Ordering::Release);
         let result = task.join().unwrap()?;
         assert_eq!(result.run.status, RunStatus::Cancelled);
         assert_eq!(result.messages.len(), 1);
+        let end = reader.observe_output(&id, &caller(), Some(prefix.cursor))?;
+        assert_eq!(end.status, RunStatus::Cancelled);
+        assert!(end.frames.is_empty());
+        assert_eq!(
+            open()?.observe_output(&id, &caller(), None)?.frames,
+            prefix.frames
+        );
         Ok(())
-    })
+    })?;
+    drop((reader, client));
+    std::fs::remove_file(path).unwrap();
+    Ok(())
 }
 #[test]
 fn slack_transport_deduplicates_shared_and_private_replies() -> Result<()> {
@@ -1106,5 +1232,181 @@ fn digest_review_twice_sends_once_per_recipient() -> Result<()> {
     let sent = app.resume_workflow(&r.id)?;
     assert_eq!(sent.status, RunStatus::Succeeded, "{:?}", sent.error);
     assert_eq!(sink.0.lock().unwrap().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn guarded_conversation_commits_only_after_output_acceptance() -> Result<()> {
+    for deny in [true, false] {
+        let store = Arc::new(MemoryRunStore::default());
+        let mut config = ApplicationConfig::new(store.clone());
+        config.conversation_store = Some(store.clone());
+        config.memory_store = Some(store);
+        let reg = AgentBuilder::new("sales")
+            .model(Model::new(Fixture, "fixture"))
+            .instructions("test")
+            .short_term_memory(8)
+            .processor(guardrails::mask("private-canary|generated")?)
+            .processor(move |stage, _: Frame<'_>| {
+                if deny && stage == Stage::Output {
+                    ProcessorDecision::Deny
+                } else {
+                    ProcessorDecision::Allow
+                }
+            })
+            .build()?
+            .registration();
+        let graph = WorkflowBuilder::new("guarded-sales")
+            .then(TypedStep::agent("generate", &reg, Effect::Idempotent))
+            .then(reply("reply").producer(|text, emit| emit(Content::text(text))))
+            .build()?;
+        MessageAgent::new(reg)
+            .surface(("web".into(), ChatSurface::Web))
+            .on_message(&mut config, graph)?;
+        let client = Application::from_config(config)?;
+        let result = client.dispatch_stream(
+            event("guarded", "web", json!("private-canary")),
+            &caller(),
+            None,
+            None,
+        )?;
+        let output = client.observe_output(&result.run.id, &caller(), None)?;
+        let saved = client.conversation(
+            &caller(),
+            result.run.context.conversation.as_deref().unwrap(),
+        )?;
+        if deny {
+            assert!(output.frames.is_empty());
+            assert!(saved.messages.is_empty() && saved.history.is_empty());
+        } else {
+            assert_eq!(output.frames.len(), 1);
+            assert_eq!(
+                output.frames[0]["content"]["text"],
+                saved.messages[1].content["ui"]["root"]["text"]
+            );
+            assert_eq!(saved.messages.len(), 2, "{:?}", result.run.error);
+            assert_eq!(saved.messages[0].content, "[REDACTED]");
+            assert_eq!(
+                saved.messages[1].content["ui"]["root"]["text"],
+                "[REDACTED]"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_output_expiry_yields_a_scoped_gap() -> Result<()> {
+    let path = std::env::temp_dir().join(format!(
+        "agent360-expiry-{}-{}.sqlite",
+        std::process::id(),
+        unix_time_ms()
+    ));
+    let open = || {
+        with_store(
+            WorkflowBuilder::new("expire")
+                .then(reply("respond").producer(produce))
+                .build()?,
+            Arc::new(SqliteStore::open(&path)?),
+        )
+    };
+    let turn =
+        open()?.dispatch_stream(event("expire", "web", json!("go")), &caller(), None, None)?;
+    let id = &turn.run.id;
+    let page = open()?.observe_output(id, &caller(), None)?;
+    assert_eq!(page.frames.len(), 2);
+    let store = SqliteStore::open(&path)?;
+    let scope = format!("execution:{}", open()?.application_key());
+    let mut row = store.load(&scope, id)?.unwrap();
+    row.value["created_ms"] = json!(unix_time_ms() - 86_400_001);
+    store.compare_exchange(&scope, id, Some(row.revision), row.value)?;
+    let expired = open()?.observe_output(id, &caller(), None)?;
+    assert!(expired.gap && expired.frames.is_empty());
+    assert_eq!(page.cursor, expired.cursor);
+    assert!(
+        open()?
+            .observe_output(id, &VerifiedCaller::new("foreign")?, Some(expired.cursor))
+            .is_err()
+    );
+    drop(store);
+    std::fs::remove_file(path).unwrap();
+    Ok(())
+}
+
+#[test]
+fn remote_stop_during_inference_discards_late_reply() -> Result<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    struct Slow(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+    impl ModelProvider for Slow {
+        fn complete(&self, request: &ModelRequest) -> ModelResult<ModelResponse> {
+            self.0.send(()).unwrap();
+            self.1
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            Ok(ModelResponse::text(&request.model, "late"))
+        }
+    }
+    let path = std::env::temp_dir().join(format!(
+        "agent360-inference-{}-{}.sqlite",
+        std::process::id(),
+        unix_time_ms()
+    ));
+    let (started, wait) = mpsc::channel();
+    let open = |rx| {
+        let store = Arc::new(SqliteStore::open(&path)?);
+        let mut config = ApplicationConfig::new(store.clone());
+        config.conversation_store = Some(store.clone());
+        config.memory_store = Some(store);
+        let reg = AgentBuilder::new("sales")
+            .model(Model::new(Slow(started.clone(), Mutex::new(rx)), "fixture"))
+            .instructions("test")
+            .short_term_memory(8)
+            .processor(guardrails::mask("secret")?)
+            .build()?
+            .registration();
+        let graph = WorkflowBuilder::new("remote-stop")
+            .then(TypedStep::agent("generate", &reg, Effect::Idempotent))
+            .then(reply("reply").producer(|text, emit| emit(Content::text(text))))
+            .build()?;
+        MessageAgent::new(reg)
+            .surface(("web".into(), ChatSurface::Web))
+            .on_message(&mut config, graph)?;
+        Application::from_config(config)
+    };
+    let (release, rx) = mpsc::channel();
+    let owner = open(rx)?;
+    let reader = open(mpsc::channel().1)?;
+    let turn = event("stop-inference", "web", json!("hello"));
+    std::thread::scope(|scope| -> Result<()> {
+        let task = scope.spawn(|| owner.dispatch_stream(turn.clone(), &caller(), None, None));
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        let id = reader.delivery_run(&turn, &caller())?.unwrap().id;
+        let stop = reader.cancel_run(&id, &caller());
+        release.send(()).unwrap();
+        assert_eq!(stop?.status, RunStatus::Cancelled);
+        let result = task.join().unwrap()?;
+        assert_eq!(result.run.status, RunStatus::Cancelled);
+        assert!(
+            reader
+                .observe_output(&id, &caller(), None)?
+                .frames
+                .is_empty()
+        );
+        assert!(
+            reader
+                .conversation(
+                    &caller(),
+                    result.run.context.conversation.as_deref().unwrap()
+                )?
+                .messages
+                .is_empty()
+        );
+        Ok(())
+    })?;
+    drop((owner, reader));
+    std::fs::remove_file(path).unwrap();
     Ok(())
 }

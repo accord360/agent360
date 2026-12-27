@@ -3,12 +3,20 @@
 pub use agent360_core::{Error, Executor, ModelProvider, Result, Tool, ToolDefinition, TypedTool};
 pub use agent360_core::{TurnFinishReason, TurnInput, TurnLimits, TurnOutcome};
 mod agent_schema;
+/// Verify the bounded schema before committing any work in a multi-stage turn.
+pub fn check_generation_schema(schema: &serde_json::Value) -> agent360_core::Result<()> {
+    agent_schema::compile("output", schema).map(|_| ())
+}
 pub mod messaging;
 mod model_loop;
 mod tool_registry;
 pub use agent360_core::{Frame, Processor, ProcessorDecision, Processors, Stage};
 pub use agent360_core::{ToolApproval, ToolCall, ToolPolicy, ToolReceipt, ToolRequest};
 pub use dispatch::LoopPolicy;
+mod lifecycle;
+mod recovery;
+pub use lifecycle::{TurnEvent, TurnHooks};
+pub use recovery::{ErrorProcessors, ProviderRepair};
 pub use tool_registry::{AuthorizedCall, ToolRegistry};
 mod step_schema;
 mod studio_test;
@@ -89,8 +97,12 @@ pub use registry::{DiscoveryScope, Registry};
 
 pub use agent360_core::{AccessRequest, Authorizer, Grant, Operation};
 
+mod human;
+mod scheduler;
+pub use scheduler::{DeliveryClaim, PendingReview};
 mod observation;
-pub use observation::{EventCursor, Observation};
+pub use human::{ToolAnswer, ToolQuestion};
+pub use observation::{EventCursor, Observation, OutputCursor, OutputPage};
 
 pub use agent360_runtime::durable;
 

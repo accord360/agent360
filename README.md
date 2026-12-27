@@ -27,6 +27,7 @@ scaffold; the complete platform and Phase 1 journey are not implemented yet.
 With a stable Rust toolchain supporting edition 2024, run from the repository root:
 
 ```sh
+: "${GEMINI_API_KEY:?Export GEMINI_API_KEY to run the live demo}"
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked
 ./.githooks/pre-commit
 ```
@@ -40,7 +41,7 @@ Register named default agents and custom executors in the SDK
 [application root](docs/APPLICATION.md), author components with
 [function attributes](docs/AUTHORING.md), or build independently against
 [core and runtime](docs/CORE.md).
-The fixture demos need no credentials or Agent360 account. There are no Rig or
+The SDK quickstart and tests need no credentials. GTM runs require an exported `GEMINI_API_KEY`. There are no Rig or
 LangChain dependencies.
 
 ## GTM Compose profiles
@@ -71,13 +72,11 @@ The full profile currently starts the same services.
 docker compose --profile full up --build -d --wait
 ```
 
-The offline one-shot demo remains opt-in under `demo`. Plain `up` selects
+The live Gemini one-shot demo remains opt-in under `demo`. Plain `up` selects
 no services unless you set `COMPOSE_PROFILES`.
 For an existing project with network overrides, keep the same `-f` files.
 
-The Compose API selects `gemini-3.1-flash-lite` for GTM and HR. Set
-`AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` to avoid model calls. Both profiles still require Slack and ngrok credentials.
-Direct Cargo demos remain offline by default.
+Cargo and Compose use `gemini-3.5-flash-lite` for GTM and HR. Model calls may incur charges. Both API profiles also require Slack and ngrok credentials. Run `cargo test --locked -p agent360-gtm-agents` for offline coverage.
 The API binds to loopback on port 8000 by default. Configure another port if an
 earlier stack is using it. See the [Compose setup](apps/examples/gtm-agents/README.md#compose)
 for the one-shot demo, manifest preview and signed Slack tunnel.

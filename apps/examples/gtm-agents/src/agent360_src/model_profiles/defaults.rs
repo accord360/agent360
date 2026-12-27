@@ -1,6 +1,6 @@
 //! Reviewed generation settings. The host binds the client separately.
 use agent360_sdk::{GenerationOptions, ProfileDefaults, Thinking, ThinkingLevel};
-pub(crate) const DEFAULT_GEMINI_MODEL: &str = "gemini-3.1-flash-lite";
+pub(crate) const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
 pub(crate) const GEMINI_PROFILE: &str = "gemini-model";
 
 pub(crate) fn gemini(id: &str) -> ProfileDefaults {

@@ -49,7 +49,22 @@ pub(crate) fn array<'a>(v: &'a Value, key: &str, provider: &str) -> ModelResult<
 }
 pub(crate) fn validate(request: &ModelRequest, provider: &str) -> ModelResult<()> {
     request.validate(provider)?;
-    // No provider extensions are accepted until they have a tested allowlist.
+    if provider == "gemini"
+        && request
+            .options
+            .required_operations
+            .contains(&ModelOperation::StructuredOutput)
+    {
+        if request.tools.is_empty()
+            && request.extensions.as_object().is_some_and(|map| {
+                map.len() == 1 && map.get("output_schema").is_some_and(Value::is_object)
+            })
+        {
+            return Ok(());
+        }
+        return Err(error(provider, ProviderErrorKind::UnsupportedFeature)
+            .with_parameter("structured_output"));
+    }
     if !request.extensions.is_null() && request.extensions.as_object().is_none_or(|o| !o.is_empty())
     {
         return Err(error(provider, ProviderErrorKind::UnsupportedFeature));

@@ -53,12 +53,6 @@
     "model-choice/flash-lite": [
       "src/agent360_src/model_profiles/flash_lite.rs"
     ],
-    "model-choice/gtm-model": [
-      "src/agent360_src/model_profiles/gtm_model.rs"
-    ],
-    "model-choice/hr-model": [
-      "src/agent360_src/model_profiles/hr_model.rs"
-    ],
     "model/gtm": [
       "src/agent360_src/settings/studio.json"
     ],
@@ -83,14 +77,35 @@
     "prompt/hr": [
       "src/agent360_src/agents/prompts/hr.md"
     ],
-    "provider/gtm-model": [
-      "src/agent360_src/model_profiles/gtm_model.rs"
+    "provider/flash-lite-gtm": [
+      "src/agent360_src/model_profiles/flash_lite.rs"
     ],
-    "provider/hr-model": [
-      "src/agent360_src/model_profiles/hr_model.rs"
+    "provider/flash-lite-hr": [
+      "src/agent360_src/model_profiles/flash_lite.rs"
+    ],
+    "registration/demo": [
+      "src/agent360_src/integrations/demo.rs"
+    ],
+    "registration/drafts": [
+      "src/agent360_src/integrations/drafts.rs"
+    ],
+    "registration/gemini": [
+      "src/agent360_src/model_profiles/gemini.rs"
+    ],
+    "registration/identities": [
+      "src/agent360_src/settings/constants.rs"
+    ],
+    "registration/inspection": [
+      "src/agent360_src/integrations/inspection.rs"
     ],
     "registration/lead-qualification-report": [
       "src/agent360_src/workflows/lead_qualification_report.rs"
+    ],
+    "registration/report": [
+      "src/agent360_src/integrations/report.rs"
+    ],
+    "registration/slack": [
+      "src/agent360_src/integrations/slack.rs"
     ],
     "route/[\"daily-capacity\",null]": [
       "src/agent360_src/project.rs"
@@ -110,8 +125,11 @@
     "route/[\"user-message\",\"hr\"]": [
       "src/agent360_src/agents/hr.rs"
     ],
+    "sandbox/draft-checks": [
+      "src/agent360_src/workspaces/draft_files.rs"
+    ],
     "sandbox/report-builder": [
-      "src/agent360_src/sandboxes/report_builder.rs"
+      "src/agent360_src/workspaces/lead_reports.rs"
     ],
     "settings/agent-rules": [
       "src/agent360_src/settings/agents.rs"
@@ -302,6 +320,9 @@
     "workflow/lead-intake": [
       "src/agent360_src/workflows/lead_intake.rs"
     ],
+    "workspace/draft-files": [
+      "src/agent360_src/workspaces/draft_files.rs"
+    ],
     "workspace/lead-reports": [
       "src/agent360_src/workspaces/lead_reports.rs"
     ]
@@ -427,29 +448,6 @@
     "model-choice/flash-lite": {
       "version": 1,
       "references": [
-        "settings/model-defaults"
-      ],
-      "schema": {
-        "type": "object"
-      },
-      "writer": "rust",
-      "read_only": null
-    },
-    "model-choice/gtm-model": {
-      "version": 1,
-      "references": [
-        "settings/model-defaults",
-        "fixtures/models"
-      ],
-      "schema": {
-        "type": "object"
-      },
-      "writer": "rust",
-      "read_only": null
-    },
-    "model-choice/hr-model": {
-      "version": 1,
-      "references": [
         "settings/model-defaults",
         "fixtures/models"
       ],
@@ -489,12 +487,106 @@
       "writer": "rust",
       "read_only": null
     },
+    "registration/demo": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Reviewed project startup component"
+    },
+    "registration/drafts": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Reviewed project startup component"
+    },
+    "registration/gemini": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Reviewed project startup component"
+    },
+    "registration/identities": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Reviewed project startup component"
+    },
+    "registration/inspection": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Reviewed project startup component"
+    },
     "registration/lead-qualification-report": {
       "version": 1,
       "references": [],
       "schema": {},
       "writer": null,
-      "read_only": "Inactive report workflow. Enable in workflows/lead_qualification_report.rs and regenerate the index."
+      "read_only": "Inactive report workflow. Enable in project.rs and regenerate the index."
+    },
+    "registration/report": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Reviewed project startup component"
+    },
+    "registration/slack": {
+      "version": 1,
+      "references": [],
+      "schema": {},
+      "writer": null,
+      "read_only": "Reviewed project startup component"
+    },
+    "sandbox/draft-checks": {
+      "version": 1,
+      "references": [
+        "workspace/draft-files"
+      ],
+      "schema": {
+        "properties": {
+          "network": {
+            "const": null
+          },
+          "revision": {
+            "const": "OgKTB7jz_MBzxlq-AO5WvA5sEJ7TGisd2whjmJen1YA"
+          },
+          "sandbox": {
+            "const": {
+              "binding": "local",
+              "commands": [
+                "word-count"
+              ],
+              "desktop": false,
+              "isolated": false,
+              "lsp": null,
+              "max_output_bytes": 128,
+              "provider": "local",
+              "timeout_ms": 1000,
+              "version": "1",
+              "view": {
+                "inputs": {
+                  "draft.txt": "/drafts/draft.txt"
+                },
+                "kind": "staged",
+                "outputs": {}
+              },
+              "workspace": "draft-files"
+            }
+          },
+          "timeout_ms": {
+            "const": 1000
+          }
+        },
+        "type": "object"
+      },
+      "writer": null,
+      "read_only": "Sandbox changes require review"
     },
     "sandbox/report-builder": {
       "version": 1,
@@ -805,6 +897,105 @@
       "writer": "rust",
       "read_only": null
     },
+    "workspace/draft-files": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "properties": {
+          "consumers": {
+            "const": {
+              "agent/gtm": [
+                {
+                  "access": {
+                    "commands": [
+                      "word-count"
+                    ],
+                    "files": [
+                      "read",
+                      "propose_write"
+                    ],
+                    "inspect": false,
+                    "interact": false,
+                    "mounts": [
+                      "/drafts"
+                    ],
+                    "observe": false,
+                    "search": null,
+                    "skills": []
+                  },
+                  "sandbox": "sandbox/draft-checks",
+                  "step": null,
+                  "workspace": "workspace/draft-files"
+                }
+              ],
+              "agent/hr": [
+                {
+                  "access": {
+                    "commands": [
+                      "word-count"
+                    ],
+                    "files": [
+                      "read",
+                      "propose_write"
+                    ],
+                    "inspect": false,
+                    "interact": false,
+                    "mounts": [
+                      "/drafts"
+                    ],
+                    "observe": false,
+                    "search": null,
+                    "skills": []
+                  },
+                  "sandbox": "sandbox/draft-checks",
+                  "step": null,
+                  "workspace": "workspace/draft-files"
+                }
+              ]
+            }
+          },
+          "revision": {
+            "const": "G8fZEcnRRhGP_df0ffEKo2eumik8FyVzzpQbD7J337U"
+          },
+          "ttl_ms": {
+            "const": 900000
+          },
+          "workspace": {
+            "const": {
+              "lifetime": "run",
+              "max_bytes": 65536,
+              "max_files": 1,
+              "max_requests": 8,
+              "mounts": [
+                {
+                  "filesystem": {
+                    "binding": "memory",
+                    "kind": "memory",
+                    "max_bytes": 16384,
+                    "mode": "review"
+                  },
+                  "path": "/drafts"
+                }
+              ],
+              "search": null,
+              "skills": {
+                "names": [],
+                "roots": []
+              },
+              "tools": [
+                "read",
+                "propose_write"
+              ],
+              "ttl_ms": 900000,
+              "version": "1"
+            }
+          }
+        },
+        "type": "object"
+      },
+      "writer": null,
+      "read_only": "Workspace changes require review"
+    },
     "workspace/lead-reports": {
       "version": 1,
       "references": [],
@@ -889,8 +1080,8 @@
     "notification/slack-notifications": "rust",
     "prompt/gtm": "markdown",
     "prompt/hr": "markdown",
-    "provider/gtm-model": "rust",
-    "provider/hr-model": "rust",
+    "provider/flash-lite-gtm": "rust",
+    "provider/flash-lite-hr": "rust",
     "route/[\"daily-capacity\",null]": "route-pair",
     "route/[\"discount-request\",null]": "route-pair",
     "route/[\"gtm-webhook\",null]": "route-pair",
@@ -949,15 +1140,19 @@
       "processor/lead-qualification",
       "continuation/verified-follow-up",
       "policy/replies",
+      "workspace/draft-files",
       "settings/limits",
       "settings/agent-rules",
       "fixtures/inputs",
+      "sandbox/draft-checks",
       "memory-policy/gtm-memory"
     ],
     "agent/hr": [
+      "workspace/draft-files",
       "settings/limits",
       "settings/agent-rules",
       "fixtures/inputs",
+      "sandbox/draft-checks",
       "memory-policy/hr-memory"
     ],
     "memory/gtm": [
@@ -967,12 +1162,10 @@
       "memory-policy/hr-memory"
     ],
     "model/gtm": [
-      "model-choice/gtm-model",
       "model-choice/flash-lite",
       "model-choice/flash"
     ],
     "model/hr": [
-      "model-choice/hr-model",
       "model-choice/flash-lite",
       "model-choice/flash"
     ],

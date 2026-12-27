@@ -148,6 +148,41 @@ impl Sandbox {
         timeout_ms: u64,
         authorized: impl Fn() -> bool,
     ) -> Result<String> {
+        let text = self.pipe(
+            run,
+            grant,
+            input,
+            (max_bytes, timeout_ms),
+            authorized,
+            false,
+        )?;
+        let parse = |s: &str| serde_json::from_str::<serde_json::Value>(s).map_err(|_| denied());
+        if parse(&text)? != parse(input)? {
+            return Err(denied());
+        }
+        Ok(text)
+    }
+    /// Strip TypeScript annotations inside a pinned worker. No generated text is
+    /// evaluated by Node. The host admits only the code-mode instruction set.
+    pub(crate) fn typescript(
+        &self,
+        run: &str,
+        grant: &Grant,
+        input: &str,
+        limits: (usize, u64),
+        authorized: impl Fn() -> bool,
+    ) -> Result<String> {
+        self.pipe(run, grant, input, limits, authorized, true)
+    }
+    fn pipe(
+        &self,
+        run: &str,
+        grant: &Grant,
+        input: &str,
+        (max_bytes, timeout_ms): (usize, u64),
+        authorized: impl Fn() -> bool,
+        typescript: bool,
+    ) -> Result<String> {
         use std::io::{Read, Write};
         grant.check(run, "sandbox")?;
         if !authorized()
@@ -174,12 +209,24 @@ impl Sandbox {
             "--log-driver=none",
             "--no-healthcheck",
             "--ipc=none",
-            "--entrypoint=/usr/local/bin/python3",
+            if typescript {
+                "--entrypoint=/usr/local/bin/node"
+            } else {
+                "--entrypoint=/usr/local/bin/python3"
+            },
             &self.0,
-            "-I",
-            "-B",
-            "-c",
-            "import sys,json;json.dump(json.load(sys.stdin),sys.stdout,sort_keys=True,indent=2,allow_nan=False)",
+            if typescript {
+                "--max-old-space-size=24"
+            } else {
+                "-I"
+            },
+            if typescript { "--no-warnings" } else { "-B" },
+            if typescript { "-e" } else { "-c" },
+            if typescript {
+                r#"const src=require('node:fs').readFileSync(0,'utf8');const prefix='async function main(){\n';const body=require('node:module').stripTypeScriptTypes(prefix+src+'\n}');process.stdout.write(body.slice(prefix.length,-2))"#
+            } else {
+                "import sys,json;json.dump(json.load(sys.stdin),sys.stdout,sort_keys=True,indent=2,allow_nan=False)"
+            },
         ])?;
         if !is_id(&id) {
             return Err(denied());
@@ -232,10 +279,6 @@ impl Sandbox {
             return Err(denied());
         }
         let text = String::from_utf8(output).map_err(|_| denied())?;
-        let parse = |s: &str| serde_json::from_str::<serde_json::Value>(s).map_err(|_| denied());
-        if parse(&text)? != parse(input)? {
-            return Err(denied());
-        }
         Ok(text)
     }
 }

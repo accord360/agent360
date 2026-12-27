@@ -90,3 +90,33 @@ async fn verify_before_mount_and_drop_acquired_host_once() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn configured_launch_validates_effective_listener_and_identity_before_startup() -> Result<()> {
+    use agent360_sdk::launch::ProjectSettings;
+    let hashes = Box::leak(
+        serde_json::to_string(&project()?.source_index()?.digests)
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let inputs = BuildInputs::embedded(".", hashes, "unknown");
+    let settings = || {
+        ProjectSettings::from_project("embedded", project)
+            .identity(IdentityPolicy::new().with_api_verifier(Arc::new(Auth)))
+    };
+    let error = settings()
+        .server(ServerSettings::local())
+        .run(inputs, vec!["start-api".into(), "0.0.0.0:3619".into()])
+        .unwrap_err();
+    assert!(error.0.contains("server configuration"), "{error}");
+    let error = settings()
+        .server(ServerSettings::local().authenticate(Auth))
+        .run(inputs, vec!["start-api".into()])
+        .unwrap_err();
+    assert!(error.0.contains("authentication once"), "{error}");
+    let error = ProjectSettings::from_project("unrelated", project)
+        .run(inputs, vec!["start-cli".into(), "help".into()])
+        .unwrap_err();
+    assert!(error.0.contains("wrong compiled project"));
+    Ok(())
+}

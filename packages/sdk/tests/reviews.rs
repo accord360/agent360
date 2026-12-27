@@ -734,14 +734,14 @@ fn report_schema_and_sandbox_checks_are_source_only() -> Reply<()> {
         "pub lead_id: String,\n    pub lead_revision: u32,",
     );
     let limit = repo.change(
-        "src/agent360_src/sandboxes/report_builder.rs",
+        "src/agent360_src/workspaces/lead_reports.rs",
         "Duration::from_secs(1)",
         "Duration::from_millis(900)",
     );
     let workspace = repo.change(
         "src/agent360_src/workspaces/lead_reports.rs",
-        ".report_files(512, 1024)",
-        ".report_files(480, 1024)",
+        "INPUT_BYTES: usize = 512",
+        "INPUT_BYTES: usize = 480",
     );
     let index: Value = serde_json::from_slice(&repo.files[INDEX]).unwrap();
     let mut table = index.clone();
@@ -799,7 +799,7 @@ fn report_schema_and_sandbox_checks_are_source_only() -> Reply<()> {
             }
             assert_eq!(baseline.get_or_insert(plans.clone()), &plans);
             let changed = repo.change(
-                "src/agent360_src/sandboxes/report_builder.rs",
+                "src/agent360_src/workspaces/lead_reports.rs",
                 "Provider::Docker",
                 "Provider::Local",
             );

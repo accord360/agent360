@@ -20,14 +20,15 @@ class Collector(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-binary = Path("target/debug/gtm-agents").resolve()
+from gtm_fixture import fixture_command
+binary = fixture_command()
 with ThreadingHTTPServer(("127.0.0.1", 0), Collector) as server, tempfile.TemporaryDirectory() as tmp:
     Thread(target=server.serve_forever, daemon=True).start()
     env = {"PATH": os.environ["PATH"], "HOME": tmp, "AGENT360_EXAMPLE_MODEL_PROVIDER": "fixture",
                "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{server.server_port}",
                "OTEL_SERVICE_NAME": "fixture-server"}
     output = subprocess.check_output(
-        [binary, "start-cli", "agents", "chat", "gtm", "Private-fixture-payload",
+        [*binary, "start-cli", "agents", "chat", "gtm", "Private-fixture-payload",
          "--event", "private-event", "--thread", "private-thread", "--json"],
         env=env, cwd=tmp, timeout=30)
     run_id = json.loads(output)["run_id"].encode()
@@ -122,7 +123,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Unavailable) as server, tempfile.Temp
     Thread(target=server.serve_forever, daemon=True).start()
     env.update(HOME=tmp, OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{server.server_port}")
     result = subprocess.run(
-        [binary, "start-cli", "agents", "chat", "gtm", "Private-fixture-payload",
+        [*binary, "start-cli", "agents", "chat", "gtm", "Private-fixture-payload",
          "--event", "private-event", "--thread", "private-thread", "--json"],
         env=env, cwd=tmp, timeout=30, capture_output=True, check=True)
     assert json.loads(result.stdout)["run_id"]

@@ -133,6 +133,15 @@ pub struct Job<'a> {
     shared: Option<SharedView<'a>>,
 }
 impl Lease {
+    pub(super) fn check_sandbox(&self, s: &Scope, d: &SandboxSpec) -> Result<()> {
+        self.check(s, "execute")?;
+        d.validate(&self.spec)?;
+        if s.authority(&d.workspace, &self.spec, &self.request)? != self.pin.owner {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     pub fn prepare<'a>(
         &'a self,
         s: &'a Scope,
@@ -140,10 +149,8 @@ impl Lease {
         b: &'a dyn SandboxBackend,
         c: Call,
     ) -> Result<Job<'a>> {
-        self.check(s, "execute")?;
-        d.validate(&self.spec)?;
-        if s.authority(&d.workspace, &self.spec, &self.request)? != self.pin.owner
-            || !name(&c.operation)
+        self.check_sandbox(s, d)?;
+        if !name(&c.operation)
             || !d.commands.contains(&c.command)
             || !self.request.commands.contains(&c.command)
             || c.stdin.len() > 65536
@@ -471,5 +478,59 @@ impl SandboxBackend for DockerRenderer {
         } else {
             Ok((0, [("report.json".into(), out.into_bytes())].into()))
         }
+    }
+}
+
+/// An isolated TypeScript frontend. Only the SDK's bounded interpreter runs its output.
+pub struct DockerTypescript(String);
+impl DockerTypescript {
+    pub fn pinned(image: &str) -> Result<Self> {
+        super::super::Sandbox::local(image)?;
+        Ok(Self(image.into()))
+    }
+}
+impl SandboxBackend for DockerTypescript {
+    fn capabilities(&self) -> Result<Capabilities> {
+        super::super::Sandbox::local(&self.0)?;
+        Ok(Capabilities {
+            provider: Provider::Docker,
+            revision: self.0.clone(),
+            isolated: true,
+            commands: vec!["typescript-v1".into()],
+            staged: false,
+            shared: false,
+            desktop: false,
+            duplex: false,
+            max_ms: 10000,
+            max_bytes: 16384,
+        })
+    }
+    fn accepts(&self, c: &Call) -> Result<()> {
+        if c.command != "typescript-v1" || !c.arguments.is_empty() || c.stdin.len() > 16384 {
+            return Err(denied());
+        }
+        Ok(())
+    }
+    fn execute(&self, j: Dispatch<'_>, ctrl: &mut dyn ProcessControl) -> Result<(i32, Manifest)> {
+        self.accepts(j.call)?;
+        self.capabilities()?.validate(j.spec)?;
+        if !matches!(j.spec.view, View::ToolsOnly)
+            || !j.input.is_empty()
+            || j.shared.is_some()
+            || !j.spec.isolated
+        {
+            return Err(denied());
+        }
+        ctrl.check()?;
+        let g = Grant::issue(j.key, unix_time_ms() + j.spec.timeout_ms, &["sandbox"])?;
+        let text = super::super::Sandbox::local(&self.0)?.typescript(
+            j.key,
+            &g,
+            std::str::from_utf8(&j.call.stdin).map_err(|_| denied())?,
+            (j.spec.max_output_bytes, j.spec.timeout_ms),
+            || ctrl.check().is_ok(),
+        )?;
+        ctrl.chunk(false, text.as_bytes())?;
+        Ok((0, Manifest::new()))
     }
 }

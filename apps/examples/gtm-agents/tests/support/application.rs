@@ -3,7 +3,7 @@ use super::*;
 mod publication;
 #[path = "release.rs"]
 mod release;
-use crate::deployment::constants::{DEMO_OWNER, GTM_FLOW, GTM_WEBHOOK, HR_FLOW};
+use crate::agent360_src::settings::constants::{DEMO_OWNER, GTM_FLOW, GTM_WEBHOOK, HR_FLOW};
 use agent360_sdk::MemoryRunStore;
 use agent360_sdk::StorageServices;
 use agent360_sdk::{Application, ApplicationConfig, Trigger};
@@ -31,7 +31,7 @@ fn typed_project_preserves_release_and_placement_identity() -> Result<()> {
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(
             graphs.remove(workflows::lead_qualification_report::ID),
-            crate::deployment::ENABLE_QUALIFICATION_REPORT
+            crate::agent360_src::project::ENABLE_QUALIFICATION_REPORT
         );
         assert_eq!(
             graphs,
@@ -47,27 +47,10 @@ fn typed_project_preserves_release_and_placement_identity() -> Result<()> {
             ]
             .into()
         );
-        for old in ["v1", "v2"] {
-            let release = format!("{base}-{old}");
-            let prior = config
-                .recovery
-                .iter()
-                .filter(|(r, _)| r == &release)
-                .map(|(_, g)| (g.id.as_str(), g.version.as_str()))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            assert_eq!(prior.len(), 10);
-            for id in &graphs {
-                let expected = match (*id, old) {
-                    (GTM_FLOW | HR_FLOW, "v1") => "2",
-                    (GTM_FLOW | HR_FLOW, _) => "3",
-                    _ => "1",
-                };
-                assert_eq!(prior[id], expected);
-            }
-            for id in ["notification-batch", "notification-delivery"] {
-                assert_eq!(prior[id], old.trim_start_matches('v'));
-            }
-        }
+        assert!(config.recovery.is_empty());
+        assert!(config.retired_generation.is_empty());
+        assert_eq!(config.generation_only.len(), 2);
+        assert!(config.runtime.selected.prior_tools.is_empty());
         let app = Application::from_config(config)?;
         let catalog = app.definitions();
         let entries = app.source_manifest()?.unwrap().entries;
@@ -153,15 +136,19 @@ fn typed_project_preserves_release_and_placement_identity() -> Result<()> {
 
 #[test]
 fn compiled_declaration_matches_checkout_and_rejects_stale_evidence() -> Result<()> {
-    let project = project(&ModelBinding::Fixture, false)?;
+    let project = inspect_project(&ModelBinding::Fixture, false)?;
     let storage = project.storage_requirements().unwrap();
     assert!(storage.memory && storage.conversations);
     let index = project.check_sources(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))?;
     for (key, file) in [
-        ("model-choice/gtm-model", "model_profiles/gtm_model.rs"),
+        ("model-choice/flash-lite", "model_profiles/flash_lite.rs"),
         ("memory-policy/hr-memory", "memory/hr_memory.rs"),
         ("memory-policy/gtm-memory", "memory/gtm_memory.rs"),
         ("storage/primary", "storage/primary.rs"),
+        ("workspace/lead-reports", "workspaces/lead_reports.rs"),
+        ("sandbox/report-builder", "workspaces/lead_reports.rs"),
+        ("workspace/draft-files", "workspaces/draft_files.rs"),
+        ("sandbox/draft-checks", "workspaces/draft_files.rs"),
         ("surface/web", "channels/web.rs"),
         ("surface/slack", "channels/slack.rs"),
         (
@@ -566,36 +553,10 @@ fn agent_owned_bindings_preserve_channel_boundaries() -> Result<()> {
 }
 
 #[test]
-fn legacy_gtm_hr_history_reopens_without_sdk_placements() -> Result<()> {
-    let store = Arc::new(MemoryRunStore::default());
-    let caller = VerifiedCaller::new(DEMO_OWNER)?;
-    for agent in [GTM, "hr"] {
-        let event = agent360_sdk::IncomingEvent {
-            trigger: USER_MESSAGE.into(),
-            event_id: format!("old-{agent}"),
-            target: Some(agent.into()),
-            surface: Some(WEB.into()),
-            thread: Some("thread".into()),
-            conversation: None,
-            payload: json!("Hello"),
-        };
-        let mut old = configuration(store.clone(), false)?;
-        use_previous_release(&mut old);
-        let first = Application::from_config(old)?.dispatch(event.clone(), &caller, None)?;
-        let reopened = Application::from_config(configuration(store.clone(), false)?)?;
-        let again = reopened.dispatch(event, &caller, None)?;
-        assert_eq!(again.run.id, first.run.id);
-        assert!(!again.run.context.explicit_reply);
-        assert_eq!(again.messages.len(), first.messages.len());
-        assert_eq!(again.run.output, first.run.output);
-    }
-    Ok(())
-}
-#[test]
 fn simultaneous_gtm_replies_stay_on_the_originating_thread() -> Result<()> {
     let app = Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
     let caller = VerifiedCaller::new(DEMO_OWNER)?;
-    slack::bind_fixture(&app, &caller)?;
+    slack_fixture::bind_fixture(&app, &caller)?;
     let send = |surface: &str, thread: &str, id: &str, company: &str| {
         app.dispatch(
             agent360_sdk::IncomingEvent {
@@ -679,290 +640,218 @@ fn keyed_webhook_resumes_on_original_release() -> Result<()> {
             })
         }
     }
-    for version in ["v1", "v2", "v3", "v4", "v5"] {
-        let path = std::env::temp_dir().join(format!(
-            "notification-upgrade-{version}-{}-{}.sqlite",
-            std::process::id(),
-            agent360_sdk::unix_time_ms()
-        ));
-        let open = |file: &std::path::Path| -> Result<LaunchConfig> {
-            let services =
-                StorageServices::shared(Arc::new(agent360_sdk::SqliteStore::open(file)?), true);
-            let mut config = ApplicationConfig::new(services.run_store);
-            config.conversation_store = services.conversation_store;
-            config.memory_store = services.memory_store;
-            configure(&mut config, false, ModelBinding::Fixture)?;
-            Ok(config)
-        };
-        let mut config = open(&path)?;
-        if version != "v5" {
-            use_retired_release(&mut config, version);
-        }
-        let mut app = Application::from_config(config)?;
-        let sink = Arc::new(Sink::default());
-        app.bind_notification_transport(GTM, SLACK, FIXTURE_WORKSPACE, sink.clone())?;
-        let caller = VerifiedCaller::new(DEMO_OWNER)?;
-        let mut items = vec![];
-        for name in ["alice", "bob"] {
-            let recipient = app
-                .bind_surface_user(&VerifiedCaller::new(name)?, SLACK, FIXTURE_WORKSPACE, name)?
-                .user_id;
-            items.push(json!({"key":name,"input":{"recipient":recipient,"content":{"conversation":{"kind":"new"},"text":name}}}));
-        }
-        let event = agent360_sdk::IncomingEvent {
-            trigger: "notification-test".into(),
-            event_id: "batch".into(),
-            target: None,
-            surface: None,
-            thread: None,
-            conversation: None,
-            payload: json!({"items":items}),
-        };
-        if matches!(version, "v3" | "v4" | "v5") {
-            let mut bad = event.clone();
-            bad.event_id = "denied".into();
-            assert_eq!(
-                app.dispatch(bad, &VerifiedCaller::new("other")?, None)?
-                    .run
-                    .status,
-                RunStatus::Failed
-            );
-            let mut duplicate = event.clone();
-            duplicate.event_id = "duplicate".into();
-            duplicate.payload["items"][1]["input"]["recipient"] =
-                duplicate.payload["items"][0]["input"]["recipient"].clone();
-            assert_eq!(
-                app.dispatch(duplicate, &caller, None)?.run.status,
-                RunStatus::Failed
-            );
-            let mut existing = event.clone();
-            existing.event_id = "wrong-thread".into();
-            existing.payload["items"][1]["input"]["content"]["conversation"] =
-                json!({"kind":"existing","conversation_id":"old"});
-            assert_eq!(
-                app.dispatch(existing, &caller, None)?.run.status,
-                RunStatus::Failed
-            );
-            assert!(sink.0.lock().unwrap().is_empty());
-        }
-        let first = app.dispatch(event.clone(), &caller, None)?;
-        assert_eq!(first.run.status, RunStatus::Paused, "{:?}", first.run);
-        // Run the original worker until the first recipient is acknowledged.
-        app.resume_pending()?;
-        assert_eq!(sink.0.lock().unwrap().len(), 1);
-        let old_children = app.child_runs(&first.run.id, &caller, 0, 10)?.children;
-        drop(app);
-        // All handles are closed. Reopen a physical restore with only its
-        // original release and no bound transport or background worker.
-        let restore = path.with_extension("restore.sqlite");
-        std::fs::copy(&path, &restore).unwrap();
-        {
-            let mut original = open(&restore)?;
-            if version != "v5" {
-                use_retired_release(&mut original, version)
-            }
-            let snapshot = Application::from_config(original)?;
-            let saved = snapshot.graph_run(&first.run.id)?;
-            assert_eq!(saved.release, first.run.release);
-            assert_eq!(saved.context.caller, first.run.context.caller);
-            assert_eq!(
-                saved.context.trigger_event_id,
-                first.run.context.trigger_event_id
-            );
-            assert_eq!(
-                saved.context.triggered_workflow_id,
-                first.run.context.triggered_workflow_id
-            );
-            assert_eq!(
-                snapshot
-                    .child_runs(&saved.id, &caller, 0, 10)?
-                    .children
-                    .len(),
-                2
-            );
-        }
-        std::fs::remove_file(restore).unwrap();
-        {
-            let db = agent360_sdk::SqliteStore::open(&path)?;
-            exercise_port(&db, &first.run.context.application, false, true)?;
-            assert_eq!(sink.0.lock().unwrap().len(), 1);
-        }
-        let mut reopened = Application::from_config(open(&path)?)?;
-        reopened.bind_notification_transport(GTM, SLACK, FIXTURE_WORKSPACE, sink.clone())?;
-        reopened.resume_pending()?;
-        let children = reopened.child_runs(&first.run.id, &caller, 0, 10)?.children;
-        assert_eq!(children.len(), 2);
-        for prior in &old_children {
-            let now = children.iter().find(|c| c.key == prior.key).unwrap();
-            assert_eq!(now.run_id, prior.run_id);
-            assert_eq!(now.status, prior.status);
-            let child = reopened.graph_run(&now.run_id)?;
-            assert_eq!(child.context.caller, first.run.context.caller);
-            assert_eq!(child.context.parent_run.as_ref(), Some(&first.run.id));
-        }
-        let failed = children
-            .iter()
-            .find(|c| c.status == RunStatus::Failed)
-            .expect("retryable recipient");
-        assert_eq!(failed.key, "bob");
-        let success = children
-            .iter()
-            .find(|c| c.status == RunStatus::Succeeded)
-            .unwrap();
-        assert_eq!(success.key, "alice");
-        let sent = reopened.graph_run(&success.run_id)?;
+    let path = std::env::temp_dir().join(format!(
+        "notification-restart-{}-{}.sqlite",
+        std::process::id(),
+        agent360_sdk::unix_time_ms()
+    ));
+    let open = |file: &std::path::Path| -> Result<LaunchConfig> {
+        let services =
+            StorageServices::shared(Arc::new(agent360_sdk::SqliteStore::open(file)?), true);
+        let mut config = ApplicationConfig::new(services.run_store);
+        config.conversation_store = services.conversation_store;
+        config.memory_store = services.memory_store;
+        configure(&mut config, false, ModelBinding::Fixture)?;
+        Ok(config)
+    };
+    let config = open(&path)?;
+    let mut app = Application::from_config(config)?;
+    let sink = Arc::new(Sink::default());
+    app.bind_notification_transport(GTM, SLACK, FIXTURE_WORKSPACE, sink.clone())?;
+    let caller = VerifiedCaller::new(DEMO_OWNER)?;
+    let mut items = vec![];
+    for name in ["alice", "bob"] {
+        let recipient = app
+            .bind_surface_user(&VerifiedCaller::new(name)?, SLACK, FIXTURE_WORKSPACE, name)?
+            .user_id;
+        items.push(json!({"key":name,"input":{"recipient":recipient,"content":{"conversation":{"kind":"new"},"text":name}}}));
+    }
+    let event = agent360_sdk::IncomingEvent {
+        trigger: "notification-test".into(),
+        event_id: "batch".into(),
+        target: None,
+        surface: None,
+        thread: None,
+        conversation: None,
+        payload: json!({"items":items}),
+    };
+    let mut bad = event.clone();
+    bad.event_id = "denied".into();
+    assert_eq!(
+        app.dispatch(bad, &VerifiedCaller::new("other")?, None)?
+            .run
+            .status,
+        RunStatus::Failed
+    );
+    let mut duplicate = event.clone();
+    duplicate.event_id = "duplicate".into();
+    duplicate.payload["items"][1]["input"]["recipient"] =
+        duplicate.payload["items"][0]["input"]["recipient"].clone();
+    assert_eq!(
+        app.dispatch(duplicate, &caller, None)?.run.status,
+        RunStatus::Failed
+    );
+    let mut existing = event.clone();
+    existing.event_id = "wrong-thread".into();
+    existing.payload["items"][1]["input"]["content"]["conversation"] =
+        json!({"kind":"existing","conversation_id":"old"});
+    assert_eq!(
+        app.dispatch(existing, &caller, None)?.run.status,
+        RunStatus::Failed
+    );
+    assert!(sink.0.lock().unwrap().is_empty());
+    let first = app.dispatch(event.clone(), &caller, None)?;
+    assert_eq!(first.run.status, RunStatus::Paused, "{:?}", first.run);
+    // Run the original worker until the first recipient is acknowledged.
+    app.resume_pending()?;
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
+    let old_children = app.child_runs(&first.run.id, &caller, 0, 10)?.children;
+    drop(app);
+    // All handles are closed. Reopen a physical restore with only its
+    // original release and no bound transport or background worker.
+    let restore = path.with_extension("restore.sqlite");
+    std::fs::copy(&path, &restore).unwrap();
+    {
+        let original = open(&restore)?;
+        let snapshot = Application::from_config(original)?;
+        let saved = snapshot.graph_run(&first.run.id)?;
+        assert_eq!(saved.release, first.run.release);
+        assert_eq!(saved.context.caller, first.run.context.caller);
         assert_eq!(
-            sent.workflow,
-            if matches!(version, "v3" | "v4" | "v5") {
-                "sdk.delivery.slack-notifications"
-            } else {
-                "notification-delivery"
-            }
+            saved.context.trigger_event_id,
+            first.run.context.trigger_event_id
         );
-        assert_eq!(sent.release, first.run.release);
-        assert!(
-            reopened
-                .retry_child(
-                    &first.run.id,
-                    &failed.run_id,
-                    &VerifiedCaller::new("other")?
-                )
-                .is_err()
+        assert_eq!(
+            saved.context.triggered_workflow_id,
+            first.run.context.triggered_workflow_id
         );
-        assert!(
-            reopened
-                .retry_child(&first.run.id, &success.run_id, &caller)
-                .is_err()
-        );
-        reopened.retry_child(&first.run.id, &failed.run_id, &caller)?;
-        reopened.resume_pending()?;
-        assert_eq!(reopened.graph_run(&success.run_id)?.output, sent.output);
-        for _ in 0..2 {
-            let run = reopened.dispatch(event.clone(), &caller, None)?.run;
-            assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run);
-            assert_eq!(run.id, first.run.id);
-            assert_eq!(run.release, first.run.release);
-            assert_eq!(
-                run.context.triggered_workflow_id,
-                first.run.context.triggered_workflow_id
-            );
-            assert_eq!(run.version, if version == "v2" { "2" } else { "1" });
-            assert_eq!(
-                run.workflow,
-                if matches!(version, "v3" | "v4" | "v5") {
-                    "sdk.notify-group.notification-test"
-                } else {
-                    "notification-batch"
-                }
-            );
-            if version != "v1" {
-                let result = run.output.unwrap();
-                for i in 0..2 {
-                    let child = &result["children"][i];
-                    assert_eq!(child["content"]["text"], child["key"]);
-                    assert!(child["content"]["a2ui"].is_array());
-                }
-            }
-        }
-        drop(reopened);
-        std::fs::remove_file(path).unwrap();
-        let sends = sink.0.lock().unwrap();
-        assert_eq!(sends.len(), 2);
-        assert_ne!(sends[0].recipient, sends[1].recipient);
-        assert_ne!(
-            sends[0].content["conversation_id"],
-            sends[1].content["conversation_id"]
+        assert_eq!(
+            snapshot
+                .child_runs(&saved.id, &caller, 0, 10)?
+                .children
+                .len(),
+            2
         );
     }
+    std::fs::remove_file(restore).unwrap();
+    {
+        let db = agent360_sdk::SqliteStore::open(&path)?;
+        exercise_port(&db, &first.run.context.application, false, true)?;
+        assert_eq!(sink.0.lock().unwrap().len(), 1);
+    }
+    let mut reopened = Application::from_config(open(&path)?)?;
+    reopened.bind_notification_transport(GTM, SLACK, FIXTURE_WORKSPACE, sink.clone())?;
+    reopened.resume_pending()?;
+    let children = reopened.child_runs(&first.run.id, &caller, 0, 10)?.children;
+    assert_eq!(children.len(), 2);
+    for prior in &old_children {
+        let now = children.iter().find(|c| c.key == prior.key).unwrap();
+        assert_eq!(now.run_id, prior.run_id);
+        assert_eq!(now.status, prior.status);
+        let child = reopened.graph_run(&now.run_id)?;
+        assert_eq!(child.context.caller, first.run.context.caller);
+        assert_eq!(child.context.parent_run.as_ref(), Some(&first.run.id));
+    }
+    let failed = children
+        .iter()
+        .find(|c| c.status == RunStatus::Failed)
+        .expect("retryable recipient");
+    assert_eq!(failed.key, "bob");
+    let success = children
+        .iter()
+        .find(|c| c.status == RunStatus::Succeeded)
+        .unwrap();
+    assert_eq!(success.key, "alice");
+    let sent = reopened.graph_run(&success.run_id)?;
+    assert_eq!(sent.workflow, "sdk.delivery.slack-notifications");
+    assert_eq!(sent.release, first.run.release);
+    assert!(
+        reopened
+            .retry_child(
+                &first.run.id,
+                &failed.run_id,
+                &VerifiedCaller::new("other")?
+            )
+            .is_err()
+    );
+    assert!(
+        reopened
+            .retry_child(&first.run.id, &success.run_id, &caller)
+            .is_err()
+    );
+    reopened.retry_child(&first.run.id, &failed.run_id, &caller)?;
+    reopened.resume_pending()?;
+    assert_eq!(reopened.graph_run(&success.run_id)?.output, sent.output);
+    for _ in 0..2 {
+        let run = reopened.dispatch(event.clone(), &caller, None)?.run;
+        assert_eq!(run.status, RunStatus::Succeeded, "{:?}", run);
+        assert_eq!(run.id, first.run.id);
+        assert_eq!(run.release, first.run.release);
+        assert_eq!(
+            run.context.triggered_workflow_id,
+            first.run.context.triggered_workflow_id
+        );
+        assert_eq!(run.version, "1");
+        assert_eq!(run.workflow, "sdk.notify-group.notification-test");
+        let result = run.output.unwrap();
+        for i in 0..2 {
+            let child = &result["children"][i];
+            assert_eq!(child["content"]["text"], child["key"]);
+            assert!(child["content"]["a2ui"].is_array());
+        }
+    }
+    drop(reopened);
+    std::fs::remove_file(path).unwrap();
+    let sends = sink.0.lock().unwrap();
+    assert_eq!(sends.len(), 2);
+    assert_ne!(sends[0].recipient, sends[1].recipient);
+    assert_ne!(
+        sends[0].content["conversation_id"],
+        sends[1].content["conversation_id"]
+    );
     Ok(())
 }
 #[test]
-fn reviewed_chat_survives_upgrade_and_delivers_once() -> Result<()> {
-    for version in ["v1", "v2", "v3", "v4", "v5"] {
-        let previous = version == "v1";
-        let store = Arc::new(MemoryRunStore::default());
-        let mut config = configuration(store.clone(), true)?;
-        if version != "v5" {
-            use_retired_release(&mut config, version);
-        }
-        let caller = VerifiedCaller::new(DEMO_OWNER)?;
-        let event = agent360_sdk::IncomingEvent {
-            trigger: USER_MESSAGE.into(),
-            event_id: "review".into(),
-            target: Some(GTM.into()),
-            surface: Some(WEB.into()),
-            thread: Some("review".into()),
-            conversation: None,
-            payload: json!("Hello"),
-        };
-        let waiting = Application::from_config(config)?.dispatch(event.clone(), &caller, None)?;
-        assert_eq!(waiting.run.status, RunStatus::WaitingForApproval);
-        assert_eq!(waiting.messages.len(), 1);
-        exercise_port(
-            store.as_ref(),
-            &waiting.run.context.application,
-            true,
-            false,
-        )?;
-        let app = Application::from_config(configuration(store, true)?)?;
-        app.decide(
-            &waiting.run.id,
-            if previous {
-                "main/1:answer"
-            } else {
-                "main/1:generate-response"
-            },
-            &caller,
-            true,
-        )?;
-        app.resume_workflow(&waiting.run.id)?;
-        for _ in 0..2 {
-            let turn = app.dispatch(event.clone(), &caller, None)?;
-            assert_eq!(turn.messages.len(), 2);
-            assert_eq!(turn.run.status, RunStatus::Succeeded);
-            if previous {
-                assert!(!turn.run.steps.contains_key("main/2:reply"));
-            } else {
-                let content = &turn.run.steps["main/2:reply"].output.as_ref().unwrap()["content"];
-                assert_eq!(
-                    content["text"],
-                    turn.run.steps["main/1:generate-response"]
-                        .output
-                        .clone()
-                        .unwrap()
-                );
-                assert_eq!(content["a2ui"], turn.messages[1].content["a2ui"]);
-                assert!(content["a2ui"].is_array());
-            }
-        }
-    }
-    Ok(())
-}
-#[test]
-fn previous_generation_only_approval_retains_the_string_contract() -> Result<()> {
+fn reviewed_chat_survives_restart_and_delivers_once() -> Result<()> {
     let store = Arc::new(MemoryRunStore::default());
-    let mut config = configuration(store.clone(), true)?;
-    use_retired_release(&mut config, "v2");
-    let old = Application::from_config(config)?;
-    let run = old.run_workflow(
-        GTM_FLOW,
-        "pending-v2",
-        json!("Hello"),
-        Invocation::default(),
-    )?;
-    assert_eq!(run.status, RunStatus::WaitingForApproval);
-    drop(old);
-    let app = Application::from_config(configuration(store, true)?)?;
-    app.decide(
-        &run.id,
-        "main/1:generate-response",
-        &VerifiedCaller::new(DEMO_OWNER)?,
+    let config = configuration(store.clone(), true)?;
+    let caller = VerifiedCaller::new(DEMO_OWNER)?;
+    let event = agent360_sdk::IncomingEvent {
+        trigger: USER_MESSAGE.into(),
+        event_id: "review".into(),
+        target: Some(GTM.into()),
+        surface: Some(WEB.into()),
+        thread: Some("review".into()),
+        conversation: None,
+        payload: json!("Hello"),
+    };
+    let waiting = Application::from_config(config)?.dispatch(event.clone(), &caller, None)?;
+    assert_eq!(waiting.run.status, RunStatus::WaitingForApproval);
+    assert_eq!(waiting.messages.len(), 1);
+    exercise_port(
+        store.as_ref(),
+        &waiting.run.context.application,
         true,
+        false,
     )?;
-    let done = app.resume_workflow(&run.id)?;
-    assert_eq!(done.version, "3-generation");
-    assert_eq!(done.release, run.release);
-    assert!(done.output.unwrap().is_string());
+    let app = Application::from_config(configuration(store, true)?)?;
+    app.decide(&waiting.run.id, "main/1:generate-response", &caller, true)?;
+    app.resume_workflow(&waiting.run.id)?;
+    for _ in 0..2 {
+        let turn = app.dispatch(event.clone(), &caller, None)?;
+        assert_eq!(turn.messages.len(), 2);
+        assert_eq!(turn.run.status, RunStatus::Succeeded);
+        let content = &turn.run.steps["main/2:reply"].output.as_ref().unwrap()["content"];
+        assert_eq!(
+            content["text"],
+            turn.run.steps["main/1:generate-response"]
+                .output
+                .clone()
+                .unwrap()
+        );
+        assert_eq!(content["a2ui"], turn.messages[1].content["a2ui"]);
+        assert!(content["a2ui"].is_array());
+    }
     Ok(())
 }
 #[test]
@@ -1006,7 +895,7 @@ fn chat_intake_asks_only_missing_details_and_preserves_scoped_user_facts() -> Re
     let store = Arc::new(MemoryRunStore::default());
     let app = Application::from_config(configuration(store, false)?)?;
     let caller = VerifiedCaller::new(DEMO_OWNER)?;
-    slack::bind_fixture(&app, &caller)?;
+    slack_fixture::bind_fixture(&app, &caller)?;
     let send = |id: &str, thread: &str, text: &str| {
         app.dispatch(
             agent360_sdk::IncomingEvent {
@@ -1248,15 +1137,17 @@ fn storage_upgrade(
     };
     vars.insert("AGENT360_EXAMPLE_MODEL_PROVIDER".into(), "fixture".into());
     for _ in 0..2 {
-        definition()?.run_with(
-            vec![
-                "start-cli".into(),
-                "inspect".into(),
-                "review-pending".into(),
-            ],
-            &vars,
-            SettingOverrides::default(),
-        )?;
+        project()
+            .application_definition(agent360_sdk::build_inputs!())?
+            .run_with(
+                vec![
+                    "start-cli".into(),
+                    "inspect".into(),
+                    "review-pending".into(),
+                ],
+                &vars,
+                SettingOverrides::default(),
+            )?;
         let services = legacy()?;
         let slack = SlackWebDelivery::new(
             services.slack_store.clone().unwrap(),
@@ -1318,7 +1209,7 @@ fn selected_agent_history_survives_distinct_store_restart() -> Result<()> {
             false,
             ModelBinding::Provider {
                 provider: capture.clone(),
-                model:"fixture/capture".into(),
+                model: "fixture/capture".into(),
             },
         )?;
         Application::from_config(host)
@@ -1693,7 +1584,6 @@ fn one_selected_reply_and_one_assessment_tool() -> Result<()> {
 }
 
 /// Synthetic outcomes stable across graph lowering and the qualification migration.
-/// Previous releases keep their recorded step paths and historical evidence.
 #[test]
 fn sdk_authoring_contracts_at_the_project_boundary() -> Result<()> {
     let app = Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
@@ -1761,78 +1651,61 @@ fn sdk_authoring_contracts_at_the_project_boundary() -> Result<()> {
 
 #[test]
 fn reviewed_assessment_resumes_on_its_original_graph_once() -> Result<()> {
-    for version in ["v4", "v5"] {
-        let store = Arc::new(MemoryRunStore::default());
-        let mut old = configuration(store.clone(), true)?;
-        if version == "v4" {
-            use_retired_release(&mut old, version);
-        }
-        let app = Application::from_config(old)?;
-        let run = app.run_workflow(
-            "lead-intake",
-            "intake-resume",
-            json!({"company":"Synthetic","seats":10,"monthly_budget_usd":250}),
-            Invocation {
-                caller: DEMO_OWNER.into(),
-                ..Invocation::default()
-            },
-        )?;
-        assert_eq!(
-            run.status,
-            RunStatus::WaitingForApproval,
-            "{version}: {:?}",
-            run.error
-        );
-        let key = run
-            .steps
-            .iter()
-            .find(|(_, s)| s.node == "sales-review")
+    let store = Arc::new(MemoryRunStore::default());
+    let old = configuration(store.clone(), true)?;
+    let app = Application::from_config(old)?;
+    let run = app.run_workflow(
+        "lead-intake",
+        "intake-resume",
+        json!({"company":"Synthetic","seats":10,"monthly_budget_usd":250}),
+        Invocation {
+            caller: DEMO_OWNER.into(),
+            ..Invocation::default()
+        },
+    )?;
+    assert_eq!(run.status, RunStatus::WaitingForApproval, "{:?}", run.error);
+    let key = run
+        .steps
+        .iter()
+        .find(|(_, s)| s.node == "sales-review")
+        .unwrap()
+        .0;
+    let before = run
+        .steps
+        .values()
+        .find(|s| s.node == "qualify-lead")
+        .unwrap();
+    assert_eq!(before.attempts, 1);
+    assert_eq!(run.release, "gtm-agents-demo-approval-v5");
+    assert!(app.graph_run("intake-resume/main/0:qualify-lead").is_err());
+    drop(app);
+    exercise_port(store.as_ref(), &run.context.application, true, false)?;
+    let upgraded = Application::from_config(configuration(store, true)?)?;
+    assert!(upgraded.workflow("qualify-lead").is_err());
+    assert!(upgraded.tool("function/assess-lead").is_err());
+    assert!(
+        upgraded
+            .decide(&run.id, key, &VerifiedCaller::new("outsider")?, true)
+            .is_err()
+    );
+    upgraded.decide(&run.id, key, &VerifiedCaller::new(DEMO_OWNER)?, true)?;
+    let done = upgraded.resume_workflow(&run.id)?;
+    assert_eq!(done.status, RunStatus::Succeeded, "{:?}", done.error);
+    assert_eq!(done.release, run.release);
+    let after = done
+        .steps
+        .values()
+        .find(|s| s.node == "qualify-lead")
+        .unwrap();
+    assert_eq!(after.attempts, 1);
+    assert_eq!(after.output, before.output);
+    assert!(
+        done.output
             .unwrap()
-            .0;
-        let before = run
-            .steps
-            .values()
-            .find(|s| s.node == "qualify-lead")
-            .unwrap();
-        assert_eq!(before.attempts, 1);
-        assert_eq!(
-            app.graph_run("intake-resume/main/0:qualify-lead").is_ok(),
-            version == "v4"
-        );
-        drop(app);
-        exercise_port(store.as_ref(), &run.context.application, true, false)?;
-        let upgraded = Application::from_config(configuration(store, true)?)?;
-        assert!(upgraded.workflow("qualify-lead").is_err());
-        assert!(upgraded.tool("function/assess-lead").is_err());
-        assert!(
-            upgraded
-                .decide(&run.id, key, &VerifiedCaller::new("outsider")?, true)
-                .is_err()
-        );
-        upgraded.decide(&run.id, key, &VerifiedCaller::new(DEMO_OWNER)?, true)?;
-        let done = upgraded.resume_workflow(&run.id)?;
-        assert_eq!(
-            done.status,
-            RunStatus::Succeeded,
-            "{version}: {:?}",
-            done.error
-        );
-        assert_eq!(done.release, run.release);
-        let after = done
-            .steps
-            .values()
-            .find(|s| s.node == "qualify-lead")
-            .unwrap();
-        assert_eq!(after.attempts, 1);
-        assert_eq!(after.output, before.output);
-        assert!(
-            done.output
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .contains("Verified GTM qualification")
-        );
-    }
+            .as_str()
+            .unwrap()
+            .contains("Verified GTM qualification")
+    );
     Ok(())
 }
 
@@ -1922,7 +1795,7 @@ fn one_entry_and_explicit_inventory() -> Result<()> {
         std::fs::read_to_string(root.join("main.rs"))
             .unwrap()
             .trim(),
-        "agent360_sdk::launch!(deployment);"
+        "agent360_sdk::launch!();"
     );
     assert!(!root.join("application.rs").exists());
     // The validation step must never double as a second workflow factory.
@@ -1939,8 +1812,24 @@ fn one_entry_and_explicit_inventory() -> Result<()> {
         }
     }
     let body = std::fs::read_to_string(root.join("agent360_src/project.rs")).unwrap();
-    assert_eq!(body.matches("fn ").count(), 1);
+    assert!(!root.join("deployment").exists());
     assert_eq!(body.matches("triggered_workflow(").count(), 4);
+    assert_eq!(
+        body.lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("trigger("))
+            .collect::<Vec<_>>(),
+        [
+            "trigger(daily_capacity);",
+            "trigger(gtm_webhook);",
+            "trigger(lead_import);",
+            "trigger(discount_request);",
+            "trigger(notification_test);"
+        ]
+    );
+    assert_eq!(body.matches("workspace(Workspace {").count(), 2);
+    assert_eq!(body.matches("identity(Identity {").count(), 1);
+    let mut inline = false;
     for line in body
         .split("APPLICATION_KEY;")
         .nth(1)
@@ -1948,7 +1837,21 @@ fn one_entry_and_explicit_inventory() -> Result<()> {
         .lines()
         .map(str::trim)
     {
+        if inline {
+            if line == "});" || (line.starts_with("}) @ workspaces::") && line.ends_with(';')) {
+                inline = false;
+            }
+            continue;
+        }
+        if matches!(line, "workspace(Workspace {" | "identity(Identity {") {
+            inline = true;
+            continue;
+        }
         if line.is_empty() || line.starts_with("//") || line == "}" || line == "})" {
+            continue;
+        }
+        if line.starts_with("support(") {
+            assert!(line.contains(") @ ") && line.ends_with(';'));
             continue;
         }
         let (kind, arg) = line
@@ -1958,7 +1861,13 @@ fn one_entry_and_explicit_inventory() -> Result<()> {
             .unwrap();
         assert!(!matches!(
             kind,
-            "resource" | "configure" | "bind_message" | "channel_event"
+            "tool"
+                | "processor"
+                | "memory"
+                | "resource"
+                | "configure"
+                | "bind_message"
+                | "channel_event"
         ));
         let valid = |name: &str| {
             !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
@@ -1973,7 +1882,8 @@ fn one_entry_and_explicit_inventory() -> Result<()> {
             );
         }
     }
-    let manifest = project(&ModelBinding::Fixture, false)?.source_index()?;
+    assert!(!inline);
+    let manifest = inspect_project(&ModelBinding::Fixture, false)?.source_index()?;
     for key in [
         "registration/triggers",
         "registration/routes",
@@ -2013,22 +1923,16 @@ fn exercise_port(
         migration::{port_execution, verify_backup},
     };
     let next = configuration(Arc::new(MemoryRunStore::default()), approved)?;
-    let mut manifest: Vec<_> = next
-        .recovery
-        .iter()
-        .map(|(r, g)| (r.as_str(), g.id.as_str(), g.version.as_str()))
-        .collect();
+
     let current = next.runtime.release.as_str();
-    manifest.extend(
-        next.workflows
-            .iter()
-            .map(|(_, g)| (current, g.id.as_str(), g.version.as_str())),
-    );
-    let base = "gtm-agents-demo-v";
-    let releases = ["3", "4", "5"].map(|n| format!("{base}{n}"));
-    for release in &releases {
-        manifest.push((release.as_str(), "sdk.notify-group.notification-test", "1"));
-        manifest.push((release.as_str(), "sdk.delivery.slack-notifications", "1"));
+    let mut manifest: Vec<_> = next
+        .workflows
+        .iter()
+        .map(|(_, g)| (current, g.id.as_str(), g.version.as_str()))
+        .collect();
+    if notifications {
+        manifest.push((current, "sdk.notify-group.notification-test", "1"));
+        manifest.push((current, "sdk.delivery.slack-notifications", "1"));
     }
     let backup = MemoryRunStore::default();
     for kind in [
@@ -2095,5 +1999,100 @@ fn exercise_port(
         verify_backup(store, &backup, app, &manifest)?.audit,
         dry.audit
     );
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn both_agents_count_drafts_in_separate_workspaces() -> Result<()> {
+    use agent360_sdk::Executor;
+    let app = Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
+    let mut context = Invocation {
+        run_id: format!("draft-{}", agent360_sdk::unix_time_ms()),
+        ..Default::default()
+    };
+    for (id, input, expected) in [
+        (GTM, "/word-count Schedule a demo", "Word count: 3"),
+        (HR, "/word-count Leave policy", "Word count: 2"),
+    ] {
+        let agent = app.get(id)?;
+        context.user_id = None;
+        assert!(agent.execute_with_context(input, &context).is_err());
+        context.user_id = Some("demo-user".into());
+        assert_eq!(agent.execute_with_context(input, &context)?, expected);
+        assert!(
+            agent
+                .execute_with_context("/word-count    ", &context)
+                .is_err()
+        );
+        let caller = VerifiedCaller::new(DEMO_OWNER)?;
+        let turn = app.dispatch(
+            agent360_sdk::IncomingEvent {
+                trigger: USER_MESSAGE.into(),
+                event_id: format!("{}-{id}", context.run_id),
+                target: Some(id.into()),
+                surface: Some(WEB.into()),
+                thread: Some(format!("draft-{id}")),
+                conversation: None,
+                payload: json!(input),
+            },
+            &caller,
+            None,
+        )?;
+        assert_eq!(
+            turn.run.status,
+            RunStatus::Succeeded,
+            "{:?}",
+            turn.run.error
+        );
+        assert!(
+            serde_json::to_string(&turn.run.output)
+                .unwrap()
+                .contains(expected),
+            "{:?}",
+            turn.run.output
+        );
+        let next = app.dispatch(
+            agent360_sdk::IncomingEvent {
+                trigger: USER_MESSAGE.into(),
+                event_id: format!("{}-next-{id}", context.run_id),
+                target: Some(id.into()),
+                surface: Some(WEB.into()),
+                thread: Some(format!("draft-{id}")),
+                conversation: turn.conversation,
+                payload: json!("Hello"),
+            },
+            &caller,
+            None,
+        )?;
+        assert_eq!(
+            next.run.status,
+            RunStatus::Succeeded,
+            "{:?}",
+            next.run.error
+        );
+        assert!(
+            !serde_json::to_string(&next.run.output)
+                .unwrap()
+                .contains(expected)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn identity_rejects_unknown_agents_and_delegation() -> Result<()> {
+    let project = inspect_project(&ModelBinding::Fixture, false)?;
+    assert!(project.agent_token("unknown", None).is_err());
+    for agent in [GTM, HR] {
+        let subject = SecretString::new("test-user-subject");
+        assert!(
+            project
+                .agent_token(agent, Some(&subject))
+                .unwrap_err()
+                .0
+                .contains("cannot delegate")
+        );
+    }
     Ok(())
 }

@@ -71,15 +71,14 @@ mod tests {
     use super::*;
     use crate::agent360_src::{
         memory::{gtm_memory::gtm_memory as sales, hr_memory::hr_memory},
-        sandboxes::report_builder::report_builder,
         tables::{lead_qualifications::lead_qualifications, leads::leads},
-        workspaces::lead_reports::lead_reports,
+        workspaces::lead_reports::{configured_renderer, lead_reports},
     };
     use agent360_sdk::{Project, project, project_source};
     #[test]
     fn named_components_preserve_typed_builder_and_owners() -> Result<()> {
         let named = project! {"comparison";
-            sandbox(report_builder); data_table(lead_qualifications);
+            data_table(lead_qualifications);
             memory(sales); memory(hr_memory); storage(primary_storage);
             workspace(lead_reports); data_table(leads);
         }
@@ -101,13 +100,13 @@ mod tests {
             )
             .mounted_workspace(
                 "lead-reports",
-                lead_reports()?,
+                crate::agent360_src::workspaces::lead_reports::files()?,
                 project_source!("workspaces/lead_reports.rs"),
             )
             .execution_sandbox(
                 "report-builder",
-                report_builder()?,
-                project_source!("sandboxes/report_builder.rs"),
+                configured_renderer()?,
+                project_source!("workspaces/lead_reports.rs"),
             )
             .build()?;
         assert_eq!(
@@ -124,7 +123,12 @@ mod tests {
         );
         assert!(project! {"comparison";memory(sales);}.build().is_err());
         assert!(
-            project! {"comparison";sandbox(report_builder);}
+            project! {"comparison";}
+                .execution_sandbox(
+                    "report-builder",
+                    configured_renderer()?,
+                    project_source!("workspaces/lead_reports.rs")
+                )
                 .build()
                 .is_err()
         );
@@ -149,10 +153,20 @@ mod tests {
         let mut bad = primary_storage::definition()?;
         bad.value.plan.roles = &[];
         assert!(bad.select_storage(project! {"invalid";})?.build().is_err());
-        let mut bad = report_builder::definition()?;
-        bad.value.0.timeout_ms = 0;
+        let mut bad = configured_renderer()?;
+        bad.0.timeout_ms = 0;
         assert!(
-            bad.select_sandbox(project! {"invalid";workspace(lead_reports);})?
+            project! {"invalid";}
+                .mounted_workspace(
+                    "lead-reports",
+                    crate::agent360_src::workspaces::lead_reports::files()?,
+                    project_source!("workspaces/lead_reports.rs")
+                )
+                .execution_sandbox(
+                    "report-builder",
+                    bad,
+                    project_source!("workspaces/lead_reports.rs")
+                )
                 .build()
                 .is_err()
         );

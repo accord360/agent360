@@ -57,6 +57,7 @@ impl fmt::Debug for SecretString {
 pub struct EnvField<T> {
     name: String,
     description: String,
+    hint: Option<&'static str>,
     parse: Parser<T>,
     validate_override: Validator<T>,
     default: Option<String>,
@@ -72,11 +73,19 @@ impl<T> EnvField<T> {
         Self {
             name: name.into(),
             description: description.into(),
+            hint: None,
             parse: Arc::new(parse),
             validate_override: Arc::new(|_| true),
             default: None,
             secret: false,
         }
+    }
+
+    /// Public setup guidance for invalid or missing inputs. Never include
+    /// credential material or the supplied value.
+    pub fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
     }
 
     pub fn with_default(mut self, value: impl Into<String>) -> Self {
@@ -175,6 +184,7 @@ impl Requirement {
 struct Declaration {
     owner: String,
     description: String,
+    hint: Option<&'static str>,
     kind: &'static str,
     default: Option<String>,
     secret: bool,
@@ -244,6 +254,7 @@ impl SettingsCatalog {
             Declaration {
                 owner: owner.into(),
                 description: field.description.clone(),
+                hint: field.hint,
                 kind: std::any::type_name::<T>(),
                 default: field.default.clone(),
                 secret: field.secret,
@@ -293,13 +304,19 @@ impl SettingsCatalog {
                 continue;
             }
             let result = resolve_field(name, field, environment, overrides);
-            match result {
+            let reason = match result {
                 Ok(Some(value)) => {
                     resolution.values.0.insert(name.clone(), value);
+                    continue;
                 }
-                Ok(None) if !field.requirement.required(profile) => {}
-                Ok(None) => resolution.problem(&field.owner, name, "required value is missing"),
-                Err(reason) => resolution.problem(&field.owner, name, reason),
+                Ok(None) if !field.requirement.required(profile) => continue,
+                Ok(None) => "required value is missing",
+                Err(reason) => reason,
+            };
+            if let Some(hint) = field.hint {
+                resolution.problem(&field.owner, name, format!("{reason}. {hint}"));
+            } else {
+                resolution.problem(&field.owner, name, reason);
             }
         }
     }

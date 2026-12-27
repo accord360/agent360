@@ -221,7 +221,7 @@ fn router_with_connections<S: RunStore + 'static>(
     slack_connections: ResolvedSlackConnections,
 ) -> Result<Router> {
     Ok(
-        standard_routes(app, identity, settings, slack_connections, true)?
+        standard_routes(app, identity, settings, slack_connections, true, None)?
             .layer(axum::middleware::from_fn(observe_request))
             .layer(DefaultBodyLimit::max(constants::MAX_HTTP_BODY)),
     )
@@ -233,6 +233,7 @@ fn standard_routes<S: RunStore + 'static>(
     settings: HttpSettings,
     slack_connections: ResolvedSlackConnections,
     admin: bool,
+    server: Option<server::ServerSettings>,
 ) -> Result<Router> {
     app.validate()?;
     let web = app.surface(&settings.web_surface).ok();
@@ -249,45 +250,56 @@ fn standard_routes<S: RunStore + 'static>(
             "chat adapters require a registered message trigger".into(),
         ));
     }
-    let mut routes = if admin {
+    let mut external = if admin {
         admin::routes::<S>().route("/v1/operator", post(operator::<S>))
     } else {
         Router::new()
-    }
-    .route("/v1/metrics", axum::routing::get(metrics::<S>))
-    .route(
-        constants::HEALTH_ROUTE,
-        axum::routing::get(|State(state): State<HttpState<S>>| async move {
-            if matches!(
-                crate::observability::spawn_blocking(move || state.app.release_ready()).await,
-                Ok(Ok(()))
-            ) {
-                (StatusCode::OK, Json(json!({"status":"ok"})))
-            } else {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"status":"unavailable"})),
-                )
-            }
-        }),
-    )
-    .route(
-        constants::SLACK_MANIFEST_ROUTE,
-        axum::routing::get(slack_manifest::<S>),
-    )
-    .route(constants::WEBHOOK_ROUTE, post(webhook::<S>))
-    .route(
-        "/v1/runs/{run}/observation",
-        axum::routing::get(observation::<S>),
-    )
-    .route(constants::EVENTS_ROUTE, axum::routing::get(events::<S>))
-    .route(constants::RUN_ROUTE, axum::routing::get(inspect::<S>))
-    .route("/v1/runs/{run}/cancel", post(cancel::<S>))
-    .route("/v1/runs/{run}/children", axum::routing::get(children::<S>))
-    .route(
-        "/v1/runs/{run}/children/{child}/retry",
-        post(retry_child::<S>),
-    );
+    };
+    let mut routes = Router::new()
+        .route("/v1/metrics", axum::routing::get(metrics::<S>))
+        .route(
+            constants::HEALTH_ROUTE,
+            axum::routing::get(|State(state): State<HttpState<S>>| async move {
+                if matches!(
+                    crate::observability::spawn_blocking(move || state.app.release_ready()).await,
+                    Ok(Ok(()))
+                ) {
+                    (StatusCode::OK, Json(json!({"status":"ok"})))
+                } else {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"status":"unavailable"})),
+                    )
+                }
+            }),
+        );
+    external = external
+        .route(
+            constants::SLACK_MANIFEST_ROUTE,
+            axum::routing::get(slack_manifest::<S>),
+        )
+        .route(constants::WEBHOOK_ROUTE, post(webhook::<S>));
+    routes = routes
+        .route(
+            "/v1/runs/{run}/observation",
+            axum::routing::get(observation::<S>),
+        )
+        .route(
+            "/v1/runs/{run}/output",
+            axum::routing::get(output_page::<S>),
+        )
+        .route(constants::EVENTS_ROUTE, axum::routing::get(events::<S>))
+        .route(constants::RUN_ROUTE, axum::routing::get(inspect::<S>))
+        .route(
+            "/v1/runs/{run}/tool-questions",
+            axum::routing::get(tool_questions::<S>).post(answer_tool::<S>),
+        )
+        .route("/v1/runs/{run}/cancel", post(cancel::<S>))
+        .route("/v1/runs/{run}/children", axum::routing::get(children::<S>))
+        .route(
+            "/v1/runs/{run}/children/{child}/retry",
+            post(retry_child::<S>),
+        );
     if web.is_some() {
         routes = routes
             .route("/v1/chat/actions", post(message_action::<S>))
@@ -301,17 +313,27 @@ fn standard_routes<S: RunStore + 'static>(
             .values()
             .any(|s| s.ingress.is_some())
     {
-        routes = routes
+        external = external
             .route(constants::SLACK_ROUTE, post(slack_ingress::<S>))
             .route(constants::SLACK_ACTION_ROUTE, post(slack_actions::<S>));
     }
-    Ok(routes.with_state(HttpState {
+    let state = HttpState {
         playground: Arc::default(),
         app,
         identity,
         settings,
         slack_connections: Arc::new(slack_connections),
-    }))
+    };
+    // Signed ingress and Studio retain their own verification protocols.
+    if let Some(server) = server {
+        let application = Arc::from(state.app.application_key());
+        let mut public = state.clone();
+        public.identity = Arc::new(server::Checked);
+        let routes = server.wrap(routes.with_state(public), application)?;
+        Ok(routes.merge(external.with_state(state)))
+    } else {
+        Ok(routes.merge(external).with_state(state))
+    }
 }
 
 async fn metrics<S: RunStore + 'static>(
@@ -825,6 +847,49 @@ async fn operator<S: RunStore + 'static>(
             .into_response(),
     }
 }
+async fn output_page<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    Path(run): Path<String>,
+    headers: HeaderMap,
+) -> std::result::Result<Json<agent360_application::OutputPage>, ApiError> {
+    let caller = state.identity.verify(&headers).map_err(|_| {
+        ApiError(
+            StatusCode::UNAUTHORIZED,
+            Error("authentication required".into()),
+        )
+    })?;
+    let cursor = headers
+        .get("x-agent360-output-cursor")
+        .map(|v| {
+            serde_json::from_slice(v.as_bytes()).map_err(|_| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    Error("invalid output cursor".into()),
+                )
+            })
+        })
+        .transpose()?;
+    let follow = headers
+        .get("x-agent360-follow")
+        .is_some_and(|v| v == "until-idle");
+    for attempt in 0..=50 {
+        let app = state.app.clone();
+        let (run, caller, cursor) = (run.clone(), caller.clone(), cursor.clone());
+        let page =
+            crate::observability::spawn_blocking(move || app.observe_output(&run, &caller, cursor))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or_else(|| {
+                    ApiError(StatusCode::NOT_FOUND, Error("output unavailable".into()))
+                })?;
+        if !follow || page.idle() || page.gap || !page.frames.is_empty() || attempt == 50 {
+            return Ok(Json(page));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    unreachable!()
+}
 async fn observation<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
     Path(run): Path<String>,
@@ -894,6 +959,41 @@ async fn events<S: RunStore + 'static>(
 /// Serve an application-owned listener. TLS/proxy/auth settings belong to the host.
 pub async fn serve(listener: tokio::net::TcpListener, router: Router) -> std::io::Result<()> {
     axum::serve(listener, router).await
+}
+
+async fn tool_questions<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> std::result::Result<Json<Vec<agent360_application::ToolQuestion>>, ApiError> {
+    let caller = state
+        .identity
+        .verify(&headers)
+        .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
+    crate::observability::spawn_blocking(move || state.app.tool_questions(&id, &caller))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(Json)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, Error("question unavailable".into())))
+}
+async fn answer_tool<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(answer): Json<agent360_application::ToolAnswer>,
+) -> std::result::Result<Json<Value>, ApiError> {
+    let caller = state
+        .identity
+        .verify(&headers)
+        .map_err(|e| ApiError(StatusCode::UNAUTHORIZED, e))?;
+    let run =
+        crate::observability::spawn_blocking(move || state.app.answer_tool(&id, &caller, answer))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| ApiError(StatusCode::CONFLICT, Error("decision unavailable".into())))?;
+    Ok(Json(json!({"run_id":run.id,"status":run.status})))
 }
 
 async fn cancel<S: RunStore + 'static>(
@@ -1368,6 +1468,7 @@ pub async fn serve_app<S: RunStore + 'static>(
 
 /// Concrete Axum adapter configuration for the SDK's inherent start_api entry point.
 pub struct ApiConfig {
+    pub(crate) server: Option<server::ServerSettings>,
     #[cfg(unix)]
     pub(crate) private_studio: Option<(std::path::PathBuf, Arc<dyn IdentityVerifier>)>,
     pub listen: std::net::SocketAddr,
@@ -1384,6 +1485,7 @@ impl ApiConfig {
             identity,
             #[cfg(unix)]
             private_studio: None,
+            server: None,
             http: HttpSettings::default(),
             slack_connections: None,
             scheduling: true,
@@ -1535,7 +1637,16 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
         } else {
             None
         };
-        let router = router_with_connections(app.clone(), self.identity, self.http, resolved)?;
+        let router = standard_routes(
+            app.clone(),
+            self.identity,
+            self.http,
+            resolved,
+            true,
+            self.server,
+        )?
+        .layer(axum::middleware::from_fn(observe_request))
+        .layer(DefaultBodyLimit::max(constants::MAX_HTTP_BODY));
         let startup_delivery = slack_delivery.clone();
         crate::observability::spawn_blocking(move || {
             for delivery in startup_delivery {

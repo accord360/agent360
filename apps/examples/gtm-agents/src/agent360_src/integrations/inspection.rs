@@ -1,11 +1,12 @@
 //! Offline construction for source inspection and isolated tests.
-use super::{ModelBinding, Result, inventory, workflows};
+use crate::agent360_src::{project::inventory, workflows};
 use agent360_sdk::Project;
+use agent360_sdk::{ModelBinding, Result};
 pub(crate) fn project(models: &ModelBinding, approval: bool) -> Result<Project> {
     declare(models, approval, ENABLE_QUALIFICATION_REPORT)
 }
 
-pub(crate) use workflows::lead_qualification_report::ENABLE_QUALIFICATION_REPORT;
+use crate::agent360_src::project::ENABLE_QUALIFICATION_REPORT;
 
 pub(crate) fn declare(models: &ModelBinding, approval: bool, reporting: bool) -> Result<Project> {
     declare_bound(models, approval, reporting, None)

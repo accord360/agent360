@@ -12,6 +12,7 @@ use std::{
 mod inputs;
 pub use inputs::Inputs;
 
+#[derive(Clone, Copy)]
 pub struct BuildInputs {
     root: &'static Path,
     digests: &'static str,
@@ -162,28 +163,7 @@ impl CompiledProject {
             move |args, selected, instance| {
                 let project =
                     instance.ok_or_else(|| Error("missing project constructor".into()))?;
-                let key = project.id().to_owned();
-                let plan = project.storage_plan();
-                let signals = project.observability();
-                let caps = project.storage_requirements();
-                let local = VerifiedCaller::new("local-developer")?;
-                let identity = IdentityPolicy::new()
-                    .with_local_caller(local.clone())
-                    .with_demo_bearer(local, SecretString::new("agent360-local-demo"));
-                let mut app = ApplicationDefinition::new(key, move |_, host| {
-                    let mut config = project.bind_launch_storage(host)?;
-                    config.runtime.project_sources = Some(project.compiled_sources(&hashes)?);
-                    *host = config;
-                    Ok(())
-                })
-                .with_identity(identity)
-                .with_observability(signals);
-                if let Some(plan) = plan {
-                    app = app.with_storage_plan(plan);
-                }
-                if let Some(caps) = caps {
-                    app = app.with_storage_capabilities(caps);
-                }
+                let mut app = defaults(project, hashes)?;
                 if let Some(target) = selected {
                     app = app.with_workspace(crate::Workspace {
                         project: target.binding.id.clone(),
@@ -214,8 +194,9 @@ impl crate::ProjectBuilder {
         let plan = self.startup_storage(tables)?;
         let signals = self.signals;
         let id = self.application_key().to_owned();
+        let callers = self.identity.as_ref().and_then(|i| i.callers);
         let pending = std::cell::RefCell::new(Some((self, configure)));
-        Ok(ApplicationDefinition::with_resources(
+        let app = ApplicationDefinition::with_resources(
             id,
             move |settings, config, services, workspace| {
                 let (inventory, prepare) = pending
@@ -225,7 +206,11 @@ impl crate::ProjectBuilder {
             },
         )
         .with_storage_plan(plan)
-        .with_observability(signals))
+        .with_observability(signals);
+        Ok(match callers {
+            Some(resolve) => app.with_identity(resolve()?),
+            None => app,
+        })
     }
 }
 
@@ -348,15 +333,180 @@ pub struct Deployment {
 #[cfg(unix)]
 impl Deployment {
     pub fn run(self, inputs: BuildInputs) -> Result<()> {
-        inputs.dispatch(self.key, self.inspect, move |args, selected| {
-            let mut app = (self.configure)()?;
-            if let Some(target) = selected {
-                app = app.with_workspace(crate::Workspace {
-                    project: target.binding.id.clone(),
-                    ..Default::default()
-                });
-            }
-            app.run_with_studio(args, &ProcessEnvironment, self.studio)
-        })
+        ProjectSettings::new(self.key, self.inspect, self.configure)
+            .studio(self.studio)
+            .run(inputs, std::env::args().skip(1).collect())
     }
+}
+
+/// Both a minimal project and a configured project use the same launch macro.
+#[doc(hidden)]
+pub trait Entry: Sized {
+    fn start(inputs: BuildInputs, entry: fn() -> Self) -> Result<()>;
+}
+#[doc(hidden)]
+pub fn start<T: Entry>(inputs: BuildInputs, entry: fn() -> T) -> Result<()> {
+    T::start(inputs, entry)
+}
+impl Entry for Result<Project> {
+    fn start(inputs: BuildInputs, entry: fn() -> Self) -> Result<()> {
+        CompiledProject::new(inputs, entry).run()
+    }
+}
+
+/// Project-owned choices. The SDK selects inspection or execution before
+/// resolving any credentials or constructing the application.
+pub struct ProjectSettings {
+    key: &'static str,
+    inspect: fn() -> Result<Project>,
+    configure: Box<dyn FnOnce(BuildInputs) -> Result<ApplicationDefinition>>,
+    #[cfg(unix)]
+    studio: Option<crate::bootstrap::DeveloperStudio<'static>>,
+}
+impl ProjectSettings {
+    pub fn new(
+        key: &'static str,
+        inspect: fn() -> Result<Project>,
+        configure: fn() -> Result<ApplicationDefinition>,
+    ) -> Self {
+        Self {
+            key,
+            inspect,
+            configure: Box::new(move |_| configure()),
+            #[cfg(unix)]
+            studio: None,
+        }
+    }
+    /// Customize a portable project without taking over bootstrap or defaults.
+    pub fn from_project(key: &'static str, build: fn() -> Result<Project>) -> Self {
+        Self {
+            key,
+            inspect: build,
+            configure: Box::new(move |inputs| {
+                let project = build()?;
+                if project.id() != key {
+                    return Err(Error("wrong compiled project".into()));
+                }
+                defaults(project, inputs.hashes()?)
+            }),
+            #[cfg(unix)]
+            studio: None,
+        }
+    }
+    pub fn customize(
+        mut self,
+        apply: impl FnOnce(ApplicationDefinition) -> Result<ApplicationDefinition> + 'static,
+    ) -> Self {
+        let configure = self.configure;
+        self.configure = Box::new(move |inputs| apply(configure(inputs)?));
+        self
+    }
+    pub fn server(self, server: crate::ServerSettings) -> Self {
+        self.customize(move |app| Ok(app.with_server(server)))
+    }
+    /// Resolve caller policy only on execution, after source inspection.
+    pub fn identity_with(self, policy: fn() -> Result<IdentityPolicy>) -> Self {
+        self.customize(move |app| Ok(app.with_identity(policy()?)))
+    }
+    /// Resolve the same application settings for embedded hosts as for launch.
+    pub fn application_definition(self, inputs: BuildInputs) -> Result<ApplicationDefinition> {
+        (self.configure)(inputs)
+    }
+    pub fn identity(self, policy: IdentityPolicy) -> Self {
+        self.customize(move |app| Ok(app.with_identity(policy)))
+    }
+    #[cfg(unix)]
+    pub fn studio(mut self, studio: crate::bootstrap::DeveloperStudio<'static>) -> Self {
+        self.studio = Some(studio);
+        self
+    }
+    pub fn run(self, inputs: BuildInputs, args: Vec<String>) -> Result<()> {
+        inputs.command(
+            args,
+            Some(self.key),
+            self.inspect,
+            move |args, selected, _| {
+                let mut app = (self.configure)(inputs)?;
+                if let Some(target) = selected {
+                    app = app.with_workspace(crate::Workspace {
+                        project: target.binding.id.clone(),
+                        ..Default::default()
+                    });
+                }
+                #[cfg(unix)]
+                if let Some(studio) = self.studio {
+                    return app.run_with_studio(args, &ProcessEnvironment, studio);
+                }
+                app.run_with(args, &ProcessEnvironment, SettingOverrides::default())
+            },
+        )
+    }
+}
+impl Entry for ProjectSettings {
+    fn start(inputs: BuildInputs, entry: fn() -> Self) -> Result<()> {
+        entry().run(inputs, std::env::args().skip(1).collect())
+    }
+}
+
+impl BuildInputs {
+    /// Stage verified sources and storage together. Publish only after all
+    /// release migrations and optional resource bindings have succeeded.
+    pub fn install(
+        &self,
+        builder: crate::ProjectBuilder,
+        config: &mut crate::LaunchConfig,
+        table_workflow: Option<&str>,
+        release: String,
+        customize: impl FnOnce(&mut crate::LaunchConfig) -> Result<()>,
+    ) -> Result<()> {
+        let project = builder.build_verified(&self.hashes()?)?;
+        let sources = project.source_index()?;
+        let mut staged = project.bind_launch_storage(config)?;
+        if let Some(id) = table_workflow {
+            staged.runtime.ready_tables.extend(
+                sources
+                    .references
+                    .get(&format!("workflow/{id}"))
+                    .into_iter()
+                    .flatten()
+                    .filter(|id| id.starts_with("table/"))
+                    .cloned(),
+            );
+        }
+        staged.runtime.project_sources = Some(sources);
+        staged.runtime.release = release;
+        customize(&mut staged)?;
+        *config = staged;
+        Ok(())
+    }
+}
+
+fn defaults(project: Project, hashes: BTreeMap<String, String>) -> Result<ApplicationDefinition> {
+    let key = project.id().to_owned();
+    let plan = project.storage_plan();
+    let signals = project.observability();
+    let caps = project.storage_requirements();
+    let identity = if let Some(resolve) = project.identity.as_ref().and_then(|i| i.callers) {
+        resolve()?
+    } else {
+        let local = VerifiedCaller::new("local-developer")?;
+        IdentityPolicy::new()
+            .with_local_caller(local.clone())
+            .with_demo_bearer(local, SecretString::new("agent360-local-demo"))
+    };
+    let mut app = ApplicationDefinition::new(key, move |_, host| {
+        let mut config = project.bind_launch_storage(host)?;
+        config.runtime.project_sources = Some(project.compiled_sources(&hashes)?);
+        *host = config;
+        Ok(())
+    })
+    .with_identity(identity)
+    .with_observability(signals);
+    if let Some(plan) = plan {
+        app = app.with_storage_plan(plan);
+    }
+    if let Some(caps) = caps {
+        app = app.with_storage_capabilities(caps);
+    }
+    Ok(app)
 }

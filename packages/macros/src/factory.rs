@@ -88,6 +88,11 @@ pub(crate) fn expand(
     let owner = owner(&sdk);
     let method = quote::format_ident!("select_{}", kind);
     let endpoint = match kind {
+        "processor" => quote! {
+            pub fn attachment()->#sdk::Result<#sdk::authoring::AttachedProcessor>{
+                Ok(#sdk::authoring::AttachedProcessor::new(module_path!(),definition()?))
+            }
+        },
         "trigger" => quote! {pub const TRIGGER_ID:&str=NAME;},
         "workflow" => quote! {pub const WORKFLOW_ID:&str=NAME;},
         _ => Tokens::new(),

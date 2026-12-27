@@ -193,6 +193,7 @@ pub struct AgentContext<'a> {
     agent: &'a Agent,
     options: &'a AgentOptions,
     tools: RefCell<Vec<ToolExchange>>,
+    nested: std::cell::Cell<usize>,
     host: Option<&'a dyn StepHost>,
 }
 impl AgentContext<'_> {
@@ -214,7 +215,8 @@ impl AgentContext<'_> {
             agent,
             options,
             invocation,
-            tools: RefCell::new(vec![]),
+            tools: RefCell::new(Vec::new()),
+            nested: Default::default(),
             host: None,
         }
     }
@@ -233,10 +235,11 @@ impl AgentContext<'_> {
         report.result
     }
 }
+type AgentHandler<I, O> = dyn Fn(I, &AgentContext<'_>) -> Result<O> + Send + Sync;
 struct FunctionAgent<I, O> {
     agent: Agent,
     options: AgentOptions,
-    handler: fn(I, &AgentContext<'_>) -> Result<O>,
+    handler: Box<AgentHandler<I, O>>,
     marker: PhantomData<fn(I) -> O>,
 }
 impl<I: DeserializeOwned, O: Serialize> Executor for FunctionAgent<I, O> {
@@ -270,6 +273,7 @@ impl<I: DeserializeOwned, O: Serialize> Executor for FunctionAgent<I, O> {
             agent: &self.agent,
             options: &self.options,
             tools: RefCell::new(vec![]),
+            nested: Default::default(),
             host,
         };
         let result = (|| {
@@ -292,7 +296,7 @@ impl<I: DeserializeOwned, O: Serialize> Executor for FunctionAgent<I, O> {
 pub fn function_agent<I, O>(
     metadata: ComponentMetadata,
     options: AgentOptions,
-    handler: fn(I, &AgentContext<'_>) -> Result<O>,
+    handler: impl Fn(I, &AgentContext<'_>) -> Result<O> + Send + Sync + 'static,
 ) -> AgentRegistration<'static>
 where
     I: DeserializeOwned + 'static,
@@ -309,7 +313,7 @@ where
         executor: Box::new(FunctionAgent {
             agent,
             options,
-            handler,
+            handler: Box::new(handler),
             marker: PhantomData,
         }),
     }
@@ -385,6 +389,18 @@ impl AgentUse<'_> {
             .authorize_batch(vec![request.clone()])?
             .pop()
             .ok_or_else(|| Error("missing handler use".into()))?;
+        let limits = ctx.agent.policy.execution.limits;
+        let total = count + 1 + ctx.nested.get() + call.nested_calls();
+        if total
+            > limits
+                .max_tool_calls
+                .unwrap_or(32)
+                .min(32)
+                .min(limits.max_calls.unwrap_or(32))
+        {
+            return Err(Error("tool budget exceeded".into()));
+        }
+        ctx.nested.set(ctx.nested.get() + call.nested_calls());
         let receipt = crate::ToolRegistry::invoke_in(call, ctx.host)?;
         ctx.tools.borrow_mut().push(ToolExchange {
             call_id: request.id,

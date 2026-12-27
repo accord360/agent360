@@ -1,7 +1,6 @@
 use std::process::Command;
-#[test]
 fn terminal_progress_uses_stderr_and_keeps_the_answer_on_stdout() {
-    let result = Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
+    let result = fixture()
         .args([
             "start-cli",
             "agent",
@@ -26,12 +25,11 @@ fn terminal_progress_uses_stderr_and_keeps_the_answer_on_stdout() {
     assert!(!status.contains("\x1b[")); // Redirected stderr is plain text.
 }
 
-#[test]
 fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
     let path =
         std::env::temp_dir().join(format!("gtm-agents-terminal-{}.sqlite", std::process::id()));
     let invoke = |args: &[&str]| {
-        let result = Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
+        let result = fixture()
             .args(args)
             .env("AGENT360_EXAMPLE_DB", &path)
             .env("AGENT360_STUDIO_LINKED", "1")
@@ -100,7 +98,6 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
     std::fs::remove_file(path).unwrap();
 }
 
-#[test]
 fn gemini_mode_preflights_credentials_and_lists_agents_without_model_calls() {
     let command = || {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_gtm-agents"));
@@ -113,8 +110,24 @@ fn gemini_mode_preflights_credentials_and_lists_agents_without_model_calls() {
     };
     let missing = command().env_remove("GEMINI_API_KEY").output().unwrap();
     assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("GEMINI_API_KEY"));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Export GEMINI_API_KEY"));
+    for value in ["", "   "] {
+        let blank = command()
+            .env_remove("AGENT360_EXAMPLE_MODEL_PROVIDER")
+            .env("GEMINI_API_KEY", value)
+            .output()
+            .unwrap();
+        assert!(!blank.status.success());
+        assert!(String::from_utf8_lossy(&blank.stderr).contains("GEMINI_API_KEY"));
+    }
+    let fixture = command()
+        .env("AGENT360_EXAMPLE_MODEL_PROVIDER", "fixture")
+        .output()
+        .unwrap();
+    assert!(!fixture.status.success());
+    assert!(String::from_utf8_lossy(&fixture.stderr).contains("cargo test -p agent360-gtm-agents"));
     let valid = command()
+        .env_remove("AGENT360_EXAMPLE_MODEL_PROVIDER")
         .env("GEMINI_API_KEY", "offline-fixture-key")
         .output()
         .unwrap();
@@ -134,11 +147,10 @@ fn gemini_mode_preflights_credentials_and_lists_agents_without_model_calls() {
     assert!(!String::from_utf8_lossy(&invalid.stderr).contains("offline-fixture-key"));
 }
 
-#[test]
 fn grouped_cli_json_and_legacy_commands_share_a_store() {
     let path = std::env::temp_dir().join(format!("gtm-groups-{}.sqlite", std::process::id()));
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
+        fixture()
             .env_clear()
             .env("AGENT360_EXAMPLE_MODEL_PROVIDER", "fixture")
             .env("AGENT360_EXAMPLE_DB", &path)
@@ -219,7 +231,6 @@ fn grouped_cli_json_and_legacy_commands_share_a_store() {
     std::fs::remove_file(path).unwrap();
 }
 
-#[test]
 fn inspect_sources_exposes_contracts_without_runtime_data() {
     let run = Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
         .arg("inspect-sources")
@@ -286,7 +297,6 @@ fn inspect_sources_exposes_contracts_without_runtime_data() {
     assert!(entries["table/leads"]["schema"]["properties"]["id"].is_object());
 }
 
-#[test]
 fn monorepo_cli_checks_compiled_project_and_partitions_same_run_ids() {
     use std::fs;
     let root = std::env::temp_dir().join(format!("gtm-projects-{}", std::process::id()));
@@ -308,7 +318,7 @@ fn monorepo_cli_checks_compiled_project_and_partitions_same_run_ids() {
     }
     fs::write(root.join("agent360.workspace.toml"), manifest).unwrap();
     let source = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
+        fixture()
             .env_clear()
             .current_dir(&root)
             .env("AGENT360_WORKSPACE_ROOT", &root)
@@ -353,7 +363,7 @@ fn monorepo_cli_checks_compiled_project_and_partitions_same_run_ids() {
     );
     assert!(!shared.exists());
     let invoke = |id: Option<&str>, args: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gtm-agents"));
+        let mut cmd = fixture();
         cmd.env_clear()
             .current_dir(&root)
             .env("AGENT360_WORKSPACE_ROOT", &root)
@@ -394,4 +404,59 @@ fn monorepo_cli_checks_compiled_project_and_partitions_same_run_ids() {
     );
     assert!(invoke(Some("gtm"), &["inspect", "same"]).status.success());
     fs::remove_dir_all(root).unwrap();
+}
+
+// The ordinary unit-test target runs component tests. Here we need only
+// the same project constructor and its test model implementations.
+#[allow(dead_code, unused_imports)]
+mod agent360_src {
+    include!(concat!(env!("OUT_DIR"), "/agent360_modules.rs"));
+}
+fn fixture() -> Command {
+    let mut cmd = Command::new(std::env::current_exe().unwrap());
+    cmd.arg("--fixture");
+    cmd
+}
+fn main() -> agent360_sdk::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let first = args.next();
+    if first.as_deref() == Some("--fixture") {
+        return agent360_src::project::project().run(agent360_sdk::build_inputs!(), args.collect());
+    }
+    let tests: &[(&str, fn())] = &[
+        (
+            "terminal_progress_uses_stderr_and_keeps_the_answer_on_stdout",
+            terminal_progress_uses_stderr_and_keeps_the_answer_on_stdout,
+        ),
+        (
+            "terminal_lists_invokes_dispatches_and_reopens_recorded_runs",
+            terminal_lists_invokes_dispatches_and_reopens_recorded_runs,
+        ),
+        (
+            "gemini_mode_preflights_credentials_and_lists_agents_without_model_calls",
+            gemini_mode_preflights_credentials_and_lists_agents_without_model_calls,
+        ),
+        (
+            "grouped_cli_json_and_legacy_commands_share_a_store",
+            grouped_cli_json_and_legacy_commands_share_a_store,
+        ),
+        (
+            "inspect_sources_exposes_contracts_without_runtime_data",
+            inspect_sources_exposes_contracts_without_runtime_data,
+        ),
+        (
+            "monorepo_cli_checks_compiled_project_and_partitions_same_run_ids",
+            monorepo_cli_checks_compiled_project_and_partitions_same_run_ids,
+        ),
+    ];
+    for (name, test) in tests {
+        if first
+            .as_deref()
+            .is_none_or(|filter| filter.starts_with('-') || name.contains(filter))
+        {
+            println!("testing {name}");
+            test();
+        }
+    }
+    Ok(())
 }

@@ -36,7 +36,7 @@ bootstrap package. Applications normally use:
 agent360_sdk::launch!();
 ```
 
-The [GTM agents example](../apps/examples/gtm-agents/src/deployment/mod.rs) shows a
+The [GTM agents example](../apps/examples/gtm-agents/src/agent360_src/project.rs) shows a
 central declaration with modular function handlers. [AUTHORING.md](AUTHORING.md)
 documents attributes and explicit execution choices.
 

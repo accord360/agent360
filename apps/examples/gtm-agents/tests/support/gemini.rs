@@ -24,9 +24,14 @@ fn both_live_agents_use_gemini_flash_lite_with_bounded_low_cost_options() -> Res
             .iter()
             .all(|(_, p)| p.descriptor().id == "gemini")
     );
+    assert_eq!(config.runtime.release, "gtm-agents-gemini-v5");
+    assert!(config.recovery.is_empty());
+    assert!(config.retired_generation.is_empty());
+    assert!(config.runtime.selected.prior_tools.is_empty());
+    assert_eq!(config.generation_only.len(), 2);
     for registration in &config.agents {
         let agent = registration.agent();
-        assert_eq!(agent.model, "gemini-3.1-flash-lite");
+        assert_eq!(agent.model, "gemini-3.5-flash-lite");
         assert_eq!(agent.max_model_calls, 4);
         assert_eq!(
             agent
@@ -37,13 +42,9 @@ fn both_live_agents_use_gemini_flash_lite_with_bounded_low_cost_options() -> Res
                 .values()
                 .map(|b| b.model.clone())
                 .collect::<std::collections::BTreeSet<_>>(),
-            [
-                "gemini-3.1-flash-lite",
-                "gemini-3.5-flash-lite",
-                "gemini-3.6-flash"
-            ]
-            .map(String::from)
-            .into()
+            ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
+                .map(String::from)
+                .into()
         );
         assert_eq!(agent.model_options.max_output_tokens, Some(1024));
         assert_eq!(
@@ -55,7 +56,7 @@ fn both_live_agents_use_gemini_flash_lite_with_bounded_low_cost_options() -> Res
     config.runtime.linked_sources = true;
     let app = agent360_sdk::Application::from_config(config)?;
     for key in ["gtm", "hr"] {
-        assert_eq!(app.studio_models(key).len(), 3);
+        assert_eq!(app.studio_models(key).len(), 2);
         for item in app.model_profiles(key)["eligible"].as_array().unwrap() {
             assert_eq!(item["calls"], 4);
             assert_eq!(item["max_output_tokens"], 1024);
@@ -117,8 +118,8 @@ fn profile_inputs_are_explicit_and_cannot_enable_other_deployments() -> Result<(
     assert!(normal.startup_storage(true)?.require_durable);
     assert!(normal.build().is_err());
     assert!(inventory()?.bind_deployment(&"foreign").is_err());
-    let project = project(&ModelBinding::Fixture, true)?;
-    for (key, profile) in [("gtm", "gtm-model"), ("hr", "hr-model")] {
+    let project = inspect_project(&ModelBinding::Fixture, true)?;
+    for key in ["gtm", "hr"] {
         let selected = project.agent(key)?;
         let agent = selected.definition();
         assert_eq!(agent.model, format!("fixture/{key}"));
@@ -129,14 +130,13 @@ fn profile_inputs_are_explicit_and_cannot_enable_other_deployments() -> Result<(
         assert_eq!(
             index.references[&format!("model/{key}")],
             [
-                format!("model-choice/{profile}"),
-                "model-choice/flash-lite".into(),
+                "model-choice/flash-lite".to_string(),
                 "model-choice/flash".into()
             ]
         );
         assert_eq!(
-            index.components[&format!("model-choice/{profile}")],
-            [format!("src/agent360_src/model_profiles/{key}_model.rs")]
+            index.components["model-choice/flash-lite"],
+            ["src/agent360_src/model_profiles/flash_lite.rs"]
         );
     }
     Ok(())

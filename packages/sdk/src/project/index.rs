@@ -181,11 +181,20 @@ impl Project {
                         agent.prompt,
                         Some(SourceWriter::Markdown),
                     );
+                    if agent.network {
+                        let model = &self.declarations[&format!("model-choice/{}", agent.model)];
+                        owner(
+                            &mut index,
+                            &format!("provider/network-{id}"),
+                            model.source,
+                            Some(SourceWriter::Rust),
+                        );
+                    }
                     if agent.test_model {
                         let model = &self.declarations[&format!("model-choice/{}", agent.model)];
                         owner(
                             &mut index,
-                            &format!("provider/{}", agent.model),
+                            &format!("provider/{}", self.studio_provider_key(id, agent)),
                             model.source,
                             Some(SourceWriter::Rust),
                         );

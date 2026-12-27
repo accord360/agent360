@@ -120,9 +120,7 @@ println!("{}", response.final_text()?);
 For the other adapters, use `AnthropicProvider::new(key)` or
 `GeminiProvider::new(key)` and a compatible model ID. Environment loading is the
 host's choice: commonly `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`. The adapters never
-scan the environment or load dotenv themselves. Direct Cargo examples remain deterministic
-and credential-free by default; the GTM Compose API selects Gemini Flash-Lite
-and requires a key. Choosing a real adapter sends billable requests.
+scan the environment or load dotenv themselves. The SDK starter remains credential-free. GTM and HR use Gemini Flash-Lite in both Cargo and Compose. Export `GEMINI_API_KEY` before startup. Simulated GTM responses are compiled only for tests. Choosing a real adapter sends billable requests.
 
 `Arc<dyn ModelProvider>` works with bulk application registration or
 `register_owned_agent`; borrowed providers work with `register_agent`. Agent
@@ -377,12 +375,10 @@ Official protocol and inference references consulted:
 ## Runnable low-cost Gemini path
 
 The [GTM/HR application](../apps/examples/gtm-agents/README.md#low-cost-gemini-configuration)
-uses Gemini in its Compose API configuration. Default real model:
-`gemini-3.1-flash-lite`, minimal thinking, 1024 output tokens per completion and
-four model calls per invocation. Direct Cargo runs select it with
-`AGENT360_EXAMPLE_MODEL_PROVIDER=gemini` and `GEMINI_API_KEY`; override its model
-with `AGENT360_EXAMPLE_MODEL`. Fixture mode remains available and is the direct
-Cargo default. The Echo demo does not use Gemini credentials.
+uses Gemini for Cargo and Compose. The default model is
+`gemini-3.5-flash-lite`, minimal thinking, 1024 output tokens per completion and
+four model calls per invocation. Export `GEMINI_API_KEY` and optionally override the model
+with `AGENT360_EXAMPLE_MODEL`. Only tests can select simulated GTM responses. The Echo demo does not use Gemini credentials.
 
 ## Visible activity during chat
 

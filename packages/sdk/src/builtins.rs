@@ -332,34 +332,37 @@ pub fn mounted_file(
         fields,
         Arc::new(move |ctx, v| {
             let (l, s, key) = resolve(ctx)?;
-            if s.run != ctx.run_id || s.subject != ctx.caller || !l.file_tools(&s)?.contains(&op) {
+            if s.run != ctx.run_id || s.subject != ctx.caller {
+                return Err(denied());
+            }
+            let workspace = l.workspace(&s)?;
+            let fs = workspace.filesystem();
+            if !fs.tools()?.contains(&op) {
                 return Err(denied());
             }
             let path = v["path"].as_str().ok_or_else(denied)?;
             match op {
-                Files::List => Ok(json!(l.list(&s, path)?)),
+                Files::List => Ok(json!(fs.read_dir(path)?)),
                 Files::Read => {
-                    let f = l.read(&s, path)?;
+                    let f = fs.read_file(path)?;
                     if f.data.len() > 65536 {
                         return Err(denied());
                     }
                     Ok(json!(String::from_utf8(f.data).map_err(|_| denied())?))
                 }
                 Files::Delete | Files::ProposeWrite => {
-                    let data = if op == Files::Delete {
-                        None
+                    let patch = if op == Files::Delete {
+                        fs.propose_delete(&key, path)?
                     } else {
                         let text = v["text"].as_str().ok_or_else(denied)?;
                         if text.len() > 65536 {
                             return Err(denied());
                         }
-                        Some(text.as_bytes().to_vec())
-                    };
-                    let patch = l
-                        .propose(&s, &key, path, data)?
-                        .review(|p| review(ctx, p))?;
+                        fs.propose_write(&key, path, text.as_bytes().to_vec())?
+                    }
+                    .review(|p| review(ctx, p))?;
                     ctx.check_control()?;
-                    Ok(json!({"receipt":l.apply(&s,&patch)?}))
+                    Ok(json!({"receipt":fs.apply(&patch)?}))
                 }
             }
         }),

@@ -1,4 +1,4 @@
-use crate::deployment::constants::{GTM, HR};
+use crate::agent360_src::settings::constants::{GTM, HR};
 use agent360_sdk::{AgentSettings, Result, project_source};
 
 pub(crate) fn defaults() -> Result<AgentSettings> {

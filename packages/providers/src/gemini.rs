@@ -36,7 +36,19 @@ impl ModelProvider for GeminiProvider {
         reasoning::capabilities("gemini", model)
     }
     fn capabilities(&self, model: &str) -> ModelCapabilities {
-        crate::common::capabilities(self.descriptor(), model)
+        let mut caps = crate::common::capabilities(self.descriptor(), model);
+        if model == "gemini-3.5-flash-lite" {
+            caps.structured_output = ModelSupport::Tested(ModelEvidence {
+                adapter: "gemini",
+                version: env!("CARGO_PKG_VERSION"),
+                model: "gemini-3.5-flash-lite",
+                operation: ModelOperation::StructuredOutput,
+                suite: "protocol::gemini_typed_output",
+                environment: EvidenceEnvironment::Offline,
+                passed: true,
+            });
+        }
+        caps
     }
     fn validate_options(
         &self,
@@ -149,6 +161,10 @@ impl ModelProvider for GeminiProvider {
         }
         let o = &r.options;
         let mut config = json!({"candidateCount":1});
+        if let Some(schema) = r.extensions.get("output_schema") {
+            config["responseMimeType"] = json!("application/json");
+            config["responseJsonSchema"] = schema.clone();
+        }
         if let Some(n) = o.max_output_tokens {
             config["maxOutputTokens"] = json!(n);
         }

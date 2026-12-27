@@ -1,7 +1,7 @@
 //! Opt-in qualification report. Only an explicit root workflow can record a report.
 use crate::{
+    agent360_src::settings::constants::{APPLICATION_KEY, DEMO_OWNER, QUALIFY_LEAD},
     agent360_src::{
-        sandboxes::report_builder,
         tables::{
             lead_qualifications::{self, Assessment},
             leads::{self, Lead},
@@ -9,7 +9,6 @@ use crate::{
         tools::qualify_lead::LeadInput,
         workspaces::lead_reports,
     },
-    deployment::constants::{APPLICATION_KEY, DEMO_OWNER, QUALIFY_LEAD},
 };
 use agent360_sdk::{
     ComponentCall, Effect, Error, Graph, Invocation, ProjectBindings, Result, SandboxHandle,
@@ -256,11 +255,10 @@ fn workflow(bindings: &mut ProjectBindings<'_>) -> Result<Graph> {
     bound_workflow(bindings, None)
 }
 /// Disabled unless the deployment explicitly opts into this report.
-pub(crate) const ENABLE_QUALIFICATION_REPORT: bool = false;
 #[agent360_sdk::workflow(name = ID)]
 pub(crate) fn lead_qualification_report() -> agent360_sdk::Workflow<Request, Value> {
     agent360_sdk::Workflow::optional(
-        "Inactive report workflow. Enable in workflows/lead_qualification_report.rs and regenerate the index.",
+        "Inactive report workflow. Enable in project.rs and regenerate the index.",
         bound_workflow,
     )
 }
@@ -271,7 +269,7 @@ fn bound_workflow(
     let workspace = bindings.report_workspace(lead_reports::ID)?;
     let leads = bindings.table(leads::ID)?;
     let assessments = bindings.table(lead_qualifications::ID)?;
-    let renderer = bindings.renderer_for("render-report",report_builder::ID, &workspace)?;
+    let renderer = bindings.renderer_for("render-report", lead_reports::RENDERER, &workspace)?;
     let rows = if let Some(runtime) = &resources {
         let pair = runtime.data.bind(leads, assessments)?;
         let pair = Arc::new(pair);
@@ -342,9 +340,9 @@ fn bound_workflow(
 
 #[cfg(test)]
 mod tests {
-    use agent360_sdk::ModelBinding;
     use super::*;
-    use crate::{deployment::declare};
+    use crate::agent360_src::integrations::inspection::declare;
+    use agent360_sdk::ModelBinding;
     use agent360_sdk::{Host, MemoryRunStore, Project, ProjectSource, RunStatus, VerifiedCaller};
     use std::sync::atomic::Ordering;
 
@@ -365,8 +363,12 @@ mod tests {
                 .in_workspace(&workspace, APPLICATION_KEY)?;
             let bound = Resources::deployed(&services, &workspace, &image, attempt == 0)?;
             let probe = bound.probe.clone();
-            let project =
-                crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(bound))?;
+            let project = crate::agent360_src::integrations::inspection::declare_bound(
+                &ModelBinding::Fixture,
+                false,
+                true,
+                Some(bound),
+            )?;
             let mut config = project.launch_config(services.run_store)?;
             config.conversation_store = services.conversation_store;
             config.memory_store = services.memory_store;
@@ -429,15 +431,24 @@ mod tests {
     fn offline() -> Result<Project> {
         let services = StorageServices::shared(Arc::new(MemoryRunStore::default()), false);
         let resources = Resources::bind(&services, &Workspace::default(), Renderer::Fixture, true)?;
-        crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(resources))
+        crate::agent360_src::integrations::inspection::declare_bound(
+            &ModelBinding::Fixture,
+            false,
+            true,
+            Some(resources),
+        )
     }
     fn fixture() -> Result<(Host<Arc<MemoryRunStore>>, Arc<Reports>, Invocation)> {
         let store = Arc::new(MemoryRunStore::default());
         let services = StorageServices::shared(store.clone(), false);
         let resources = Resources::bind(&services, &Workspace::default(), Renderer::Fixture, true)?;
         let probe = resources.probe.clone();
-        let project =
-            crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(resources))?;
+        let project = crate::agent360_src::integrations::inspection::declare_bound(
+            &ModelBinding::Fixture,
+            false,
+            true,
+            Some(resources),
+        )?;
         let host = Host::from_config(project.config(store)?)?;
         let app = host.application();
         let reports = probe.get().unwrap().clone();
@@ -560,14 +571,21 @@ mod tests {
         let app = host.application();
         let index = enabled.source_index()?;
         let manifest = app.validate_project_sources(&index)?;
-        let step=format!("step/{}",json!([ID,"render-report"]));
-        let ws=&manifest.entries["workspace/lead-reports"];
-        let fields=&ws.schema["properties"];
-        assert_eq!(fields["consumers"]["const"][&key][0]["step"],"render-report");
-        assert_eq!(fields["max_input_bytes"]["const"],512);
-        assert_eq!(fields["max_output_bytes"]["const"],1024);
-        assert!(manifest.entries[&step].dependencies.contains("sandbox/report-builder"));
-        for other in ["agent/gtm","agent/hr"]{
+        let step = format!("step/{}", json!([ID, "render-report"]));
+        let ws = &manifest.entries["workspace/lead-reports"];
+        let fields = &ws.schema["properties"];
+        assert_eq!(
+            fields["consumers"]["const"][&key][0]["step"],
+            "render-report"
+        );
+        assert_eq!(fields["max_input_bytes"]["const"], 512);
+        assert_eq!(fields["max_output_bytes"]["const"], 1024);
+        assert!(
+            manifest.entries[&step]
+                .dependencies
+                .contains("sandbox/report-builder")
+        );
+        for other in ["agent/gtm", "agent/hr"] {
             assert!(fields["consumers"]["const"].get(other).is_none());
         }
         let links = &manifest.entries[&key].dependencies;
@@ -616,7 +634,8 @@ mod tests {
     fn reporting_requires_real_matching_declarations() {
         const FILE: ProjectSource = ProjectSource::new("src/agent360_src/project.rs", "fixture");
         let base = || Project::builder(APPLICATION_KEY, FILE).resource_workflow(workflow, FILE);
-        let workspace = || base().mounted_workspace(lead_reports::ID,lead_reports::lead_reports().unwrap(), FILE);
+        let workspace =
+            || base().mounted_workspace(lead_reports::ID, lead_reports::files().unwrap(), FILE);
         let tables = || {
             workspace()
                 .table(leads::leads().named(leads::ID), FILE)
@@ -641,11 +660,13 @@ mod tests {
             ),
             (tables(), "sandbox/report-builder"),
             (
-                tables().execution_sandbox(report_builder::ID,{
-                    let mut configured=report_builder::report_builder().unwrap();
-                    configured.0.isolated=false;
-                    configured
-                },
+                tables().execution_sandbox(
+                    lead_reports::RENDERER,
+                    {
+                        let mut configured = lead_reports::configured_renderer().unwrap();
+                        configured.0.isolated = false;
+                        configured
+                    },
                     FILE,
                 ),
                 "unsupported or incompatible",
@@ -682,8 +703,12 @@ mod tests {
                 }),
             )?;
             let probe = resources.probe.clone();
-            let project =
-                crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(resources))?;
+            let project = crate::agent360_src::integrations::inspection::declare_bound(
+                &ModelBinding::Fixture,
+                false,
+                true,
+                Some(resources),
+            )?;
             let mut cfg = project.config(store.clone())?;
             let mut sources = project.source_index()?;
             if let Some(key) = change {
@@ -870,10 +895,10 @@ mod tests {
         ] {
             let reply = app.dispatch(
                 agent360_sdk::IncomingEvent {
-                    trigger: crate::deployment::constants::USER_MESSAGE.into(),
+                    trigger: crate::agent360_src::settings::constants::USER_MESSAGE.into(),
                     event_id: format!("chat-{agent}"),
                     target: Some(agent.into()),
-                    surface: Some(crate::deployment::constants::WEB.into()),
+                    surface: Some(crate::agent360_src::settings::constants::WEB.into()),
                     thread: Some("synthetic".into()),
                     conversation: None,
                     payload: json!(query),

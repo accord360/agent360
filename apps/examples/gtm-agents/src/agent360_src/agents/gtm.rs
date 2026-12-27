@@ -1,31 +1,52 @@
-use crate::agent360_src::processors::verified_follow_up;
-use crate::agent360_src::tools::qualify_lead::Qualification;
-use crate::{agent360_src::settings::agents::defaults, deployment::constants::*};
+use crate::agent360_src::integrations::drafts::count_draft;
+use crate::agent360_src::memory::gtm_memory::gtm_memory;
+use crate::agent360_src::processors::{lead_qualification::lead_qualification, verified_follow_up};
+use crate::agent360_src::tools::qualify_lead::{LeadInput, Qualification, qualify_lead};
+use crate::agent360_src::workspaces::draft_files::{COUNT, DRAFT_FILES, DRAFT_MOUNT};
+use crate::{agent360_src::settings::agents::defaults, agent360_src::settings::constants::*};
+use agent360_sdk::mounted::Files;
 use agent360_sdk::{AgentContext, AgentRequest};
 use agent360_sdk::{LlmAgent, Result, project_source};
 
 #[agent360_sdk::agent(name = GTM)]
 pub(crate) fn gtm() -> Result<LlmAgent> {
-    Ok(LlmAgent::new("GTM Bot")
+    let agent = LlmAgent::new("GTM Bot")
         .instructions(project_source!("agents/prompts/gtm.md"))
-        .model_profile(GTM_MODEL)
-        .approve_profile("flash-lite")
+        .model_profile("flash-lite")
         .approve_profile("flash")
         .settings(defaults()?)
         .test_model()
-        .memory("gtm-memory")
+        .bind_memory(gtm_memory::definition()?)
         .channels([WEB, SLACK])
         .description("Qualifies leads and recommends a sales follow-up.")
-        .tool(QUALIFY_LEAD)
-        .processor("lead-qualification")
+        .tools([qualify_lead::attachment()])
+        .processors([lead_qualification::attachment()?])
         .continuation(
             "verified-follow-up",
             project_source!("processors/verified_follow_up.rs"),
             QUALIFY_LEAD,
         )
         .uses("policy", "replies")
-        .handle(|message, ctx| respond(ctx.request(message)?, ctx))
-        .on_message(GTM_FLOW))
+        .workspace(DRAFT_FILES, |r| {
+            r.mount(DRAFT_MOUNT)
+                .files([Files::Read, Files::ProposeWrite])
+                .command(COUNT)
+        })
+        .workspace_command(
+            "/word-count ",
+            |draft, ctx, workspace| {
+                ctx.invocation.check_control()?;
+                count_draft(&draft, workspace.filesystem(), workspace.sandbox()?)
+            },
+            |message, ctx| respond(ctx.request(message)?, ctx),
+        )
+        .on_message(GTM_FLOW);
+    #[cfg(feature = "code-mode")]
+    let agent = agent.tools([
+        agent360_sdk::CodeMode::new("qualify_batch", [QUALIFY_LEAD], 8)?
+            .attachment(project_source!("agents/gtm.rs")),
+    ]);
+    Ok(agent)
 }
 
 fn respond(request: AgentRequest<Qualification>, context: &AgentContext<'_>) -> Result<String> {
@@ -38,6 +59,47 @@ fn respond(request: AgentRequest<Qualification>, context: &AgentContext<'_>) -> 
         }
         AgentRequest::Message(text) => text,
     };
+    if let Some(raw) = input.strip_prefix("/qualify-json ") {
+        let lead: LeadInput = serde_json::from_str(raw).map_err(|_| {
+            agent360_sdk::Error(
+                "Expected one lead with company, seats and monthly_budget_usd".into(),
+            )
+        })?;
+        let result: Qualification = context.project().tool(QUALIFY_LEAD)?.call(lead)?;
+        return serde_json::to_string(&result)
+            .map_err(|_| agent360_sdk::Error("invalid qualification".into()));
+    }
+    #[cfg(feature = "code-mode")]
+    if let Some(raw) = input.strip_prefix("/qualify-batch ") {
+        let invalid = || agent360_sdk::Error("Expected one to eight complete leads".into());
+        if raw.len() > 8192 {
+            return Err(invalid());
+        }
+        let leads: Vec<LeadInput> = serde_json::from_str(raw).map_err(|_| invalid())?;
+        if !(1..=8).contains(&leads.len())
+            || leads
+                .iter()
+                .any(|lead| lead.company.trim().is_empty() || lead.seats == 0)
+        {
+            return Err(invalid());
+        }
+        let mut code = String::new();
+        let mut names = Vec::new();
+        for (i, lead) in leads.iter().enumerate() {
+            let name = format!("lead{i}");
+            let args = serde_json::to_string(lead).map_err(|_| invalid())?;
+            code.push_str(&format!(
+                "const {name} = await tools.{QUALIFY_LEAD}({args});"
+            ));
+            names.push(name);
+        }
+        code.push_str(&format!("return [{}];", names.join(",")));
+        let results: Vec<Qualification> = context
+            .project()
+            .tool("qualify_batch")?
+            .call(serde_json::json!({"code":code}))?;
+        return serde_json::to_string(&results).map_err(|_| invalid());
+    }
     if let Some(answer) = verified_follow_up::answer(&input, context.invocation) {
         context.invocation.check_control()?;
         return agent360_sdk::observe(agent360_sdk::telemetry::operation::POLICY, || Ok(answer));
@@ -48,8 +110,29 @@ fn respond(request: AgentRequest<Qualification>, context: &AgentContext<'_>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deployment::project;
+    use crate::agent360_src::integrations::inspection::project;
     use agent360_sdk::ModelBinding;
+    #[test]
+    fn typed_qualification_and_batch_scope() -> Result<()> {
+        use agent360_sdk::Executor;
+        let p = project(&ModelBinding::Fixture, false)?;
+        let host = p.host()?;
+        let agent = p.agent(GTM)?.bind(host.application())?;
+        let lead = serde_json::json!({"company":"Example","seats":12,"monthly_budget_usd":400});
+        let answer = agent.execute(&format!("/qualify-json {lead}"))?;
+        let typed: Qualification = serde_json::from_str(&answer).unwrap();
+        assert_eq!(typed.estimated_monthly_usd, 300);
+        assert_eq!(p.tool("qualify_batch").is_ok(), cfg!(feature = "code-mode"));
+        #[cfg(feature = "code-mode")]
+        {
+            let answer = agent.execute(&format!("/qualify-batch [{lead},{lead}]"))?;
+            let results: Vec<Qualification> = serde_json::from_str(&answer).unwrap();
+            assert_eq!(results.len(), 2);
+            assert!(results.iter().all(|q| q.qualified));
+            assert!(agent.execute("/qualify-batch [{}]").is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn gtm_owns_prompt_memory_and_channels() -> Result<()> {
         let p = project(&ModelBinding::Fixture, false)?;

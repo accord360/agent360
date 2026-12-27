@@ -38,7 +38,7 @@ pub(crate) fn qualification() -> agent360_sdk::playground::Scenario {
         first: "Qualify Northwind Demo for 12 seats at USD 600 monthly.".into(),
         follow_up: "What is the next step?".into(),
         instruction: "Reuse the verified seat count".into(),
-        tool: crate::deployment::constants::QUALIFY_LEAD.into(),
+        tool: crate::agent360_src::settings::constants::QUALIFY_LEAD.into(),
         arguments: serde_json::json!({"company":"Northwind Demo","seats":12,"monthly_budget_usd":600}),
         result: serde_json::json!({"company":"Northwind Demo","seats":12,"monthly_budget_usd":600,"qualified":true}),
         initial: "Northwind Demo qualifies in this fixture. 12 seats · USD 600 monthly.".into(),

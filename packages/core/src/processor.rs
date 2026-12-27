@@ -21,6 +21,8 @@ pub struct Frame<'a> {
 }
 
 pub enum ProcessorDecision {
+    /// Replace only textual content. Revalidation follows the full pipeline.
+    ReplaceText(String),
     Allow,
     Deny,
     /// JSON pointers relative to the frame value. The empty pointer masks the entire value.
@@ -50,6 +52,10 @@ impl Processors {
     pub fn push(&mut self, processor: impl Processor + 'static) {
         self.0.push(Arc::new(processor));
     }
+    pub fn prepend(&mut self, mut earlier: Self) {
+        earlier.0.append(&mut self.0);
+        *self = earlier;
+    }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -75,6 +81,12 @@ impl Processors {
             let decision = processor.apply(stage, Frame { value, model, tool });
             context.check_control()?;
             match decision {
+                ProcessorDecision::ReplaceText(text) => {
+                    if !value.is_string() {
+                        return Err(deny());
+                    }
+                    *value = Value::String(text)
+                }
                 ProcessorDecision::Allow => {}
                 ProcessorDecision::Deny => return Err(deny()),
                 ProcessorDecision::Redact(paths) => {

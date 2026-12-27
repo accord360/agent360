@@ -435,6 +435,15 @@ pub enum AgentInput {
     Structured(serde_json::Value),
 }
 impl<S: RunStore> ComponentHandle<'_, '_, S> {
+    pub fn generate(&self, input: impl Into<String>) -> Result<String> {
+        self.request(AgentInput::Text(input.into()))
+    }
+    pub fn generate_object<O: serde::de::DeserializeOwned + schemars::JsonSchema + 'static>(
+        &self,
+        input: impl Into<String>,
+    ) -> Result<O> {
+        self.request(AgentInput::Text(input.into()))
+    }
     pub fn request<O: serde::de::DeserializeOwned + schemars::JsonSchema + 'static>(
         &self,
         input: AgentInput,

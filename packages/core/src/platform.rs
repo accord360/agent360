@@ -93,6 +93,19 @@ impl ModelAttempt {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Invocation {
+    /// Host-only scheduler handoff, consumed by the first checkpoint CAS.
+    #[serde(skip)]
+    pub checkpoint_fence: Option<(String, u64)>,
+    /// A routing parent can only reduce the selected specialist's call budget.
+    #[serde(skip)]
+    pub network_limits: crate::TurnLimits,
+    /// The host wrapped this agent input with selected history and memory.
+    /// Never treat user-supplied JSON as a host envelope.
+    #[serde(skip)]
+    pub selected_context_envelope: bool,
+    /// Host-local handoff for guarded conversation writes. Never recover from user data.
+    #[serde(skip)]
+    pub accepted_input: Option<Arc<std::sync::OnceLock<String>>>,
     /// Host-only, single-use evidence. Never rehydrate it from input or history.
     #[serde(skip)]
     pub review_evidence: Option<Arc<dyn std::any::Any + Send + Sync>>,
@@ -103,6 +116,10 @@ pub struct Invocation {
     pub placement_path: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_revision: Option<String>,
+    #[serde(skip)]
+    pub waiting_input: Arc<std::sync::atomic::AtomicBool>,
+    #[serde(skip)]
+    pub tool_answer: Option<Value>,
     #[serde(skip)]
     pub waiting_connection: Arc<std::sync::atomic::AtomicBool>,
     #[serde(skip)]
@@ -242,6 +259,10 @@ pub enum TaskOutcome {
     Failed { error: String, output: Value },
 }
 pub trait StepHost: Send + Sync {
+    /// Check both local and host-persisted stop requests before further work.
+    fn check_run_control(&self, ctx: &Invocation) -> Result<()> {
+        ctx.check_control()
+    }
     fn allows_fact_tool(&self, _: &Invocation, _: &str, _: &str) -> bool {
         false
     }
@@ -267,6 +288,33 @@ pub trait StepHost: Send + Sync {
     /// interrupted child cannot cause a different proposal on resume.
     fn reserve_call(&self, ctx: &Invocation, _target: &ComponentCall) -> Result<()> {
         ctx.check_control()
+    }
+    fn pin_program(&self, _: &Invocation, _: &crate::ToolRequest, _: &str) -> Result<()> {
+        Err(Error("durable program storage unavailable".into()))
+    }
+    fn tool_answer(
+        &self,
+        _ctx: &Invocation,
+        _request: &crate::ToolRequest,
+        _prompt: &str,
+        _schema: &Value,
+        _approval: bool,
+    ) -> Result<Value> {
+        Err(Error("tool input requires a durable host".into()))
+    }
+    /// Durable stores must save the retry charge atomically with the approved plan.
+    fn metered_tool_plan(
+        &self,
+        ctx: &Invocation,
+        id: &str,
+        write: Option<(&crate::ModelResponse, usize)>,
+    ) -> Result<Option<(crate::ModelResponse, usize)>> {
+        if write.is_some_and(|(_, cost)| cost != 1) {
+            return Err(Error("host cannot persist retry charges".into()));
+        }
+        Ok(self
+            .tool_plan(ctx, id, write.map(|(plan, _)| plan))?
+            .map(|plan| (plan, 1)))
     }
     fn tool_plan(
         &self,

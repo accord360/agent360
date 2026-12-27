@@ -26,14 +26,13 @@ cargo run --locked -- start-cli agents prompt reader 'double 21'  # deliberately
 ```
 
 The [project declaration](../packages/sdk/templates/src/agent360_src/project.rs)
-selects an offline profile, typed tool, two agents, a workflow and its step, and disabled local telemetry. Run `cargo test --locked --all-targets` in the generated directory to exercise the [tool](../packages/sdk/templates/src/agent360_src/tools/double.rs), [agent](../packages/sdk/templates/src/agent360_src/agents/analyst.rs), [step](../packages/sdk/templates/src/agent360_src/steps/format_total.rs), [workflow](../packages/sdk/templates/src/agent360_src/workflows/receipt.rs) and [custom host](../packages/sdk/templates/embedded.rs). Select the [observability settings](../packages/sdk/templates/src/agent360_src/observability/local.rs) by name. Change the enabled signals only in that file. Both agents receive a
-request to double 21. The analyst selects `.tool("double")` and returns 42.
+selects an offline profile, two agents, a workflow and its step, and disabled local telemetry. Run `cargo test --locked --all-targets` in the generated directory to exercise the [tool](../packages/sdk/templates/src/agent360_src/tools/double.rs), [agent](../packages/sdk/templates/src/agent360_src/agents/analyst.rs), [step](../packages/sdk/templates/src/agent360_src/steps/format_total.rs), [workflow](../packages/sdk/templates/src/agent360_src/workflows/receipt.rs) and [custom host](../packages/sdk/templates/embedded.rs). Select the [observability settings](../packages/sdk/templates/src/agent360_src/observability/local.rs) by name. Change the enabled signals only in that file. Both agents receive a
+request to double 21. The analyst selects `.tools([double::attachment()])` and returns 42.
 The reader receives the same model call and the runtime denies it. No provider
 credentials, Studio session or database server are needed.
 
 To change the example, edit the typed body of `double` and its adjacent test.
-The attribute generates an argument schema. Select `tool(double);` once and
-give the analyst its named reference. For a workflow step, follow
+The attribute generates an argument schema. Attach the declaration in the analyst factory. Only the analyst gains access. For a workflow step, follow
 `format_total(u64) -> Result<String>`. Mark isolated testing explicitly,
 select the step and place it in the receipt workflow with its effect.
 Keep the business body callable in an ordinary Rust test.
@@ -153,8 +152,8 @@ reopens a pending approval created through the original registration API.
 
 Use `ProjectBuilder::table` with a `ProjectTable<Row>` and a structural
 `JsonSchema`. Declare parent types through `belongs_to::<Parent>(id)`.
-Register a `RuntimeWorkspace` and `Sandbox` with `.workspace` and
-`.sandbox`. A `.resource_workflow` factory receives `ProjectBindings` at
+Define mounts and optional execution together with
+`WorkspaceDefinition::new(files).sandbox(id, policy)`. A `.resource_workflow` factory receives `ProjectBindings` at
 build time and resolves typed handles in any declaration order. Resolution
 records dependencies for Studio and rejects missing or incompatible resources.
 Factories should only construct graphs. Perform authorization and work in
@@ -314,13 +313,13 @@ stable for approval and recovery. An agent without a message route gets
 the SDK's automatic local chat workflow.
 
 The [GTM entry point](../apps/examples/gtm-agents/src/main.rs) connects
-the Rust modules. The [host](../apps/examples/gtm-agents/src/deployment/mod.rs)
+the Rust modules. The [project configuration](../apps/examples/gtm-agents/src/agent360_src/project.rs)
 resolves environment settings, credentials, identity and storage adapters,
 checks the compiled mapping and attaches recovery plans. See the
 [GTM migration guide](../apps/examples/gtm-agents/README.md#migration-and-verification)
 for source generation and verification.
 
-`agent360_sdk::launch!(deployment);` invokes the SDK launcher and adapter bootstrap.
+`agent360_sdk::launch!();` invokes the SDK launcher and adapter bootstrap.
 `packages/adapters/src/bootstrap` resolves settings, storage and trusted identity,
 assembles the application and selects its CLI/API mode. There is no separate
 bootstrap package or SDK-owned bootstrap implementation. Transport lifecycle stays in `agent360-adapters`:
@@ -451,8 +450,7 @@ grants. A reusable step has one definition and separately owned placements.
 | Module or export | Identity and build result | Dependencies and consumers |
 | --- | --- | --- |
 | `agents/{gtm,hr}.rs` | `gtm`, `hr` typed message agents | Each selects its prompt, limits, model, memory and Web. GTM also selects Slack, qualification and follow-up. Their message workflows invoke them. |
-| `model_profiles/{flash_lite,flash}.rs` | `flash-lite`, `flash` | Explicit alternatives on a provider host |
-| `model_profiles/{gtm_model,hr_model}.rs` | `gtm-model`, `hr-model` model choices | Bound provider or offline fixture, one per agent |
+| `model_profiles/{flash_lite,flash}.rs` | `flash-lite`, `flash` | Shared primary profile and approved alternative |
 | `memory/{gtm_memory,hr_memory}.rs` | `gtm-memory`, `hr-memory` independent history policies | Logical primary store and verified origin, used only by the corresponding agent |
 | `storage/primary.rs` | `primary` storage factory | Authorized launcher inputs, serving runs, conversations, memory and Slack state |
 | `tools/qualify_lead.rs` | `qualify_lead` typed pure tool | GTM, lead intake and the optional report. No HR assignment |
@@ -465,7 +463,7 @@ grants. A reusable step has one definition and separately owned placements.
 | `triggers/{daily_capacity,gtm_webhook,lead_import,discount_request}.rs` | `daily-capacity` cron and `gtm-webhook`, `lead-import`, `discount-request` webhooks | Checked settings and routes to capacity plan, GTM, lead audit and discount review respectively |
 | `notifications/slack.rs` | `slack-notifications` route and `notification-test` webhook | GTM, Slack and the permitted sender. Transport stays in the host |
 | `tables/{leads,lead_qualifications}.rs` | `leads`, `lead_qualifications` row contracts | Assessments reference leads. Both feed the optional report |
-| `workspaces/lead_reports.rs`, `sandboxes/report_builder.rs` | `lead-reports` bounded mount and `report-builder` sandbox | Renderer uses the workspace. Only the report workflow requests these handles |
+| `workspaces/lead_reports.rs` | `lead-reports` bounded mount and `report-builder` sandbox | Renderer uses the workspace. Only the report workflow requests these handles |
 | `workflows/lead_qualification_report.rs` | `lead-qualification-report` opt-in graph | Authorized developer invocation using the tool, two tables, workspace and renderer |
 | SDK starter `model_profiles/offline.rs`, `tools/double.rs`, `agents/{analyst,reader}.rs` | `offline` model, `double` tool, `analyst` and `reader` agents | Both agents use the fixture model. Only the analyst has the tool. |
 
@@ -554,7 +552,7 @@ Import the named factory from its owning module. Select it once, for
 example `workflow(demo_follow_up);`. The build derives the location and
 checks references. Tool, step and channel choices live with the consuming
 agent or workflow. The four inline triggered workflows are the exception.
-For example, select `trigger(builtins::CRON);`, `trigger(daily_capacity);`
+For example, select `trigger(daily_capacity);`
 and `workflow(capacity_plan);` before declaring
 `triggered_workflow(daily_capacity => capacity_plan);`. Schedule and
 verification settings stay in the trigger. The server must still authorize
@@ -602,9 +600,8 @@ with `data_table(leads);` and `data_table(lead_qualifications);`. The selected
 backend plans. A workflow that resolves table handles activates the durable
 table plan. Listing the schemas alone opens no database and provisions nothing.
 
-`workspace(lead_reports);` sets virtual file bounds and expiry.
-`sandbox(report_builder);` selects a `Sandbox` with a one-second timeout and
-network disabled. Only the enabled report renderer gets this capability.
+The inline `lead-reports` workspace selects the file bounds, expiry and isolated
+`report-builder` renderer with a one-second timeout and no network access. Only the enabled report renderer gets this capability.
 Both resources are read-only in Studio. The starter requires none of these
 report resources. Imported aliases leave IDs and source owners unchanged.
 
@@ -639,11 +636,11 @@ substitute for a selected SDK operation. Use
 
 ### Reuse a tool or step at the consumer
 
-GTM selects `tool(qualify_lead)` once. The typed declaration marks the local
+GTM attaches `.tools([qualify_lead::attachment()])` and
+`.processors([lead_qualification::attachment()?])` directly. The typed declaration marks the local
 calculation `effect = agent360_sdk::Effect::Pure`. A new typed Tool defaults
 to reconciliation. The intake workflow binds that same implementation via
-`Callable::<LeadInput, Qualification>::tool(QUALIFY_LEAD)`. The agent lists
-`.tool(QUALIFY_LEAD)`. Neither needs a wrapper workflow.
+`Callable::<LeadInput, Qualification>::tool(QUALIFY_LEAD)`. The original tool module remains its source owner. Use the same attachment on another agent to share the definition while keeping grants separate. A handler can take a second argument of type `&agent360_sdk::Invocation` to check cancellation. The SDK excludes it from the model schema. Use `.bind_tool(Callable::<String, String>::agent("writer").as_tool("draft", "Draft text"))` to expose a child agent or substitute `workflow("review")` for a workflow.
 
 For the opposite direction, select a step body in the project. In the
 consuming agent, use a local name and a reviewed description.
@@ -686,12 +683,12 @@ retains successful receipts, retries eligible failures and requires review
 when delivery is uncertain. Call Agent only generates an answer. Select and
 place Reply separately when a conversation should receive that answer.
 
-The GTM example selects `trigger(builtins::USER_MESSAGE)` and `channel(slack)`.
+The GTM example selects `channel(slack)`. The SDK infers the message trigger type.
 Slack owns the normal message event. A custom channel can use
 `AgentChannel::slack().event(preset)` with a Slack-compatible contract.
 The agent chooses its channels and workflow. The host must still enable and
 verify inbound requests. The optional notification example selects
-`trigger(builtins::WEBHOOK)`, `trigger(notification_test)`,
+`trigger(notification_test)`,
 `step(builtins::NOTIFY_GROUP)` and `notification(slack_notifications)`.
 The notification declaration specifies the target, permitted sender and
 limit. The SDK owns the delivery graph. The original batch graphs are only
@@ -719,10 +716,12 @@ its own nonempty input rule. Both the control limit and the enclosing graph
 budget apply. On resume the executor reads each recorded decision and
 completed child. It never interprets an uncertain delivery as a safe retry.
 
+See [agent execution](AGENT_EXECUTION.md) for the typed result, stream, guardrail, approval and code mode APIs.
+
 ### Private agent memory
 
-Select `memory(gtm_memory);` in the project and refer to that name in the
-agent. GTM and HR each keep eight recent entries. A tool exchange occupies one
+Attach a policy directly to the agent with `.bind_memory(gtm_memory::definition()?)`.
+Selecting the agent includes the policy and its source in the project. GTM and HR each keep eight recent entries. A tool exchange occupies one
 slot. GTM also stops at a thread boundary or unsuccessful turn. Both declarations
 use `LongTerm::off()`. No persistent tools are installed by these defaults.
 
@@ -740,18 +739,11 @@ tools named `recall` or `store` when enabling these operations.
 
 ### Bind a deployment once
 
-Use `model_profile(gtm_model);` and `model_profile(hr_model);` to select
-profiles by name. The corresponding agent refers to `gtm-model` or `hr-model`.
-Each named function returns a typed `ModelProfile<ModelBinding>`. Its resolver
-receives the trusted deployment input and returns the existing SDK `Model`.
-The GTM example shares options in `model_profiles/defaults.rs` and keeps
-fixture implementations separate. Missing or mismatched bindings are errors.
-Profile registration never activates a provider or grants a tool. Select `model_profile(flash_lite);` and `model_profile(flash);` individually.
-Both return a `ProviderProfile` and are inactive without a host provider.
-Use `.approve_profile("flash-lite")` and `.approve_profile("flash")` only on
-agents that may select them. A host override supplies the default client
-and model ID, while each profile owns its own inference options. The generated
-source index links all consumers to the reviewed defaults.
+Select `model_profile(flash_lite);` once and set `.model_profile("flash-lite")` on both
+agents. The GTM project also registers `model_profile(flash);` and each agent
+allows that alternative with `.approve_profile("flash")`. The primary uses the
+shared Gemini binding. Test builds select their offline responses by agent ID.
+The generated index records each Studio provider under its own agent-specific key.
 
 The launch inventory chooses a storage plan before opening any adapter.
 A normal launch uses the selected primary roles. Reporting requires the
@@ -881,9 +873,9 @@ Run `cargo test -p agent360-sdk --test profiles` for this example.
 
 Run `python3 scripts/check-workspace-consumer.py` to compile the standalone coding
 project in [the public SDK fixture](../scripts/fixtures/workspace-project.rs).
-Its inventory selects `workspace(code);` and `sandbox(checks);`. The workspace
-owns three mounts and a bounded set of file tools. The sandbox declares the
-one input and export target. The builder selections `mounted_workspace` and
+Its inventory selects `workspace(code);`. The workspace owns three mounts,
+a bounded set of file tools and the `checks` sandbox. Its command policy
+declares one input and one export target. The builder selections `mounted_workspace` and
 `execution_sandbox` produce the same descriptors. In a named agent, request
 `.workspace("code", |a| a.mount("/repo").files([Files::List, Files::Read]))`.
 In a deferred workflow use `ctx.files("code", requested)?` and, only for an
@@ -899,6 +891,87 @@ on each operation. Request a new grant for a child. A per-run memory view
 cannot resume after losing its handle. Only durable adapters may reopen
 a thread partition. Persist LeasePin privately with the run, reauthorize
 on resume and close in reverse acquisition order, also on partial failure.
+
+### Using the runtime workspace
+
+Import `agent360_sdk::workspace::Workspace` for inline agent configuration.
+Register the caller policy and the optional agent credential provider in the
+same inventory. The project below uses a named host binding for its checkout.
+
+```rust,ignore
+project! { "coding";
+    identity(Identity {
+        callers: Some(caller_policy),
+        agents: Some(Arc::new(AgentCredentials)),
+    });
+    workspace(Workspace {
+        id: "code",
+        filesystem: LocalFilesystem::binding("checkout"),
+        mounts: vec!["/repo".into(), WorkspaceMount::new("/tmp", MemoryFilesystem::per_run())],
+        sandbox: Some(("checks", Sandbox::builder(LocalSandbox::trusted().command("format-check"))
+            .stage_input("/repo/lib.rs", "lib.rs"))),
+        runtime: Some(runtime),
+        tools: vec![Files::List, Files::Read],
+        ..Default::default()
+    });
+}
+```
+
+An empty mount list binds the filesystem at `/`. Paths must be disjoint.
+An agent selects `.workspace("code", |r| r.mount("/repo").files([Files::Read]).command("format-check"))`
+and `.handle_workspace(check)`. Omitting the command leaves the agent with
+file access only. The [standalone example](../scripts/fixtures/workspace-project.rs)
+also demonstrates named factories.
+
+```rust,ignore
+fn check(input: String, ctx: &AgentContext<'_>, workspace: &RuntimeWorkspaceView<'_>)
+    -> Result<String>
+{
+    let file = workspace.filesystem().read_file("/repo/lib.rs")?;
+    let result = workspace.sandbox()?.execute_command(Call::new("verify", "format-check"))?;
+    ctx.complete(&format!("{input}: {} bytes, exit {}", file.data.len(), result.exit))
+}
+```
+
+The SDK uses the invocation user and run, honors its deadline, and closes the
+lease after the handler returns. The project fixes tenant and deployment.
+Use this local runner only on trusted single-operator Unix hosts. Give it a
+private absolute directory. The SDK manages scratch space and receipts there.
+The approval function receives the call and prepared digest and returns a
+boolean. Use a stable operation ID for replay within the same invocation.
+Command outputs remain staged. The agent receives no launch grant.
+
+#### Low-level host integration
+
+Once the host opens a lease, use `lease.workspace(&scope)?` to get a
+`WorkspaceSession`. A files-only session needs no command backend. Its
+`filesystem()` supports `read_dir`, `read_file`, reviewed `write_file` and
+`delete_file`. For deferred review, call `propose_write` or `propose_delete`
+and apply the approved patch later.
+
+For the [coding example](../scripts/fixtures/workspace-project.rs), the host
+binds the selected sandbox and a private receipt store to the same session.
+The following example takes the host's review and authorization callbacks.
+
+```rust,ignore
+let workspace = lease.workspace(&scope)?
+    .with_sandbox(project.sandbox_spec("checks")?, &backend, &receipts)?;
+let files = workspace.filesystem();
+let input = files.read_file("/repo/lib.rs")?;
+let job = workspace.sandbox()?.prepare(Call::new("run-check", "format-check"))?;
+let grant = authorize(job.digest())?;
+let result = job.run(&grant)?;
+if result.exit == 0 {
+    let patch = job.export(&grant, "result.json", "accept")?;
+    files.apply(&patch.review(review_output)?)?;
+}
+```
+
+For commands without exports, `workspace.sandbox()?.execute_command(call, authorize)?`
+returns the exit code, stdout, stderr and candidate files. The host must authorize
+the exact digest. Reuse the same operation ID on retry. A prepared command also
+supports streaming, cancellation and receipt reconciliation. A missing sandbox
+returns an error. Filesystem access never implicitly enables command execution.
 
 ### Binding file stores
 

@@ -19,10 +19,15 @@ struct Entry<'a> {
 pub struct AuthorizedCall<'a> {
     request: ToolRequest,
     entry: &'a Entry<'a>,
+    entries: &'a [Entry<'a>],
+    program: Option<agent360_core::ToolProgram>,
     agent: &'a Agent,
     context: &'a Invocation,
 }
 impl AuthorizedCall<'_> {
+    pub(crate) fn nested_calls(&self) -> usize {
+        self.program.as_ref().map_or(0, |p| p.calls.len())
+    }
     pub fn request(&self) -> &ToolRequest {
         &self.request
     }
@@ -134,8 +139,36 @@ impl<'a> ToolRegistry<'a> {
                 signal.reason(Reason::Forbidden);
                 return Err(Error("tool approval required".into()));
             }
+            let program = entry.tool.program(&request.call.arguments)?;
+            if let Some(p) = &program {
+                let allowed = entry
+                    .tool
+                    .program_tools()
+                    .ok_or_else(|| Error("invalid code tool".into()))?;
+                if p.conditions.len() != p.calls.len()
+                    || p.conditions
+                        .iter()
+                        .enumerate()
+                        .any(|(index, c)| c.as_ref().is_some_and(|(source, _)| *source >= index))
+                    || p.calls.is_empty()
+                    || p.calls.len() > 16
+                    || p.returns.is_empty()
+                    || p.returns.len() > 16
+                    || p.returns.iter().any(|i| *i >= p.calls.len())
+                    || p.calls.iter().any(|(name, _)| {
+                        !allowed.contains(name)
+                            || !self.entries.iter().any(|e| {
+                                e.definition.name == *name && e.tool.program_tools().is_none()
+                            })
+                    })
+                {
+                    return Err(Error("invalid or unauthorized tool program".into()));
+                }
+            }
             signal.success();
             checked.push(AuthorizedCall {
+                entries: &self.entries,
+                program,
                 request,
                 entry,
                 context,
@@ -148,6 +181,60 @@ impl<'a> ToolRegistry<'a> {
     }
 
     /// Recheck the live approval at the effect boundary, then consume the call.
+    /// Publish sibling questions together, after saving the complete authorized plan.
+    /// Ordinary effects preceding a pause still use the original ordered dispatch path.
+    pub(crate) fn prepare_questions(
+        calls: &[AuthorizedCall<'_>],
+        host: &dyn agent360_core::StepHost,
+    ) -> Result<()> {
+        if calls.len() < 2
+            || !calls.iter().all(|c| {
+                c.context.model_attempt.is_some()
+                    && (c.entry.tool.question().is_some()
+                        || c.agent.policy.execution.tools.asks_caller(&c.request))
+            })
+        {
+            return Ok(());
+        }
+        let mut waiting = None;
+        for call in calls {
+            let req = &call.request;
+            let ctx = call.context;
+            ctx.check_control()?;
+            if host.tool_result(ctx, req, None)?.is_some() {
+                continue;
+            }
+            let mut scoped = ctx.clone();
+            scoped.tool_answer = None;
+            let mut ask = || -> Result<()> {
+                if let Some((prompt, schema)) = call.entry.tool.question() {
+                    scoped.tool_answer = Some(host.tool_answer(ctx, req, prompt, schema, false)?);
+                }
+                if call.agent.policy.execution.tools.asks_caller(req)
+                    && host.tool_answer(
+                        &scoped,
+                        req,
+                        "Approve this tool call?",
+                        &serde_json::json!({"type":"boolean"}),
+                        true,
+                    )? != true
+                {
+                    return Err(Error("tool declined".into()));
+                }
+                Ok(())
+            };
+            match ask() {
+                Err(e) if e.0 == "waiting for tool input" => waiting = Some(e),
+                Err(e) => {
+                    ctx.waiting_input
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    return Err(e);
+                }
+                Ok(()) => {}
+            }
+        }
+        waiting.map_or(Ok(()), Err)
+    }
     pub fn invoke(call: AuthorizedCall<'_>) -> Result<ToolReceipt> {
         Self::invoke_in(call, None)
     }
@@ -157,6 +244,8 @@ impl<'a> ToolRegistry<'a> {
     ) -> Result<ToolReceipt> {
         let AuthorizedCall {
             request,
+            entries,
+            program,
             entry,
             context,
             agent,
@@ -174,6 +263,9 @@ impl<'a> ToolRegistry<'a> {
             .as_ref()
             .is_some_and(|p| p.contains(&request.call.name))
         {
+            if policy.asks_caller(&request) {
+                return Err(Error("interactive memory call unavailable".into()));
+            }
             let output = host
                 .ok_or_else(|| Error("memory tools require a verified host".into()))?
                 .invoke_fact_tool(context, &request)?;
@@ -199,49 +291,167 @@ impl<'a> ToolRegistry<'a> {
                 result: Ok(output),
             });
         }
-        let result = match host {
-            None => entry
-                .tool
-                .invoke_with_context(request.call.arguments.clone(), context),
-            Some(host) => {
-                let tool = host
-                    .prior_tool(context, &request.call.name)?
-                    .unwrap_or(entry.tool);
-                tool.validate_input(&request.call.arguments)?;
-                let edges = tool.references();
-                let mut child = context.clone();
-                child
-                    .placement_path
-                    .push(format!("agent/{}/{}", request.agent, request.call.name));
-
-                if !edges.is_empty() {
-                    let id = crate::git::digest(&(
-                        &request.agent,
-                        &request.call.name,
-                        &request.call.id,
-                        &request.call.arguments,
-                    ))?;
-                    child.step_id = format!("{}:call-{}", request.step_id, &id[..24]);
+        let mut scoped = context.clone();
+        scoped.tool_answer = None;
+        let unavailable = || Error("human input requires a durable call-agent step".into());
+        if let Some((prompt, schema)) = entry.tool.question() {
+            scoped.tool_answer = Some(
+                durable
+                    .ok_or_else(unavailable)?
+                    .tool_answer(context, &request, prompt, schema, false)?,
+            );
+        }
+        if policy.asks_caller(&request) {
+            let approval = durable.ok_or_else(unavailable)?.tool_answer(
+                &scoped,
+                &request,
+                "Approve this tool call?",
+                &serde_json::json!({"type":"boolean"}),
+                true,
+            )?;
+            if approval != serde_json::Value::Bool(true) {
+                return Err(Error("tool declined".into()));
+            }
+        }
+        let context = &scoped;
+        context.check_control()?;
+        let result = if let Some(program) = program {
+            let mut child = context.clone();
+            child.tool_answer = None;
+            let key = crate::git::digest(&(
+                &program.version,
+                &request.call.id,
+                &request.call.arguments,
+                &request.call.name,
+            ))?;
+            if let Some(host) = durable {
+                host.pin_program(context, &request, &key)?;
+            }
+            // Connected tools must use the exact reviewed agent/tool placement.
+            // The program digest remains part of every nested call ID and receipt.
+            if child.service_revision.is_none() {
+                child.placement_path.push(format!("program/{key}"));
+            } else if durable.is_none() {
+                return Err(Error("connected programs require a durable host".into()));
+            }
+            if child.placement_path.len() > 32 {
+                return Err(Error("unsupported program placement".into()));
+            }
+            let nested: Vec<_> = entries
+                .iter()
+                .filter(|e| e.tool.program_tools().is_none())
+                .map(|e| e.tool)
+                .collect();
+            let mut registry = ToolRegistry::new(agent, &nested, &child)?;
+            let calls = program
+                .calls
+                .into_iter()
+                .enumerate()
+                .map(|(index, (name, arguments))| ToolCall {
+                    id: format!("{key}-{index}"),
+                    name,
+                    arguments,
+                })
+                .collect();
+            let checked = registry.authorize_batch(calls)?;
+            let mut results: Vec<serde_json::Value> = Vec::new();
+            let mut bytes = 0;
+            for (nested, condition) in checked.into_iter().zip(program.conditions) {
+                child.check_control()?;
+                if let Some((source, field)) = condition {
+                    let prior = &results[source];
+                    let test = field
+                        .as_deref()
+                        .map_or(Some(prior), |key| prior.get(key))
+                        .and_then(|v| v.as_bool())
+                        .ok_or_else(|| Error("program condition requires a boolean".into()))?;
+                    if !test {
+                        results.push(serde_json::Value::Null);
+                        continue;
+                    }
                 }
-                host.record_use(
-                    &child,
-                    &agent360_core::ComponentCall::Tool {
-                        key: request.call.name.clone(),
-                    },
-                )?;
-                if child.composition_revision.is_some() || child.service_revision.is_some() {
+                if let Some(host) = host {
+                    host.check_run_control(&child)?;
+                    if child.service_revision.is_some() {
+                        let name = &nested.request().call.name;
+                        let mut selected = child.clone();
+                        selected
+                            .placement_path
+                            .push(format!("agent/{}/{name}", agent.name));
+                        let ready = host.services_ready(&selected)?;
+                        selected.placement_path.push(format!("tool/{name}/{name}"));
+                        if !host.services_ready(&selected)? || !ready {
+                            child
+                                .waiting_connection
+                                .store(true, std::sync::atomic::Ordering::Release);
+                            return Err(Error("waiting for connection".into()));
+                        }
+                    }
+                }
+                let value = Self::invoke_in(nested, host)?.result?;
+                child.check_control()?;
+                bytes += value.to_string().len();
+                if bytes > 65536 {
+                    return Err(Error("program output limit".into()));
+                }
+                results.push(value);
+            }
+            let output = serde_json::Value::Array(
+                program
+                    .returns
+                    .iter()
+                    .map(|index| results[*index].clone())
+                    .collect(),
+            );
+            if output.to_string().len() > 65536 {
+                return Err(Error("program output limit".into()));
+            }
+            Ok(output)
+        } else {
+            match host {
+                None => entry
+                    .tool
+                    .invoke_with_context(request.call.arguments.clone(), context),
+                Some(host) => {
+                    let tool = host
+                        .prior_tool(context, &request.call.name)?
+                        .unwrap_or(entry.tool);
+                    tool.validate_input(&request.call.arguments)?;
+                    let edges = tool.references();
+                    let mut child = context.clone();
                     child
                         .placement_path
-                        .push(format!("tool/{0}/{0}", request.call.name));
+                        .push(format!("agent/{}/{}", request.agent, request.call.name));
+
+                    if !edges.is_empty() {
+                        let id = crate::git::digest(&(
+                            &request.agent,
+                            &request.call.name,
+                            &request.call.id,
+                            &request.call.arguments,
+                        ))?;
+                        child.step_id = format!("{}:call-{}", request.step_id, &id[..24]);
+                    }
+                    host.record_use(
+                        &child,
+                        &agent360_core::ComponentCall::Tool {
+                            key: request.call.name.clone(),
+                        },
+                    )?;
+                    if child.composition_revision.is_some() || child.service_revision.is_some() {
+                        child
+                            .placement_path
+                            .push(format!("tool/{0}/{0}", request.call.name));
+                    }
+                    child.requested_result = None;
+                    child.history.clear();
+                    child.model_override = None;
+                    if child.placement_path.len() > 32 {
+                        return Err(Error("composition depth exceeded".into()));
+                    }
+                    let scoped = agent360_core::composition::RunProject::new(host, &child, &edges);
+                    tool.invoke_scoped(request.call.arguments.clone(), &child, scoped)
                 }
-                child.requested_result = None;
-                child.history.clear();
-                child.model_override = None;
-                if child.placement_path.len() > 32 {
-                    return Err(Error("composition depth exceeded".into()));
-                }
-                let scoped = agent360_core::composition::RunProject::new(host, &child, &edges);
-                tool.invoke_scoped(request.call.arguments.clone(), &child, scoped)
             }
         }
         .map_err(|error| {

@@ -1,5 +1,7 @@
 //! Conservative example-domain intake. Unknown wording is clarified, never defaulted.
-use crate::{agent360_src::tools::qualify_lead::LeadInput, deployment::constants::QUALIFY_LEAD};
+use crate::{
+    agent360_src::settings::constants::QUALIFY_LEAD, agent360_src::tools::qualify_lead::LeadInput,
+};
 use agent360_sdk::{
     ContentBlock, ModelProvider, ModelRequest, ModelResponse, ProviderErrorKind, Role, ToolChoice,
 };
@@ -537,6 +539,10 @@ impl ModelProvider for GroundedGtmProvider {
                 "I couldn’t verify the tool result. No qualification or price can be confirmed. Please review the lead details with the project owner.",
             );
         }
+        // Batch inputs come only from the explicitly supplied, typed lead list.
+        let mut single = request.clone();
+        single.tools.retain(|tool| tool.name != "qualify_batch");
+        let request = &single;
         let mut chat;
         let input = if !intake.qualifying {
             chat = request.clone();
@@ -577,6 +583,9 @@ impl ModelProvider for GroundedGtmProvider {
             );
         }
         for block in &response.content {
+            if matches!(block,ContentBlock::ToolCall{name,..} if name=="qualify_batch") {
+                return reply("Use /qualify-batch with an explicit list of complete leads.");
+            }
             if let ContentBlock::ToolCall {
                 name, arguments, ..
             } = block

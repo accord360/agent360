@@ -162,3 +162,23 @@ fn invalid_output_cannot_enter_history_or_the_next_model_request() {
     assert!(!format!("{report:?}").contains("invalid-private-result"));
     assert_eq!(counter.0.load(SeqCst), 2);
 }
+
+#[test]
+fn conditional_approval_checks_the_validated_arguments() -> Result<()> {
+    let policy =
+        ToolPolicy::default().require_approval_when(|request| request.call.arguments["n"] == 2);
+    let agent = agent(policy);
+    let counter = Counter::default();
+    let context = Invocation::default();
+    let mut registry = ToolRegistry::new(&agent, &[&counter], &context)?;
+    let mut protected = call("b");
+    protected.arguments = json!({"n":2});
+    assert!(
+        registry
+            .authorize_batch(vec![call("a"), protected])
+            .is_err()
+    );
+    assert_eq!(counter.0.load(SeqCst), 0);
+    assert!(registry.authorize_batch(vec![call("safe")]).is_ok());
+    Ok(())
+}
