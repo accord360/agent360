@@ -40,10 +40,16 @@ pub fn unix_time_ms() -> u64 {
 #[derive(Debug, Clone, Default)]
 pub struct ExecutionControl {
     cancelled: Arc<AtomicBool>,
+    pub(crate) model_attempt: Option<Arc<crate::ModelAttempt>>,
     calls: Arc<std::sync::atomic::AtomicUsize>,
     pub deadline_unix_ms: Option<u64>,
 }
 impl ExecutionControl {
+    /// Track dispatch on the request's clone without changing sibling controls.
+    #[doc(hidden)]
+    pub fn track_model(&mut self, attempt: Arc<crate::ModelAttempt>) {
+        self.model_attempt = Some(attempt);
+    }
     pub fn new(deadline_unix_ms: Option<u64>) -> Self {
         Self {
             deadline_unix_ms,

@@ -1,10 +1,8 @@
-use agent360_sdk::prelude::*;
+use agent360_sdk::{LlmAgent, project_source};
 
-pub fn agent() -> ProjectAgent {
-    ProjectAgent::new(
-        "reader",
-        project_source!("agents/reader.rs"),
-        project_source!("agents/prompts/reader.md"),
-        "offline",
-    )
+#[agent360_sdk::agent(name = "reader")]
+pub fn reader() -> LlmAgent {
+    LlmAgent::new("Reader")
+        .instructions(project_source!("agents/prompts/reader.md"))
+        .model_profile("offline")
 }

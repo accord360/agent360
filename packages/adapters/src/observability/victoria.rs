@@ -127,8 +127,10 @@ fn span(raw: &Value, id: &str) -> Option<Value> {
         })
         .and_then(|r| r["spanID"].as_str())
         .filter(|s| valid(s, 16));
+    let opaque = |key: &str| tag(key)?.as_str().filter(|s| valid(s, 16));
+    let workspace=opaque("agent360.lease").map(|lease|json!({"lease":lease,"operation":opaque("agent360.job"),"consumer":opaque("agent360.consumer"),"adapter":tag("agent360.adapter").and_then(Value::as_str).filter(|v|matches!(*v,"local"|"docker"|"custom"|"files")),"bytes":tag("agent360.bytes").and_then(Value::as_str).and_then(|v|v.parse::<u64>().ok()),"cleanup":tag("agent360.cleanup").and_then(Value::as_str).filter(|v|matches!(*v,"normal"|"check_required"))}));
     Some(
-        json!({"context":{"span_id":sid,"trace_id":id},"parent_span_id":parent,"operation":operation,"outcome":outcome,"reason":reason,"trigger":trigger,"started_ms":raw["startTime"].as_u64()?/1000,"duration_seconds":raw["duration"].as_u64()? as f64/1e6}),
+        json!({"workspace":workspace,"context":{"span_id":sid,"trace_id":id},"parent_span_id":parent,"operation":operation,"outcome":outcome,"reason":reason,"trigger":trigger,"started_ms":raw["startTime"].as_u64()?/1000,"duration_seconds":raw["duration"].as_u64()? as f64/1e6}),
     )
 }
 fn issue(row: &mut Value, signal: &Value) {

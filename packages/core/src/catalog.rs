@@ -144,6 +144,7 @@ pub trait CatalogStore: Send + Sync {
 
 #[derive(Clone, Default)]
 pub struct ModelOverride {
+    pub options: Option<crate::GenerationOptions>,
     pub model: String,
     pub input_schema: Value,
     pub output_schema: Value,

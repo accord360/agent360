@@ -7,7 +7,9 @@ mod policy;
 mod scoped;
 mod slack;
 mod storage;
+mod studio;
 pub use policy::{Adapter, StoragePlan, StorageRole, StoreBinding};
+pub use studio::DeveloperStudio;
 
 pub use identity::IdentityPolicy;
 pub use slack::{SlackAgent, SlackFixture};
@@ -84,6 +86,7 @@ impl Component {
 pub mod developer;
 
 pub struct ApplicationDefinition {
+    signals: Option<crate::observability::Observability>,
     #[cfg(unix)]
     studio_socket: Option<std::path::PathBuf>,
     key: String,
@@ -107,6 +110,13 @@ pub struct ApplicationDefinition {
 }
 
 impl ApplicationDefinition {
+    pub fn with_observability(
+        mut self,
+        signals: Option<crate::observability::Observability>,
+    ) -> Self {
+        self.signals = signals;
+        self
+    }
     pub fn with_storage_plan(mut self, plan: StoragePlan) -> Self {
         self.storage_plan = Some(plan);
         self
@@ -148,6 +158,7 @@ impl ApplicationDefinition {
         Self {
             #[cfg(unix)]
             studio_socket: None,
+            signals: None,
             key: key.into(),
             configure: Box::new(configure),
             catalog: SettingsCatalog::default(),
@@ -461,6 +472,11 @@ impl Launcher {
         environment: &dyn Environment,
         mut overrides: SettingOverrides,
     ) -> Result<()> {
+        let _signals = self
+            .definition
+            .signals
+            .map(|config| config.start(false))
+            .transpose()?;
         let mut startup =
             agent360_core::telemetry::Operation::start(agent360_core::telemetry::STARTUP);
         let mut resolution = Resolution::default();
@@ -556,6 +572,10 @@ impl Launcher {
             agent360_core::telemetry::observe(agent360_core::telemetry::CONFIGURATION, || {
                 resolution.finish()
             })?;
+        let verified_api = match &command {
+            Command::Api(api) => Some(self.base_api(&settings, api)?),
+            _ => None,
+        };
         let connections = selected_slack
             .as_ref()
             .map(|selected| self.slack.connections(selected, &settings))
@@ -602,12 +622,11 @@ impl Launcher {
         startup.success();
         drop(startup);
         match command {
-            Command::Api(api) => {
+            Command::Api(_) => {
                 let config = self.configure_api(
                     &app,
                     &services,
-                    &settings,
-                    api,
+                    verified_api.expect("API credentials were checked"),
                     selected_slack.expect("API preflight"),
                     connections.expect("API connections"),
                 )?;
@@ -683,15 +702,9 @@ impl Launcher {
         Application::from_config_in(config, self.definition.workspace.clone())
     }
 
-    fn configure_api(
-        &self,
-        app: &LaunchApp,
-        services: &StorageServices,
-        settings: &ResolvedSettings,
-        command: ApiCommand,
-        selected: ApiSlack,
-        connections: SlackConnections,
-    ) -> Result<ApiConfig> {
+    // Credentials and listener isolation must be settled before any storage,
+    // table provisioning, runtime registration or transport activation.
+    fn base_api(&self, settings: &ResolvedSettings, command: &ApiCommand) -> Result<ApiConfig> {
         #[cfg(unix)]
         let mut private_studio = None;
         let identity = match self
@@ -744,6 +757,17 @@ impl Launcher {
         {
             api.private_studio = private_studio;
         }
+        Ok(api)
+    }
+
+    fn configure_api(
+        &self,
+        app: &LaunchApp,
+        services: &StorageServices,
+        mut api: ApiConfig,
+        selected: ApiSlack,
+        connections: SlackConnections,
+    ) -> Result<ApiConfig> {
         if selected.configured() {
             let store = match &services.slack_store {
                 Some(store) => store.clone(),

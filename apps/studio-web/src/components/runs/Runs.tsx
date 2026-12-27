@@ -108,7 +108,7 @@ export function Waterfall({ trace }: { trace: Trace }) {
         end: s.started_ms + s.duration_seconds * 1000,
         outcome: s.outcome,
         parent: s.parent_span_id,
-        reason: s.reason,
+        reason: s.reason, workspace:s.workspace,
       }));
   if (!rows.length)
     return (
@@ -155,6 +155,10 @@ export function Waterfall({ trace }: { trace: Trace }) {
           <br />
           Span {active.id} · Parent {active.parent ?? "none"} · +
           {duration(active.start - start)}
+          {"workspace" in active && active.workspace && <p>
+            {active.workspace.adapter} · {active.workspace.bytes} bytes · Cleanup {active.workspace.cleanup}
+            <br/>Lease {active.workspace.lease} · Operation {active.workspace.operation} · Consumer {active.workspace.consumer}
+          </p>}
         </div>
       )}
       <small>

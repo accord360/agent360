@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Detail, type Rights } from "../../api";
 import { agentTests } from "../../api/playground";
 import { TestPanel } from "./TestPanel";
+import { modelLabel } from "../agents/ModelSelector";
 import { StepTest } from "../workflows/StepTest";
 export function ComponentTest({
   detail,
@@ -98,7 +99,7 @@ export function ComponentTest({
       {modelError && <p role="alert">{modelError}</p>}
       {model && (
         <>
-          <h3>Selected model · {detail.model}</h3>
+          <h3>Selected model · {modelLabel(detail.model!, detail.profiles)}</h3>
           {panel(model)}
         </>
       )}

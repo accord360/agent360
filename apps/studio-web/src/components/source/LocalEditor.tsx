@@ -167,6 +167,7 @@ export function LocalEditor({
   const [operation, plan] = useState<TriggerPlan>();
   const registration = owner === "registration/triggers" && !!context.writers;
   const typed = context.writers?.[owner] === "settings";
+  const pair = context.pairs?.[owner];
   const blocked = context.blocked?.[owner];
   const [edits, edit] = useState<Patch[]>([]);
   const [busy, working] = useState(false);
@@ -362,7 +363,41 @@ export function LocalEditor({
                 {stale && patch && (
                   <Changes original={file.text ?? ""} next={patch.next ?? ""} />
                 )}
-                {typed || registration ? (
+                {pair && file.text && writable && !stale && (
+                  <label>
+                    Destination workflow for {pair.trigger.replaceAll("_", " ")}
+                    <NativeSelect
+                      aria-label="Destination workflow"
+                      value={
+                        value
+                          ?.split("\n")
+                          [pair.line - 1]?.split("=> ")[1]
+                          ?.split(")")[0] ?? pair.destination
+                      }
+                      onChange={(event) => {
+                        const lines = file.text!.split("\n");
+                        const i = pair.line - 1;
+                        lines[i] = lines[i].replace(
+                          "=> " + pair.destination + ");",
+                          "=> " + event.target.value + ");",
+                        );
+                        update(file.id, lines.join("\n"));
+                      }}
+                    >
+                      <NativeSelectOption value={pair.destination}>
+                        {pair.workflow} (current)
+                      </NativeSelectOption>
+                      {Object.entries(pair.choices).map(([id, name]) => (
+                        <NativeSelectOption key={id} value={name}>
+                          {id}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                )}
+                {typed ||
+                registration ||
+                context.writers?.[owner] === "route-pair" ? (
                   patch ? (
                     <Changes original={file.text ?? ""} next={value ?? ""} />
                   ) : (

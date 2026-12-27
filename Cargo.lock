@@ -11,13 +11,18 @@ dependencies = [
  "agent360-storage",
  "axum",
  "base64 0.22.1",
+ "dotenvy",
  "futures-util",
  "getrandom 0.4.3",
  "hmac",
+ "http-body",
+ "jsonschema",
+ "nix",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "reqwest",
+ "schemars",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -61,10 +66,9 @@ version = "0.1.0"
 dependencies = [
  "agent360-providers",
  "agent360-sdk",
- "dotenvy",
+ "agent360-sdk-build",
  "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -121,6 +125,16 @@ dependencies = [
  "sha2",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "agent360-sdk-build"
+version = "0.1.0"
+dependencies = [
+ "agent360-core",
+ "serde_json",
+ "sha2",
+ "syn 2.0.119",
 ]
 
 [[package]]

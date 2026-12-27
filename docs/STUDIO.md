@@ -275,8 +275,7 @@ project's explicit source map.
 Open [Project Settings → Diagnostic catalog](http://127.0.0.1:3000/components) in GTM
 Studio. Search by name, file, workflow or attached agent. Select a group
 to see all entries and bookmark the filtered URL. Open agents, workflows,
-steps and tools in their editors. Under Surfaces, select an attached agent
-to open its Surfaces tab. **Review source** opens an authorized checkout or
+steps and tools in their editors. Open an attached agent’s Channels tab to review its choices. **Review source** opens an authorized checkout or
 explains why writing is unavailable.
 
 Both GTM Compose profiles mount only the project's binding map read-only
@@ -330,8 +329,7 @@ named models and reusable steps. Hashes live in the compiled evidence,
 outside the serialized map. Studio continues to read legacy version 1 paths
 and the [generated GTM version 2 map](../apps/examples/gtm-agents/studio.bindings.json).
 Run the [GTM generation and verification commands](../apps/examples/gtm-agents/README.md#migration-and-verification)
-in a trusted checkout. The compiled manifest expands the JSON trigger registry
-into individual trigger and route owners.
+in a trusted checkout. The compiled manifest indexes trigger owners and protected destination spans in the project declaration.
 
 For an existing version 2 integration, give each executable key
 one primary file in `components`, and declare its `writers` entry. Use
@@ -343,7 +341,7 @@ for host-managed references without source files. Never include credentials,
 resolved connection values or real payloads in a schema, sample or mapped file.
 
 [GTM's build](../apps/examples/gtm-agents/build.rs) hashes the tree and index.
-Its [host](../apps/examples/gtm-agents/src/application.rs) verifies those hashes and
+Its [host](../apps/examples/gtm-agents/src/deployment/mod.rs) verifies those hashes and
 supplies `RuntimeSettings.project_sources`. The assembled application exports
 `Application::source_manifest()` and validates coverage before catalog writes.
 Step schemas use the portable settings file. Every shared owner must be
@@ -352,22 +350,21 @@ A changed registration needs a new build. Existing version 1 projects can
 still use their original map.
 
 With the **author** role, use **Project Settings → Diagnostic catalog → Review source** for code and
-portable JSON. **Agents → Tools**, **Surfaces**, **Settings** and **Versions**
+portable JSON. **Agents → Tools**, **Channels**, **Settings** and **Versions**
 link to the same review process. A version restore prepares settings and
 instructions for a previous compatible generation. Unsupported changes,
 including a memory implementation change, require a code review. Changes to
 store roles need separate migration review. Raw deletion of mapped definitions
 is disabled. A prompt-only role retains only its Markdown access.
 
-Use **Project Settings → Diagnostic catalog → Create new, rename or retire a trigger** to review a
-standalone webhook or six-field UTC schedule. Select an existing workflow.
-A compatible browser plan can be imported explicitly. Supported imports use
-inherited webhook authentication at `/v1/webhooks/<id>` or UTC cron with
-numeric or wildcard fields. Import never activates a trigger. The writer
-reviews the definition, `triggers/trigger-sources.json` and
-`triggers/routes.json` together. Retired IDs remain reserved. Rebuild and
-refresh after a registration change. Other component lifecycles remain
-developer-managed in Rust. A source review grants no execution permission.
+For GTM, open Workflows and select the trigger or its destination workflow.
+Follow **Review destination** to the same pair in the project declaration.
+The trigger settings and workflow logic have their own owner links.
+Only the destination token is editable in that review. See
+[local writer configuration](AUTHORING.md#explicit-declaration-shorthand).
+Add or retire typed declarations in Rust, regenerate the index and rebuild.
+Projects still using a legacy registration manifest keep their existing
+JSON lifecycle editor. A source review grants no execution permission.
 
 From the root, run `cargo test --locked -p agent360-gtm-agents review_compiled_sources_in_studio -- --ignored`
 with Node 24 and Git to compare the compiled catalog and writer in disposable
@@ -779,3 +776,33 @@ Use op=list with agent and optional offset to discover limits, permitted models 
 The existing harness StateStore holds one separately scoped versioned document per workspace, application, caller and agent. Existing SQLite and PostgreSQL schemas need no DDL. Memory stores lose data on restart. Defaults are 7 days from creation, 20 threads, 100 turns per thread, 8 KiB per input, 4 MiB total per document, one active test per owner and agent, and 30 admitted turns per minute. Expiry is checked on access and pruned on the next successful operation. Apply the same encryption and backup controls as for other private state.
 
 Live clients must request `op=live` with kind `playground`, `message-action` or `component-test` and the exact body after confirmation. The last kind applies to agent, model and tool panels and includes the component key, base generation and input. Pure workflow and step checks retain their existing contract. Send the resulting single-use proof as X-Studio-Confirmation within 90 seconds. Missing or invalid proof returns 428. Use sticky routing for this short-lived challenge. External inference defaults off. A host must separately grant IdentityVerifier::external_test_inference, register an approved provider and confirm the exact external request using op=confirm. Include that proof with op=submit. A changed input or expired grant requires fresh confirmation. Use synthetic data only.
+
+### Selecting a model profile
+
+Open an agent's Settings or the Playground instructions panel. Compare profile
+names even when provider IDs match. Check token and call bounds, thinking,
+and whether evidence covers offline or live use. Standard checks imply no
+live verification. Expand **Unavailable profiles** for a reason. If choices
+are empty, ask the project owner to review adapter support, grants, evidence
+and limits. Reload and start a new thread after a profile revision. Preserve
+your draft instructions, select a current profile and compare again before
+reviewing. An isolated comparison never publishes. Git-linked settings follow
+source review and deployment. Unlinked installations require edit, preview
+and publish rights for a separate model change.
+
+The disposable acceptance check uses a Compose-only Studio on 127.0.0.1:43612,
+a harness with no external network, an inert Gemini configuration, Slack off
+and fresh temporary Postgres. After authenticating, pass the page to
+`tests/profile-publication-browser.mjs` in Studio Web. It changes only the test
+GTM selection from the default to 3.6 Flash, reloads both agents and checks
+HR retained its selection. No model call is needed. Run the isolated Playground
+browser suite in a separate fixture-mode project. Never run publication
+tests against a developer database.
+
+## Workspace access
+
+Open an agent’s Settings, a workflow’s Graph or a step and choose **Workspace access**. The panel reads the running source manifest. A deployment without a selected workspace shows an empty state. Follow the revision links to the protected owner and review all affected consumers. Git owns mount paths, tool choices, limits and provider requirements. Operators supply actual private roots, executable pins and grants. Access for a particular user or run can be narrower. A missing grant, provider or source prevents use.
+
+Check the staged inputs or verified shared view separately from the file tools. LocalSandbox runs with host authority. Neither opening the panel nor comparing drafts grants live access. Changes require source review, rebuild and deployment. A new revision, caller, operation or input needs fresh confirmation.
+
+For a failed job, open Runs & traces and choose its Sandbox span. Check the parent step, adapter class, timing, byte count, operation and cleanup status. Lease and consumer references are opaque correlation values. Metrics group only bounded operations and outcomes. Verify the deployment binding and provider capabilities on denied access. A reconciliation-required result means check the original receipt and private worker state before releasing scratch or authorizing more work. Never paste raw commands, files or captured frames into logs. Older spans may lack these fields.

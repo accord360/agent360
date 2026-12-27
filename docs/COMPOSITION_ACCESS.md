@@ -4,7 +4,7 @@ Declare every service in project.rs. An app adapter implements the operation
 contract. An MCP definition describes a server, its tools and each downstream
 app. Selecting either starts no service and connects no account. For the
 Scheduling example select Calendar first, then Scheduling. A Company Search
-server supplied by the project uses the same `McpServerDefinition` builder.
+server supplied by the project uses the same `agent360_sdk::authoring::McpServer` builder.
 Choose individual operations and non-wildcard resources with `Access::new`.
 Bind a reviewed skill with its digest and an operation such as
 `mcp-server/scheduling:availability`. Resource text and model arguments cannot

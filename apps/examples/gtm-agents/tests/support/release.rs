@@ -124,12 +124,13 @@ fn revision(store: Arc<MemoryRunStore>, first: bool, binding: &str) -> Result<La
         let index = cfg.runtime.project_sources.as_mut().unwrap();
         let old = index.components["step-definition/generate-response"][0].clone();
         let moved = "src/agent360_src/steps/moved.rs";
-        for paths in index.components.values_mut() {
-            for path in paths.iter_mut().filter(|s| **s == old) {
-                *path = moved.into();
-            }
-        }
-        let hash = index.digests.remove(&old).unwrap();
+        // This build moves only the shared implementation. Other SDK
+        // selections and reviewed routing remain at the composition root.
+        index.components.insert(
+            "step-definition/generate-response".into(),
+            vec![moved.into()],
+        );
+        let hash = index.digests[&old].clone();
         index.digests.insert(moved.into(), hash);
         let map = git::digest(index)?;
         index.digests.insert("studio.bindings.json".into(), map);
@@ -260,7 +261,7 @@ fn release_rollout_recovery_and_audited_rollback() -> Result<()> {
         old["sources"][shared][0]
             .as_str()
             .unwrap()
-            .ends_with("generate_response.rs")
+            .ends_with("project.rs")
     );
     assert!(
         current["sources"][shared][0]

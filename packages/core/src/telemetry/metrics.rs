@@ -60,6 +60,8 @@ pub fn operation(name: &str) -> &'static str {
         SLACK_AUTH,
         DELIVERY,
         STORAGE_OPEN,
+        WORKSPACE,
+        SANDBOX,
         STORAGE_READ,
         STORAGE_WRITE,
         SCHEDULER,
@@ -204,6 +206,7 @@ mod tests {
         let metrics = Metrics::default();
         let mut signal = Signal {
             reason: None,
+            workspace: None,
             started_ms: 0,
             run_id: None,
             execution_id: None,

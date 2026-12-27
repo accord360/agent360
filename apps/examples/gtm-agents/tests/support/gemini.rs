@@ -13,7 +13,7 @@ fn both_live_agents_use_gemini_flash_lite_with_bounded_low_cost_options() -> Res
     configure(
         &mut config,
         false,
-        Models::Gemini {
+        ModelBinding::Provider {
             provider,
             model: DEFAULT_GEMINI_MODEL.into(),
         },
@@ -28,6 +28,23 @@ fn both_live_agents_use_gemini_flash_lite_with_bounded_low_cost_options() -> Res
         let agent = registration.agent();
         assert_eq!(agent.model, "gemini-3.1-flash-lite");
         assert_eq!(agent.max_model_calls, 4);
+        assert_eq!(
+            agent
+                .policy
+                .execution
+                .profiles
+                .entries
+                .values()
+                .map(|b| b.model.clone())
+                .collect::<std::collections::BTreeSet<_>>(),
+            [
+                "gemini-3.1-flash-lite",
+                "gemini-3.5-flash-lite",
+                "gemini-3.6-flash"
+            ]
+            .map(String::from)
+            .into()
+        );
         assert_eq!(agent.model_options.max_output_tokens, Some(1024));
         assert_eq!(
             agent.model_options.thinking,
@@ -37,6 +54,16 @@ fn both_live_agents_use_gemini_flash_lite_with_bounded_low_cost_options() -> Res
     }
     config.runtime.linked_sources = true;
     let app = agent360_sdk::Application::from_config(config)?;
+    for key in ["gtm", "hr"] {
+        assert_eq!(app.studio_models(key).len(), 3);
+        for item in app.model_profiles(key)["eligible"].as_array().unwrap() {
+            assert_eq!(item["calls"], 4);
+            assert_eq!(item["max_output_tokens"], 1024);
+            if item["model"] != DEFAULT_GEMINI_MODEL {
+                assert!(item["thinking"].is_null());
+            }
+        }
+    }
     let candidate = app.git_candidate(agent360_sdk::git::Build {
         application: APPLICATION_KEY.into(),
         repository: "fixture".into(),
@@ -68,7 +95,7 @@ fn model_override_does_not_force_an_incompatible_thinking_level() -> Result<()> 
     configure(
         &mut config,
         false,
-        Models::Gemini {
+        ModelBinding::Provider {
             provider,
             model: "gemini-3.1-pro-preview".into(),
         },
@@ -80,5 +107,37 @@ fn model_override_does_not_force_an_incompatible_thinking_level() -> Result<()> 
             .all(|a| a.agent().model == "gemini-3.1-pro-preview"
                 && a.agent().model_options.thinking.is_none())
     );
+    Ok(())
+}
+
+#[test]
+fn profile_inputs_are_explicit_and_cannot_enable_other_deployments() -> Result<()> {
+    let normal = inventory()?;
+    assert!(!normal.startup_storage(false)?.require_durable);
+    assert!(normal.startup_storage(true)?.require_durable);
+    assert!(normal.build().is_err());
+    assert!(inventory()?.bind_deployment(&"foreign").is_err());
+    let project = project(&ModelBinding::Fixture, true)?;
+    for (key, profile) in [("gtm", "gtm-model"), ("hr", "hr-model")] {
+        let selected = project.agent(key)?;
+        let agent = selected.definition();
+        assert_eq!(agent.model, format!("fixture/{key}"));
+        assert!(agent.policy.studio_models.is_empty());
+        assert_eq!(agent.policy.execution.profiles.entries.len(), 1);
+        assert_eq!(agent.max_model_calls, 8);
+        let index = project.source_index()?;
+        assert_eq!(
+            index.references[&format!("model/{key}")],
+            [
+                format!("model-choice/{profile}"),
+                "model-choice/flash-lite".into(),
+                "model-choice/flash".into()
+            ]
+        );
+        assert_eq!(
+            index.components[&format!("model-choice/{profile}")],
+            [format!("src/agent360_src/model_profiles/{key}_model.rs")]
+        );
+    }
     Ok(())
 }

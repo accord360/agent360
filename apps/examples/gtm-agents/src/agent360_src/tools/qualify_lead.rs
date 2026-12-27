@@ -1,4 +1,4 @@
-use crate::constants::QUALIFY_LEAD;
+use crate::deployment::constants::QUALIFY_LEAD;
 use agent360_sdk::JsonSchema;
 use agent360_sdk::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -16,14 +16,14 @@ pub(crate) struct LeadInput {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[schemars(crate = "agent360_sdk::schema")]
 pub(crate) struct Qualification {
-    company: String,
-    estimated_monthly_usd: u64,
-    qualified: bool,
+    pub(crate) company: String,
+    pub(crate) estimated_monthly_usd: u64,
+    pub(crate) qualified: bool,
     next_step: String,
 }
 
 /// Assess team size and budget using example seat pricing.
-#[agent360_sdk::tool(name = QUALIFY_LEAD)]
+#[agent360_sdk::tool(name = QUALIFY_LEAD, effect = agent360_sdk::Effect::Pure)]
 pub(crate) fn qualify_lead(lead: LeadInput) -> Result<Qualification> {
     if lead.company.trim().is_empty() || lead.seats == 0 {
         return Err(Error(

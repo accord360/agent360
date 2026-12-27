@@ -1,32 +1,37 @@
-use crate::agent360_src::steps::graph::{calculation, step};
-use agent360_sdk::ForEach;
-use agent360_sdk::{Error, Graph, Transition, TypedTask};
+use agent360_sdk::{Error, Workflow, WorkflowBuilder, map};
 use serde_json::{Value, json};
-pub(crate) fn workflow() -> Graph {
-    let capacity = vec![
-        step(
-            "planning-window",
-            TypedTask::new(|event: Value| {
-                event["scheduled_at"]
-                    .as_i64()
-                    .ok_or_else(|| Error("Expected scheduled_at in Unix seconds".into()))
-            }),
-            ForEach::range(1, 6, 1, "estimate-day", "total-capacity").into(),
-        ),
-        step(
-            "estimate-day",
-            TypedTask::new(|day: i64| Ok(json!({"day":day,"demo_slots":if day==5 {2} else {4}}))),
-            Transition::Next("total-capacity".into()),
-        ),
-        step(
-            "total-capacity",
-            TypedTask::new(|days: Vec<Value>| {
-                Ok(
-                    json!({"slots":days.iter().filter_map(|d|d["demo_slots"].as_i64()).sum::<i64>(),"days":days}),
-                )
-            }),
-            Transition::End,
-        ),
-    ];
-    calculation("capacity-plan", capacity)
+
+#[agent360_sdk::workflow(name = "capacity-plan")]
+pub(crate) fn capacity_plan() -> Workflow<Value, Value> {
+    Workflow::deferred(|ctx| {
+        let window = map("planning-window", |event: Value| {
+            event["scheduled_at"]
+                .as_i64()
+                .ok_or_else(|| Error("Expected scheduled_at in Unix seconds".into()))?;
+            Ok(Vec::<Value>::new())
+        });
+        let estimate = map("estimate-day", |mut days: Vec<Value>| {
+            let day = days.len() + 1;
+            let slots = if day == 5 { 2 } else { 4 };
+            days.push(json!({"day": day, "demo_slots": slots}));
+            Ok(days)
+        });
+        let total = map("total-capacity", |days: Vec<Value>| {
+            let slots: i64 = days.iter().filter_map(|d| d["demo_slots"].as_i64()).sum();
+            Ok(json!({"slots": slots, "days": days}))
+        });
+        WorkflowBuilder::new(capacity_plan::NAME)
+            .version("2")
+            .max_steps(66)
+            .then(window)
+            .iterate(
+                ctx,
+                "days-remaining",
+                5,
+                |days| days.len() < 5,
+                estimate,
+                total,
+            )?
+            .build()
+    })
 }

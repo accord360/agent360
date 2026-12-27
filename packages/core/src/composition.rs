@@ -1,6 +1,14 @@
 //! Versioned identities. A retry is a new attempt of the same occurrence.
 use serde::{Deserialize, Serialize};
 
+/// Ordered by minimum recovery protection. Reconciliation is the most restrictive.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Effect {
+    Pure,
+    Idempotent,
+    Reconcile,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DefinitionRef {
     pub application: String,

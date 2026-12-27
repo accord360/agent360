@@ -165,3 +165,26 @@ opt-in ngrok profile for signed HTTP callbacks. See the GTM README for commands.
 [FANOUT.md](FANOUT.md) documents the opt-in cron-to-parent-to-delivery-child fixture,
 including bounded execution, independent retries, SQLite recovery and scoped
 inspection. It uses only local delivery captures and enables no live schedule.
+
+### GTM profiles
+
+Replace the old GTM provider wrapper with SDK `ModelBinding`. The host passes
+a fixture selection or a provider client and primary ID. Each primary profile
+uses its own offline implementation. Both opt into shared Gemini defaults
+and explicitly approve the two host-only alternatives listed in project.rs.
+Model choices use the same reviewed path for GTM and HR but remain independent.
+
+```sh
+AGENT360_EXAMPLE_MODEL_PROVIDER=fixture cargo run --locked -p agent360-gtm-agents -- start-cli agents list
+cargo test --locked -p agent360-gtm-agents --bin gtm-agents
+cargo run --locked -p agent360-gtm-agents -- check-sources
+```
+
+In fixture mode each agent has one selection and eight calls. In Gemini mode
+the host supplies `GEMINI_API_KEY` separately and can override the primary
+ID via `AGENT360_EXAMPLE_MODEL`. Only the default 3.1 Flash-Lite opts into
+Minimal thinking. The alternatives are 3.5 Flash-Lite and 3.6 Flash.
+The host caps both agents at four calls and 1024 output tokens while the project
+allows up to eight calls. The configuration tests use an inert local API key
+and inspect options without making a provider request. Regenerate source
+metadata after changing the inventory.

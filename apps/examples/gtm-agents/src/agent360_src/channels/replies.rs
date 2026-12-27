@@ -1,4 +1,4 @@
-use crate::constants::*;
+use crate::deployment::constants::*;
 pub(crate) fn private(live: bool) -> agent360_sdk::ReplyPolicy {
     fn private_slack(agent: &str, surface: &str, thread: &str, _: &str) -> bool {
         agent == GTM

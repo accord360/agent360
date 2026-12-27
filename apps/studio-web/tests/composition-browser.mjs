@@ -28,11 +28,11 @@ export async function checkComposition(page, evidence = async () => {}) {
     const dialog = page.getByRole("dialog");
     const search = dialog.getByLabel("Search reusable logic");
     await search.fill("qualification");
-    const flow = dialog
+    const tool = dialog
       .locator("button.compose-tile")
-      .filter({ hasText: "Workflow" });
-    assert.equal(await flow.count(), 1);
-    await flow.click();
+      .filter({ hasText: /Tool ·/ });
+    assert.equal(await tool.count(), 1);
+    await tool.click();
     const field = dialog.getByLabel("Placement name");
     if (role === "step") {
       const modify = dialog.getByLabel("Placement to edit");
@@ -57,21 +57,26 @@ export async function checkComposition(page, evidence = async () => {}) {
     assert(await choose.evaluate((el) => document.activeElement === el));
   };
   await uncluttered();
-  await page
-    .getByRole("link", { name: "Workflows", exact: true })
-    .first()
-    .click();
+  await page.getByRole("link", { name: "Tools", exact: true }).first().click();
   await page.locator(".search input").first().fill("qualification");
-  await page.locator('a[href*="qualify-lead"]').first().click();
+  await page.locator('a[href*="qualify_lead"]').first().click();
   await button("Where used").click();
-  await button("Choose a step").waitFor();
+  await page
+    .locator(".compose a")
+    .filter({ hasText: "Lead Intake" })
+    .first()
+    .waitFor();
   await uncluttered();
   assert.match(await words(), /Lead Intake/);
   assert.match(await words(), /GTM Bot/);
   assert.match(await words(), /company/);
   await evidence("consumers");
   await page.reload();
-  await button("Choose a step").waitFor();
+  await page
+    .locator(".compose a")
+    .filter({ hasText: "Lead Intake" })
+    .first()
+    .waitFor();
   await page
     .locator(".compose a")
     .filter({ hasText: "Lead Intake" })
@@ -82,7 +87,10 @@ export async function checkComposition(page, evidence = async () => {}) {
   await page.getByText("GTM Bot", { exact: false }).first().waitFor();
   await use("/agents?component=agent%2Fgtm&tab=references", "tool");
   await open("/workflows?component=workflow%2Fgtm-flow&tab=references");
-  await page.getByText(/Channel event/).waitFor();
+  await page
+    .getByText(/Channel event/)
+    .first()
+    .waitFor();
   await evidence("routes");
   await button("Check access").click();
   await page.getByText("Execution access").waitFor();
@@ -95,11 +103,8 @@ export async function checkComposition(page, evidence = async () => {}) {
   await page.goBack();
   await page.getByRole("link", { name: /Diagnostic catalog/ }).click();
   await page.waitForURL(/components/);
-  await open("/components?section=components&kind=workflow&q=lead");
-  await page
-    .getByText("workflow/qualify-lead", { exact: true })
-    .last()
-    .waitFor();
+  await open("/components?section=components&kind=tool&q=lead");
+  await page.getByText("tool/qualify_lead", { exact: true }).last().waitFor();
   await open("/runs");
   await page
     .locator(".run-item, #trace-detail")

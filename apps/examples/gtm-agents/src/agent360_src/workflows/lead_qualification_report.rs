@@ -2,19 +2,18 @@
 use crate::{
     agent360_src::{
         sandboxes::report_builder,
-        steps::graph::{graph, step},
         tables::{
             lead_qualifications::{self, Assessment},
             leads::{self, Lead},
         },
-        tools::LeadInput,
+        tools::qualify_lead::LeadInput,
         workspaces::lead_reports,
     },
-    constants::{APPLICATION_KEY, DEMO_OWNER, QUALIFY_LEAD},
+    deployment::constants::{APPLICATION_KEY, DEMO_OWNER, QUALIFY_LEAD},
 };
 use agent360_sdk::{
-    ComponentCall, Contract, Effect, Error, Graph, GraphTask, Input, Invocation, ProjectBindings,
-    Result, SandboxHandle, StepHost, TaskOutcome, Transition,
+    ComponentCall, Effect, Error, Graph, Invocation, ProjectBindings, Result, SandboxHandle,
+    StepContext, WorkflowBuilder, authoring::scoped_step,
 };
 use agent360_sdk::{
     StorageServices, Workspace,
@@ -30,7 +29,7 @@ pub(crate) const ID: &str = "lead-qualification-report";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+pub(crate) struct Request {
     operation_id: String,
     lead: LeadInput,
 }
@@ -45,6 +44,8 @@ pub(crate) struct Resources {
     renderer: Renderer,
     application: String,
     provision: bool,
+    #[cfg(test)]
+    probe: Arc<std::sync::OnceLock<Arc<Reports>>>,
 }
 impl Resources {
     #[cfg(test)]
@@ -103,14 +104,14 @@ impl Resources {
             application,
             renderer,
             provision,
+            #[cfg(test)]
+            probe: Default::default(),
         })
     }
 }
 
 struct Reports {
-    rows: Option<TablePair<Lead, Assessment>>,
-    renderer: SandboxHandle,
-    resources: Option<Resources>,
+    rows: Option<Arc<TablePair<Lead, Assessment>>>,
     #[cfg(test)]
     fail_next_render: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -120,7 +121,7 @@ struct Reports {
 }
 impl Reports {
     fn rows(&self) -> Result<&TablePair<Lead, Assessment>> {
-        self.rows.as_ref().ok_or_else(unavailable)
+        self.rows.as_deref().ok_or_else(unavailable)
     }
 }
 fn operator(ctx: &Invocation) -> Result<&str> {
@@ -151,151 +152,158 @@ fn tool() -> ComponentCall {
 fn unavailable() -> Error {
     Error("report operation unavailable".into())
 }
-struct RecordAssessment(Arc<Reports>);
-impl GraphTask for RecordAssessment {
-    fn references(&self) -> Vec<ComponentCall> {
-        vec![tool()]
+fn record_assessment(
+    reports: &Reports,
+    request: Request,
+    step: &StepContext<'_>,
+) -> Result<String> {
+    let ctx = step.invocation;
+    operator(ctx)?;
+    let Request { operation_id, lead } = request;
+    if !(1..=64).contains(&operation_id.len())
+        || !operation_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        || lead.company.trim().is_empty()
+        || lead.company.len() > 256
+        || lead.company.chars().any(char::is_control)
+        || lead.seats == 0
+    {
+        return Err(Error("invalid report operation or lead".into()));
     }
-    fn execute(&self, input: Value, host: &dyn StepHost, ctx: &Invocation) -> Result<TaskOutcome> {
-        operator(ctx)?;
-        let Request { operation_id, lead } =
-            serde_json::from_value(input).map_err(|_| Error("invalid report input".into()))?;
-        if !(1..=64).contains(&operation_id.len())
-            || !operation_id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            || lead.company.trim().is_empty()
-            || lead.company.len() > 256
-            || lead.company.chars().any(char::is_control)
-            || lead.seats == 0
-        {
-            return Err(Error("invalid report operation or lead".into()));
+    let input = json!(lead);
+    reports.rows()?.insert(ctx, &operation_id, &input, || {
+        #[cfg(test)]
+        reports
+            .qualifications
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let result: Value = step.call(0, &lead)?;
+        if result["company"] != lead.company {
+            return Err(unavailable());
         }
-        let reports = &self.0;
-        let input = json!(lead);
-        reports.rows()?.insert(ctx, &operation_id, &input, || {
-            #[cfg(test)]
-            reports
-                .qualifications
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let TaskOutcome::Completed(result) = host.call(&tool(), json!(lead), ctx)? else {
-                return Err(unavailable());
-            };
-            if result["company"] != lead.company {
-                return Err(unavailable());
-            }
-            let now = unix_time_ms();
-            let id = agent360_sdk::project::new_row_id();
-            let result = Assessment {
-                id: agent360_sdk::project::new_row_id(),
-                operation_id: operation_id.clone(),
-                lead_id: id.clone(),
-                seats: lead.seats,
-                monthly_budget_usd: lead.monthly_budget_usd,
-                qualified: result["qualified"].as_bool().ok_or_else(unavailable)?,
-                estimated_monthly_usd: result["estimated_monthly_usd"]
-                    .as_u64()
-                    .ok_or_else(unavailable)?,
-                next_step: result["next_step"].as_str().ok_or_else(unavailable)?.into(),
-                run_id: ctx.run_id.clone(),
-                definition_revision: 1,
+        let now = unix_time_ms();
+        let id = agent360_sdk::project::new_row_id();
+        let result = Assessment {
+            id: agent360_sdk::project::new_row_id(),
+            operation_id: operation_id.clone(),
+            lead_id: id.clone(),
+            seats: lead.seats,
+            monthly_budget_usd: lead.monthly_budget_usd,
+            qualified: result["qualified"].as_bool().ok_or_else(unavailable)?,
+            estimated_monthly_usd: result["estimated_monthly_usd"]
+                .as_u64()
+                .ok_or_else(unavailable)?,
+            next_step: result["next_step"].as_str().ok_or_else(unavailable)?.into(),
+            run_id: ctx.run_id.clone(),
+            definition_revision: 1,
+            created_ms: now,
+        };
+        Ok((
+            Lead {
+                id,
+                company: lead.company,
                 created_ms: now,
-            };
-            Ok((
-                Lead {
-                    id,
-                    company: lead.company,
-                    created_ms: now,
-                    updated_ms: now,
-                },
-                result,
-            ))
-        })?;
-        Ok(TaskOutcome::Completed(json!(operation_id)))
-    }
+                updated_ms: now,
+            },
+            result,
+        ))
+    })?;
+    Ok(operation_id)
 }
 
-struct Render(Arc<Reports>);
-impl GraphTask for Render {
-    fn execute(&self, input: Value, _: &dyn StepHost, ctx: &Invocation) -> Result<TaskOutcome> {
-        operator(ctx)?;
-        let operation = input.as_str().ok_or_else(unavailable)?;
-        let reports = &self.0;
-        let resources = reports.resources.as_ref().ok_or_else(unavailable)?;
-        let artifact = reports.rows()?.render(ctx, operation, |_, result| {
-            #[cfg(test)]
-            if reports
-                .fail_next_render
-                .swap(false, std::sync::atomic::Ordering::Relaxed)
-            {
-                return Err(Error("simulated render failure".into()));
-            }
-            let facts = json!({
-                "qualified":result.qualified,
-                "estimated_monthly_usd":result.estimated_monthly_usd
-            });
-            match &resources.renderer {
-                Renderer::Isolated(adapter) => {
-                    reports.renderer.render_isolated(adapter, &facts, || {
-                        resources.data.check(DataAction::Render, ctx).is_ok()
-                    })
-                }
-                #[cfg(test)]
-                Renderer::Fixture => Ok(reports.renderer.render(ctx, &facts)?.read(ctx)?.into()),
-            }
-        })?;
+fn render_report(
+    reports: &Reports,
+    renderer: &SandboxHandle,
+    resources: Option<&Resources>,
+    operation: String,
+    step: &StepContext<'_>,
+) -> Result<Value> {
+    let ctx = step.invocation;
+    operator(ctx)?;
+    let resources = resources.ok_or_else(unavailable)?;
+    let artifact = reports.rows()?.render(ctx, &operation, |_, result| {
         #[cfg(test)]
         if reports
-            .lose_ack
+            .fail_next_render
             .swap(false, std::sync::atomic::Ordering::Relaxed)
         {
-            return Err(Error("simulated lost acknowledgement".into()));
+            return Err(Error("simulated render failure".into()));
         }
-        Ok(TaskOutcome::Completed(
-            json!({"artifact_id":artifact.reference}),
-        ))
+        let facts = json!({
+            "qualified":result.qualified,
+            "estimated_monthly_usd":result.estimated_monthly_usd
+        });
+        match &resources.renderer {
+            Renderer::Isolated(adapter) => renderer.render_isolated(adapter, &facts, || {
+                resources.data.check(DataAction::Render, ctx).is_ok()
+            }),
+            #[cfg(test)]
+            Renderer::Fixture => Ok(renderer.render(ctx, &facts)?.read(ctx)?.into()),
+        }
+    })?;
+    #[cfg(test)]
+    if reports
+        .lose_ack
+        .swap(false, std::sync::atomic::Ordering::Relaxed)
+    {
+        return Err(Error("simulated lost acknowledgement".into()));
     }
+    Ok(json!({"artifact_id":artifact.reference}))
 }
 
 #[cfg(test)]
 fn workflow(bindings: &mut ProjectBindings<'_>) -> Result<Graph> {
     bound_workflow(bindings, None)
 }
-pub(crate) fn bound_workflow(
+/// Disabled unless the deployment explicitly opts into this report.
+pub(crate) const ENABLE_QUALIFICATION_REPORT: bool = false;
+#[agent360_sdk::workflow(name = ID)]
+pub(crate) fn lead_qualification_report() -> agent360_sdk::Workflow<Request, Value> {
+    agent360_sdk::Workflow::optional(
+        "Inactive report workflow. Enable in workflows/lead_qualification_report.rs and regenerate the index.",
+        bound_workflow,
+    )
+}
+fn bound_workflow(
     bindings: &mut ProjectBindings<'_>,
     resources: Option<Resources>,
 ) -> Result<Graph> {
-    let workspace = bindings.workspace(lead_reports::ID)?;
+    let workspace = bindings.report_workspace(lead_reports::ID)?;
     let leads = bindings.table(leads::ID)?;
     let assessments = bindings.table(lead_qualifications::ID)?;
-    let renderer = bindings.sandbox(report_builder::ID, &workspace)?;
+    let renderer = bindings.renderer_for("render-report",report_builder::ID, &workspace)?;
     let rows = if let Some(runtime) = &resources {
         let pair = runtime.data.bind(leads, assessments)?;
-        if runtime.provision {
-            let deployment = Invocation {
-                application: runtime.application.clone(),
-                caller: "deployment".into(),
-                ..Default::default()
-            };
-            pair.provision(
-                &deployment,
-                SchemaReview {
-                    previous: None,
-                    migration: "initialize-gtm-v1",
-                    recovery: "retain-gtm-v1",
-                },
-                |_, _| false,
-            )?;
-        }
-        pair.ready()?;
+        let pair = Arc::new(pair);
+        let application = runtime.application.clone();
+        let provision = runtime.provision;
+        let selected = pair.clone();
+        bindings.after_validation(move || {
+            let pair = selected;
+            if provision {
+                let deployment = Invocation {
+                    application,
+                    caller: "deployment".into(),
+                    ..Default::default()
+                };
+                pair.provision(
+                    &deployment,
+                    SchemaReview {
+                        previous: None,
+                        migration: "initialize-gtm-v1",
+                        recovery: "retain-gtm-v1",
+                    },
+                    |_, _| false,
+                )?;
+            }
+            pair.ready()
+        });
         Some(pair)
     } else {
         None
     };
     let reports = Arc::new(Reports {
         rows,
-        resources,
-        renderer,
         #[cfg(test)]
         fail_next_render: Default::default(),
         #[cfg(test)]
@@ -303,27 +311,42 @@ pub(crate) fn bound_workflow(
         #[cfg(test)]
         qualifications: Default::default(),
     });
-    let mut record = step(
+    #[cfg(test)]
+    if let Some(bound) = &resources {
+        bound
+            .probe
+            .set(reports.clone())
+            .map_err(|_| unavailable())?;
+    }
+    let rows = reports.clone();
+    let record = scoped_step(
         "qualify-and-record",
-        RecordAssessment(reports.clone()),
-        Transition::Next("render-report".into()),
+        Effect::Idempotent,
+        vec![tool()],
+        move |request, step| record_assessment(&rows, request, step),
     );
-    record.input = Input::Root;
-    record.effect = Effect::Idempotent;
-    record.output = Contract::typed::<String>();
-    let mut render = step("render-report", Render(reports), Transition::End);
-    render.effect = Effect::Idempotent;
-    let mut flow = graph(ID, Contract::typed::<Request>(), vec![record, render]);
-    flow.output = Contract::typed::<Value>();
-    Ok(flow)
+    let render = scoped_step(
+        "render-report",
+        Effect::Idempotent,
+        vec![],
+        move |operation, step| {
+            render_report(&reports, &renderer, resources.as_ref(), operation, step)
+        },
+    );
+    WorkflowBuilder::new(ID)
+        .max_steps(8)
+        .then(record)
+        .then(render)
+        .build()
 }
 
 #[cfg(test)]
 mod tests {
+    use agent360_sdk::ModelBinding;
     use super::*;
-    use crate::agent360_src::{models::gemini_flash::Models, project::declare};
+    use crate::{deployment::declare};
     use agent360_sdk::{Host, MemoryRunStore, Project, ProjectSource, RunStatus, VerifiedCaller};
-    use std::{any::Any, sync::atomic::Ordering};
+    use std::sync::atomic::Ordering;
 
     #[test]
     #[ignore = "requires local pinned renderer image and Docker"]
@@ -341,21 +364,14 @@ mod tests {
             let services = StorageServices::shared(db.clone(), true)
                 .in_workspace(&workspace, APPLICATION_KEY)?;
             let bound = Resources::deployed(&services, &workspace, &image, attempt == 0)?;
-            let project = crate::agent360_src::project::declare_bound(
-                &Models::Fixture,
-                false,
-                true,
-                Some(bound),
-            )?;
+            let probe = bound.probe.clone();
+            let project =
+                crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(bound))?;
             let mut config = project.launch_config(services.run_store)?;
             config.conversation_store = services.conversation_store;
             config.memory_store = services.memory_store;
             let app = Application::from_config_in(config, workspace)?;
-            let node = &app.workflow(ID)?.nodes["qualify-and-record"];
-            let reports = &(&*node.task as &dyn Any)
-                .downcast_ref::<RecordAssessment>()
-                .unwrap()
-                .0;
+            let reports = probe.get().unwrap();
             reports
                 .fail_next_render
                 .store(attempt != 1, Ordering::Relaxed);
@@ -413,17 +429,18 @@ mod tests {
     fn offline() -> Result<Project> {
         let services = StorageServices::shared(Arc::new(MemoryRunStore::default()), false);
         let resources = Resources::bind(&services, &Workspace::default(), Renderer::Fixture, true)?;
-        crate::agent360_src::project::declare_bound(&Models::Fixture, false, true, Some(resources))
+        crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(resources))
     }
     fn fixture() -> Result<(Host<Arc<MemoryRunStore>>, Arc<Reports>, Invocation)> {
-        let host = Host::from_config(offline()?.config(Arc::new(MemoryRunStore::default()))?)?;
+        let store = Arc::new(MemoryRunStore::default());
+        let services = StorageServices::shared(store.clone(), false);
+        let resources = Resources::bind(&services, &Workspace::default(), Renderer::Fixture, true)?;
+        let probe = resources.probe.clone();
+        let project =
+            crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(resources))?;
+        let host = Host::from_config(project.config(store)?)?;
         let app = host.application();
-        let node = &app.workflow(ID)?.nodes["qualify-and-record"];
-        let reports = (&*node.task as &dyn Any)
-            .downcast_ref::<RecordAssessment>()
-            .unwrap()
-            .0
-            .clone();
+        let reports = probe.get().unwrap().clone();
         let owner = VerifiedCaller::new(DEMO_OWNER)?;
         let ctx = Invocation {
             caller: DEMO_OWNER.into(),
@@ -512,7 +529,7 @@ mod tests {
 
     #[test]
     fn reporting_is_explicit_and_inspection_only_returns_contracts() -> Result<()> {
-        let base = declare(&Models::Fixture, false, false)?;
+        let base = declare(&ModelBinding::Fixture, false, false)?;
         let enabled = offline()?;
         let workflows = |project: &Project| {
             project
@@ -522,17 +539,37 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>()
         };
         let default = workflows(&base);
-        assert_eq!(default.len(), 9);
+        assert_eq!(default.len(), 8);
         let key = format!("workflow/{ID}");
-        let mut nine = workflows(&enabled);
-        assert!(nine.remove(&key));
-        assert_eq!(nine, default);
+        let mut enabled_workflows = workflows(&enabled);
+        assert!(enabled_workflows.remove(&key));
+        assert_eq!(enabled_workflows, default);
         assert!(base.host()?.application().workflow(ID).is_err());
         assert!(enabled.host().is_err());
+        let base_plan = base.storage_plan().unwrap();
+        let report_plan = enabled.storage_plan().unwrap();
+        assert!(!base_plan.require_durable && report_plan.require_durable);
+        for role in [
+            agent360_sdk::StorageRole::Tables,
+            agent360_sdk::StorageRole::Artifacts,
+        ] {
+            assert!(!base_plan.roles.iter().any(|(r, _)| *r == role));
+            assert!(report_plan.roles.contains(&(role, "primary")));
+        }
         let host = Host::from_config(enabled.config(Arc::new(MemoryRunStore::default()))?)?;
         let app = host.application();
         let index = enabled.source_index()?;
         let manifest = app.validate_project_sources(&index)?;
+        let step=format!("step/{}",json!([ID,"render-report"]));
+        let ws=&manifest.entries["workspace/lead-reports"];
+        let fields=&ws.schema["properties"];
+        assert_eq!(fields["consumers"]["const"][&key][0]["step"],"render-report");
+        assert_eq!(fields["max_input_bytes"]["const"],512);
+        assert_eq!(fields["max_output_bytes"]["const"],1024);
+        assert!(manifest.entries[&step].dependencies.contains("sandbox/report-builder"));
+        for other in ["agent/gtm","agent/hr"]{
+            assert!(fields["consumers"]["const"].get(other).is_none());
+        }
         let links = &manifest.entries[&key].dependencies;
         for resource in [
             "table/leads",
@@ -579,17 +616,20 @@ mod tests {
     fn reporting_requires_real_matching_declarations() {
         const FILE: ProjectSource = ProjectSource::new("src/agent360_src/project.rs", "fixture");
         let base = || Project::builder(APPLICATION_KEY, FILE).resource_workflow(workflow, FILE);
-        let workspace = || base().workspace(lead_reports::workspace(), FILE);
+        let workspace = || base().mounted_workspace(lead_reports::ID,lead_reports::lead_reports().unwrap(), FILE);
         let tables = || {
             workspace()
-                .table(leads::table(), FILE)
-                .table(lead_qualifications::table(), FILE)
+                .table(leads::leads().named(leads::ID), FILE)
+                .table(
+                    lead_qualifications::lead_qualifications().named(lead_qualifications::ID),
+                    FILE,
+                )
         };
         for (builder, expected) in [
             (base(), "workspace/lead-reports"),
             (workspace(), "table/leads"),
             (
-                workspace().table(leads::table(), FILE),
+                workspace().table(leads::leads().named(leads::ID), FILE),
                 "table/lead_qualifications",
             ),
             (
@@ -601,11 +641,11 @@ mod tests {
             ),
             (tables(), "sandbox/report-builder"),
             (
-                tables().sandbox(
-                    agent360_sdk::SandboxPolicy {
-                        network: true,
-                        ..report_builder::policy()
-                    },
+                tables().execution_sandbox(report_builder::ID,{
+                    let mut configured=report_builder::report_builder().unwrap();
+                    configured.0.isolated=false;
+                    configured
+                },
                     FILE,
                 ),
                 "unsupported or incompatible",
@@ -641,12 +681,9 @@ mod tests {
                     !block.load(Ordering::SeqCst) && operator(c).is_ok()
                 }),
             )?;
-            let project = crate::agent360_src::project::declare_bound(
-                &Models::Fixture,
-                false,
-                true,
-                Some(resources),
-            )?;
+            let probe = resources.probe.clone();
+            let project =
+                crate::deployment::declare_bound(&ModelBinding::Fixture, false, true, Some(resources))?;
             let mut cfg = project.config(store.clone())?;
             let mut sources = project.source_index()?;
             if let Some(key) = change {
@@ -656,24 +693,15 @@ mod tests {
             }
             cfg.runtime.project_sources = Some(sources);
             cfg.runtime.linked_sources = true;
-            Application::from_config(cfg)
+            Ok::<_, Error>((Application::from_config(cfg)?, probe.get().unwrap().clone()))
         };
-        let app = open(None)?;
+        let (app, original) = open(None)?;
         let owner = VerifiedCaller::new(DEMO_OWNER)?;
         let ctx = Invocation {
             caller: DEMO_OWNER.into(),
             user_id: Some(app.ensure_user(&owner)?.user_id),
             ..Default::default()
         };
-        let reports = |app: &Application<'_, Arc<MemoryRunStore>>| {
-            let node = &app.workflow(ID).unwrap().nodes["qualify-and-record"];
-            (&*node.task as &dyn Any)
-                .downcast_ref::<RecordAssessment>()
-                .unwrap()
-                .0
-                .clone()
-        };
-        let original = reports(&app);
         original.fail_next_render.store(true, Ordering::Relaxed);
         let failed = app.run_workflow(ID, "paused", synthetic(), ctx.clone())?;
         assert_eq!(failed.status, RunStatus::Failed);
@@ -687,7 +715,7 @@ mod tests {
             "sandbox/report-builder",
             "workspace/lead-reports",
         ] {
-            let newer = open(Some(key))?;
+            let (newer, newer_reports) = open(Some(key))?;
             assert!(newer.resume_workflow("paused").is_err());
             let other = newer.run_workflow(ID, key, synthetic(), ctx.clone())?;
             assert_eq!(other.status, RunStatus::Failed);
@@ -695,26 +723,26 @@ mod tests {
                 other.context.release_graph.unwrap()["resources"][key],
                 evidence["graph"]["resources"][key]
             );
-            assert_eq!(reports(&newer).qualifications.load(Ordering::Relaxed), 0);
+            assert_eq!(newer_reports.qualifications.load(Ordering::Relaxed), 0);
             assert_eq!(
                 newer.studio_trace(&owner, "paused")?.1["execution"]["graph"],
                 evidence["graph"]
             );
         }
-        let old = open(None)?;
+        let (old, old_reports) = open(None)?;
         revoked.store(true, Ordering::SeqCst);
         assert_eq!(old.resume_workflow("paused")?.status, RunStatus::Failed);
         assert!(store.list("project-artifacts-v1")?.is_empty());
         revoked.store(false, Ordering::SeqCst);
-        reports(&old).lose_ack.store(true, Ordering::Relaxed);
+        old_reports.lose_ack.store(true, Ordering::Relaxed);
         assert_eq!(old.resume_workflow("paused")?.status, RunStatus::Failed);
         let receipt = store.list("project-artifacts-v1")?.remove(0).1.value;
-        let restored = open(None)?;
+        let (restored, restored_reports) = open(None)?;
         let done = restored.resume_workflow("paused")?;
         assert_eq!(done.status, RunStatus::Succeeded, "{:?}", done.error);
         assert_eq!(done.context.release_pin, failed.context.release_pin);
         assert_eq!(done.output.unwrap()["artifact_id"], receipt["id"]);
-        assert_eq!(reports(&restored).qualifications.load(Ordering::Relaxed), 0);
+        assert_eq!(restored_reports.qualifications.load(Ordering::Relaxed), 0);
         for (scope, value) in [
             ("project-data-v1", saved),
             ("project-artifacts-v1", receipt),
@@ -818,9 +846,18 @@ mod tests {
                 assert_eq!(run.status,RunStatus::Failed);
             }
         }
-        let qualified = app
-            .execute_workflow("qualify-lead", synthetic()["lead"].clone(), ctx.clone())?
-            .output
+        let intake = app.run_workflow(
+            "lead-intake",
+            "ordinary-intake",
+            synthetic()["lead"].clone(),
+            ctx.clone(),
+        )?;
+        assert_eq!(intake.status, RunStatus::Succeeded, "{:?}", intake.error);
+        let qualified = intake
+            .steps
+            .values()
+            .find(|s| s.node == "qualify-lead")
+            .and_then(|s| s.output.as_ref())
             .ok_or_else(unavailable)?;
         assert_eq!(qualified["qualified"], true);
         let caller = VerifiedCaller::new(DEMO_OWNER)?;
@@ -833,10 +870,10 @@ mod tests {
         ] {
             let reply = app.dispatch(
                 agent360_sdk::IncomingEvent {
-                    trigger: crate::constants::USER_MESSAGE.into(),
+                    trigger: crate::deployment::constants::USER_MESSAGE.into(),
                     event_id: format!("chat-{agent}"),
                     target: Some(agent.into()),
-                    surface: Some(crate::constants::WEB.into()),
+                    surface: Some(crate::deployment::constants::WEB.into()),
                     thread: Some("synthetic".into()),
                     conversation: None,
                     payload: json!(query),

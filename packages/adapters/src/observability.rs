@@ -24,6 +24,9 @@ where
 
 /// Install once in main, before launching. No remote exporter or file output is configured.
 pub fn init_from_env() -> Result<()> {
+    init("text", false)
+}
+fn init(default_format: &str, preserve_existing: bool) -> Result<()> {
     let level = std::env::var("AGENT360_LOG_LEVEL").unwrap_or_else(|_| "info".into());
     let level = match level.as_str() {
         "off" => LevelFilter::OFF,
@@ -40,7 +43,7 @@ pub fn init_from_env() -> Result<()> {
     };
     // Third-party HTTP/TLS libraries are excluded even at trace level.
     let filter = Targets::new().with_target("agent360", level);
-    let format = std::env::var("AGENT360_LOG_FORMAT").unwrap_or_else(|_| "text".into());
+    let format = std::env::var("AGENT360_LOG_FORMAT").unwrap_or_else(|_| default_format.into());
     let result = match format.as_str() {
         "text" => tracing_subscriber::registry()
             .with(
@@ -60,6 +63,9 @@ pub fn init_from_env() -> Result<()> {
             .try_init(),
         _ => return Err(Error("AGENT360_LOG_FORMAT must be text or json".into())),
     };
+    if preserve_existing && tracing::dispatcher::has_been_set() {
+        return Ok(());
+    }
     result.map_err(|_| {
         Error("a tracing subscriber is already installed; initialize logging only once".into())
     })
@@ -105,7 +111,10 @@ pub(crate) mod tests {
             .json()
             .with_writer(output.clone())
             .finish();
-        let operation = telemetry::Operation::start(telemetry::HTTP);
+        let dispatcher = tracing::Dispatch::new(subscriber);
+        let operation = tracing::dispatcher::with_default(&dispatcher, || {
+            telemetry::Operation::start(telemetry::HTTP)
+        });
         let expected = operation.context();
         operation
             .in_context(async {
@@ -124,7 +133,7 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             })
-            .with_subscriber(subscriber)
+            .with_subscriber(dispatcher)
             .await;
         assert!(telemetry::current_context().is_none());
         let text = output.text();
@@ -137,6 +146,8 @@ pub(crate) mod tests {
     }
 }
 
+mod policy;
+pub use policy::*;
 mod otel;
 pub(crate) mod victoria;
 pub use otel::{TelemetryGuard, start_telemetry};

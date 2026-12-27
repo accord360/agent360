@@ -102,8 +102,13 @@ async fn observe_request(
 }
 
 mod admin;
+pub mod server;
 pub use admin::StudioAccess;
 pub trait IdentityVerifier: Send + Sync {
+    /// Explicit, project-scoped grants for typed custom routes. Denied by default.
+    fn allows_route(&self, _: &VerifiedCaller, _application: &str, _permission: &str) -> bool {
+        false
+    }
     fn webhook_auth_method(&self) -> Option<&'static str> {
         None
     }
@@ -215,6 +220,20 @@ fn router_with_connections<S: RunStore + 'static>(
     settings: HttpSettings,
     slack_connections: ResolvedSlackConnections,
 ) -> Result<Router> {
+    Ok(
+        standard_routes(app, identity, settings, slack_connections, true)?
+            .layer(axum::middleware::from_fn(observe_request))
+            .layer(DefaultBodyLimit::max(constants::MAX_HTTP_BODY)),
+    )
+}
+
+fn standard_routes<S: RunStore + 'static>(
+    app: Arc<Application<'static, S>>,
+    identity: Arc<dyn IdentityVerifier>,
+    settings: HttpSettings,
+    slack_connections: ResolvedSlackConnections,
+    admin: bool,
+) -> Result<Router> {
     app.validate()?;
     let web = app.surface(&settings.web_surface).ok();
     if web.is_some_and(|surface| surface != &ChatSurface::Web) {
@@ -230,42 +249,45 @@ fn router_with_connections<S: RunStore + 'static>(
             "chat adapters require a registered message trigger".into(),
         ));
     }
-    let mut routes = admin::routes::<S>()
-        .route("/v1/operator", post(operator::<S>))
-        .route("/v1/metrics", axum::routing::get(metrics::<S>))
-        .route(
-            constants::HEALTH_ROUTE,
-            axum::routing::get(|State(state): State<HttpState<S>>| async move {
-                if matches!(
-                    crate::observability::spawn_blocking(move || state.app.release_ready()).await,
-                    Ok(Ok(()))
-                ) {
-                    (StatusCode::OK, Json(json!({"status":"ok"})))
-                } else {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({"status":"unavailable"})),
-                    )
-                }
-            }),
-        )
-        .route(
-            constants::SLACK_MANIFEST_ROUTE,
-            axum::routing::get(slack_manifest::<S>),
-        )
-        .route(constants::WEBHOOK_ROUTE, post(webhook::<S>))
-        .route(
-            "/v1/runs/{run}/observation",
-            axum::routing::get(observation::<S>),
-        )
-        .route(constants::EVENTS_ROUTE, axum::routing::get(events::<S>))
-        .route(constants::RUN_ROUTE, axum::routing::get(inspect::<S>))
-        .route("/v1/runs/{run}/cancel", post(cancel::<S>))
-        .route("/v1/runs/{run}/children", axum::routing::get(children::<S>))
-        .route(
-            "/v1/runs/{run}/children/{child}/retry",
-            post(retry_child::<S>),
-        );
+    let mut routes = if admin {
+        admin::routes::<S>().route("/v1/operator", post(operator::<S>))
+    } else {
+        Router::new()
+    }
+    .route("/v1/metrics", axum::routing::get(metrics::<S>))
+    .route(
+        constants::HEALTH_ROUTE,
+        axum::routing::get(|State(state): State<HttpState<S>>| async move {
+            if matches!(
+                crate::observability::spawn_blocking(move || state.app.release_ready()).await,
+                Ok(Ok(()))
+            ) {
+                (StatusCode::OK, Json(json!({"status":"ok"})))
+            } else {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"status":"unavailable"})),
+                )
+            }
+        }),
+    )
+    .route(
+        constants::SLACK_MANIFEST_ROUTE,
+        axum::routing::get(slack_manifest::<S>),
+    )
+    .route(constants::WEBHOOK_ROUTE, post(webhook::<S>))
+    .route(
+        "/v1/runs/{run}/observation",
+        axum::routing::get(observation::<S>),
+    )
+    .route(constants::EVENTS_ROUTE, axum::routing::get(events::<S>))
+    .route(constants::RUN_ROUTE, axum::routing::get(inspect::<S>))
+    .route("/v1/runs/{run}/cancel", post(cancel::<S>))
+    .route("/v1/runs/{run}/children", axum::routing::get(children::<S>))
+    .route(
+        "/v1/runs/{run}/children/{child}/retry",
+        post(retry_child::<S>),
+    );
     if web.is_some() {
         routes = routes
             .route("/v1/chat/actions", post(message_action::<S>))
@@ -283,16 +305,13 @@ fn router_with_connections<S: RunStore + 'static>(
             .route(constants::SLACK_ROUTE, post(slack_ingress::<S>))
             .route(constants::SLACK_ACTION_ROUTE, post(slack_actions::<S>));
     }
-    Ok(routes
-        .layer(axum::middleware::from_fn(observe_request))
-        .layer(DefaultBodyLimit::max(constants::MAX_HTTP_BODY))
-        .with_state(HttpState {
-            playground: Arc::default(),
-            app,
-            identity,
-            settings,
-            slack_connections: Arc::new(slack_connections),
-        }))
+    Ok(routes.with_state(HttpState {
+        playground: Arc::default(),
+        app,
+        identity,
+        settings,
+        slack_connections: Arc::new(slack_connections),
+    }))
 }
 
 async fn metrics<S: RunStore + 'static>(

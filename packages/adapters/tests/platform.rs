@@ -3825,3 +3825,6 @@ fn playground_refuses_stale_pins_code_invalid_output_and_expired_work() {
         })
         .unwrap();
 }
+
+#[path = "platform/project_server.rs"]
+mod project_server;

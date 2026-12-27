@@ -70,6 +70,9 @@ impl ToolPolicy {
             .as_ref()
             .is_none_or(|names| names.contains(name))
     }
+    pub fn requires_approval(&self, name: &str) -> bool {
+        self.protected.contains(name)
+    }
     pub fn permits(&self, request: &ToolRequest) -> bool {
         self.allows(&request.call.name)
             && (!self.protected.contains(&request.call.name)

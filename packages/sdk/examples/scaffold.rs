@@ -22,16 +22,27 @@ edition = "2024"
 [dependencies]
 agent360-sdk = {{ path = {} }}
 serde_json = "1"
+
+[build-dependencies]
+agent360-sdk-build = {{ path = {} }}
 "#,
-            serde_json::to_string(env!("CARGO_MANIFEST_DIR"))?
+            serde_json::to_string(env!("CARGO_MANIFEST_DIR"))?,
+            serde_json::to_string(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk-build")
+            )?
         ),
+    )?;
+    fs::create_dir(root.join("examples"))?;
+    fs::write(
+        root.join("examples/embedded.rs"),
+        include_str!("../templates/embedded.rs"),
     )?;
     fs::write(
         root.join("src/main.rs"),
         include_str!("../templates/src/main.rs"),
     )?;
     fs::write(
-        root.join("src/application.rs"),
-        include_str!("../templates/src/application.rs"),
+        root.join("build.rs"),
+        "fn main() { agent360_sdk_build::build(); }\n",
     )
 }

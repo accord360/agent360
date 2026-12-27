@@ -1,10 +1,14 @@
-use super::routes::Routes;
-use agent360_sdk::{ProjectTrigger, Result, project_source};
+use agent360_sdk::{WorkflowTrigger, builtins};
 
-pub(crate) fn trigger(routes: &mut Routes) -> Result<Option<ProjectTrigger>> {
-    let settings = routes.settings(
-        "discount-request",
-        project_source!("triggers/discount_request.rs"),
-    )?;
-    Ok(settings.map(|input| input.build()))
+#[agent360_sdk::trigger(name = "discount-request")]
+pub(crate) fn discount_request() -> WorkflowTrigger {
+    builtins::WEBHOOK.verify(agent360_sdk::WebhookAccess::VerifiedCaller)
+}
+
+#[test]
+fn configured_trigger_has_no_implicit_destination() {
+    let trigger = discount_request();
+    assert_eq!(trigger.kind(), builtins::WEBHOOK);
+    assert_eq!(trigger.schedule_expression(), None);
+    assert_eq!(discount_request::TRIGGER_ID, "discount-request");
 }

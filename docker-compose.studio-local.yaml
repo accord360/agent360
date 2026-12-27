@@ -60,6 +60,7 @@ services:
       SOURCE_PROJECT: default
       SOURCE_APPLICATION: gtm-agents-demo
       SOURCE_ROLE: ${AGENT360_LOCAL_ROLE:-prompt}
+      SOURCE_ROUTE_TARGETS: ${AGENT360_LOCAL_ROUTE_TARGETS:-}
     volumes:
       - gtm-writer-ipc:/ipc
       - gtm-writer-state:/state

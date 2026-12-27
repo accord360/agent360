@@ -471,3 +471,20 @@ URL is added. HTTP callbacks still require configured signature verification;
 Socket Mode continues to deliver its actions over the socket. Omit the public
 origin to retain a URL-free Socket Mode manifest. The GTM connection uses
 `AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_PUBLIC_BASE_URL`.
+
+### Profile evidence matrix
+
+| Explicit need | Required evidence and transport |
+| --- | --- |
+| Text input or text output | The text request and response representation and a tested text operation |
+| Image input or output, audio or video in either direction | Unavailable in the current message transport, even with an adapter declaration or opposite-direction proof |
+| Tool calls or structured output | Matching tested operation for the exact adapter version and model |
+| Streaming | A streaming implementation and matching tested operation |
+| Live verification | Every required operation has live evidence. A live-only request without other needs requires live text. |
+| Cost or latency preference | Advisory only. No eligibility, price or speed guarantee. |
+
+A profile combines explicit needs with those of the consumer. A failed, blank-suite,
+mismatched or untested operation fails closed. Offline tests cover the protocol
+only. The displayed scope is the weakest required proof. Ordinary means no
+strict operation was requested and existing adapter preflight still applies.
+See `profile_evidence_needs_direction_transport_and_exact_scope` in the core tests.

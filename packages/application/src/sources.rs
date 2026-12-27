@@ -14,6 +14,16 @@ pub enum SourceWriter {
     Json,
     Settings,
     Trigger,
+    RoutePair,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct RouteSpan {
+    pub line: u32,
+    pub trigger: String,
+    pub destination: String,
+    pub workflow: String,
+    pub choices: BTreeMap<String, String>,
 }
 
 /// Project-owned declarative resources supplement the executable registry.
@@ -32,6 +42,10 @@ pub struct Resource {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSources {
+    #[serde(skip)]
+    pub replacements: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub route_spans: BTreeMap<String, RouteSpan>,
     /// Binds reviewed field values to the compiled settings input, never a host override.
     #[serde(skip)]
     pub reviewed_digest: Option<String>,
@@ -63,6 +77,8 @@ pub struct ProjectSources {
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct SourceManifest {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub replacements: BTreeMap<String, String>,
     pub version: u32,
     pub project: String,
     pub index_digest: String,
@@ -70,6 +86,11 @@ pub struct SourceManifest {
 }
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct SourceEntry {
+    /// Derived from the running policy, never an authorization for a particular request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_access: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pair: Option<RouteSpan>,
     /// Stable presentation grouping shared by the CLI and Studio.
     pub section: &'static str,
     pub version: u32,
@@ -253,6 +274,11 @@ impl ProjectSources {
                 let path = &paths[0];
                 let valid = match writer {
                     Some(SourceWriter::Markdown) => kind == "prompt" && path.ends_with(".md"),
+                    Some(SourceWriter::RoutePair) => {
+                        kind == "route"
+                            && path == "src/agent360_src/project.rs"
+                            && self.route_spans.contains_key(key)
+                    }
                     Some(SourceWriter::Rust) => path.ends_with(".rs"),
                     Some(SourceWriter::Settings) => path.ends_with("/settings/studio.json"),
                     Some(SourceWriter::Json | SourceWriter::Trigger) => path.ends_with(".json"),
@@ -292,6 +318,8 @@ impl ProjectSources {
             entries.insert(
                 key.clone(),
                 SourceEntry {
+                    memory_access: None,
+                    pair: self.route_spans.get(key).cloned(),
                     section: match kind {
                         _ if self.system.contains_key(key) => "system",
                         "registration" | "fixtures" | "recovery" | "step-schema"
@@ -314,7 +342,17 @@ impl ProjectSources {
                 },
             );
         }
+        for (old, new) in &self.replacements {
+            if entries.contains_key(old)
+                || !catalog.contains_key(new)
+                || !old.starts_with("workflow/")
+                || !new.starts_with("tool/")
+            {
+                return Err(invalid(old));
+            }
+        }
         Ok(SourceManifest {
+            replacements: self.replacements.clone(),
             version: 2,
             project: self.project.clone(),
             index_digest: digest("studio.bindings.json")?,
@@ -340,7 +378,7 @@ impl<S: RunStore> Application<'_, S> {
         let mut index = index.clone();
         for (key, d) in &mut catalog {
             if d.kind == "model" {
-                d.schema = json!({"type":"object","properties":{"model":{"type":"string","enum":self.studio_models(&d.id)}}});
+                d.schema = self.model_schema(&d.id);
             }
             if d.kind == "step-schema" && index.components.contains_key("configuration/defaults") {
                 let settings = index
@@ -393,7 +431,25 @@ impl<S: RunStore> Application<'_, S> {
             }
             defaults.schema = json!({"type":"object","properties":fields});
         }
-        index.manifest(&catalog)
+        let mut manifest = index.manifest(&catalog)?;
+        for (key, entry) in &mut manifest.entries {
+            let Some(agent) = key.strip_prefix("agent/") else {
+                continue;
+            };
+            let Some(policy) = self.policy(agent) else {
+                continue;
+            };
+            if let Some(facts) = policy.execution.facts.as_ref() {
+                let eligible = facts
+                    .names()
+                    .filter(|name| policy.execution.tools.allows(name))
+                    .collect::<Vec<_>>();
+                entry.memory_access = Some(json!({"memory":facts.memory,"origin":"AgentMemory",
+                    "allowed_by_policy":eligible,"authority_available":self.authorizer.is_some()&&self.memory.is_some(),
+                    "requires_verified_thread":true,"permission_checked_per_call":true}));
+            }
+        }
+        Ok(manifest)
     }
 }
 

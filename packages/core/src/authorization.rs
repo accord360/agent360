@@ -3,6 +3,14 @@ use crate::unix_time_ms;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
+    MemoryTool {
+        agent: String,
+        memory: String,
+        thread: String,
+        placement: String,
+        tool: String,
+        resource: Option<String>,
+    },
     InspectRun(String),
     SubscribeRun(String),
     CancelRun(String),

@@ -50,7 +50,7 @@ test("project browser intersects GTM bindings and grants, groups shared steps an
       ["Workflows", 1],
       ["Steps", 1],
       ["Tools", 1],
-      ["Surfaces", 1],
+      ["Channels", 1],
     ]);
     expect(project.find((x) => x.kind === "step")?.usages).toHaveLength(2);
     expect(

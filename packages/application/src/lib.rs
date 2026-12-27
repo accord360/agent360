@@ -34,10 +34,14 @@ pub use agent360_runtime::graph::{
 };
 
 mod dispatch;
+#[doc(hidden)]
+pub use dispatch::upgrade_event;
 pub use dispatch::{
     AgentPolicy, AgentStrategy, ChatSurface, Conversation, ConversationMessage, DispatchResult,
     IncomingEvent, LongTermMemory, MemoryEntry, Trigger, TriggeredWorkflow, VerifiedCaller,
 };
+#[doc(hidden)]
+pub use fanout::upgrade_fanout;
 
 mod control;
 mod identity;
@@ -53,6 +57,8 @@ pub mod settings;
 pub use authoring::{inferred_tool, named_tool};
 pub use schemars::JsonSchema;
 
+mod verified;
+pub use verified::{AgentRequest, Verified, review_step};
 pub mod function_authoring;
 pub use function_authoring::{
     AgentContext, AgentOptions, ComponentMetadata, StepContext, StepOptions, WorkflowOptions,
@@ -67,12 +73,14 @@ pub use notifications::NotificationRoute;
 mod message_agent;
 pub use message_agent::MessageAgent;
 mod catalog;
+mod profiles;
 pub use agent360_core::catalog::{CatalogStore, Descriptor, Draft, Snapshot, Workspace, git};
 pub use catalog::{GitReleases, LocalSource, public_contract};
+pub use profiles::{ApprovedProfiles, ProfileBinding, ProfileChoice};
 
 mod sources;
 pub use sources::{
-    ProjectSources, Resource as SourceResource, SourceEntry, SourceFile, SourceManifest,
+    ProjectSources, Resource as SourceResource, RouteSpan, SourceEntry, SourceFile, SourceManifest,
     SourceWriter, unique_source_map, valid_source_path,
 };
 mod registry;

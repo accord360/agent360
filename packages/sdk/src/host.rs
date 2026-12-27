@@ -218,7 +218,7 @@ impl<S: RunStore + 'static> ApplicationBuilder<S> {
                     output: Contract::typed::<String>(),
                     task: Arc::new(tasks::CallTask(ComponentCall::Agent { key: key.clone() })),
                     next: Transition::End,
-                    effect: Effect::Pure,
+                    effect: Effect::Reconcile,
                     reviewer: None,
                 })
                 .build()?;

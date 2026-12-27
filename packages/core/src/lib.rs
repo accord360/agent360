@@ -35,6 +35,14 @@ pub struct ToolDefinition {
 }
 
 pub trait Tool: Send + Sync {
+    /// Minimum recovery policy declared by a typed implementation.
+    fn minimum_effect(&self) -> Option<composition::Effect> {
+        None
+    }
+    /// Reviewed bindings must preserve approval across role changes.
+    fn requires_approval(&self) -> bool {
+        false
+    }
     fn binding(&self) -> Option<&composition::BindingContract> {
         None
     }

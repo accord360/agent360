@@ -562,7 +562,7 @@ async fn detail<S: RunStore + 'static>(
                         .map(|(to,label)| json!({"to":to,"label":label})).collect()
                 } else { edges };
                 let iteration=if let agent360_application::Transition::ForEach(plan)=&node.next{Some(json!({"items":plan.items,"concurrency":plan.concurrency,"collect_errors":plan.collect_errors}))}else{None};
-                nodes.push(json!({"builtin":agent360_application::messaging::builtin(node).is_some()||agent360_application::control(node).is_some(),"iteration":iteration,"id":node.id,"key":step,"targets":targets,"mode":mode,"edges":edges,"join":merge,"approval":node.reviewer.is_some()}));
+                nodes.push(json!({"builtin":agent360_application::messaging::builtin(node).is_some()||agent360_application::control(node).is_some(),"effect":node.effect,"reply":agent360_application::messaging::builtin(node).is_some_and(|t|t.kind.reply()),"iteration":iteration,"id":node.id,"key":step,"targets":targets,"mode":mode,"edges":edges,"join":merge,"approval":node.reviewer.is_some()}));
             }
             let mut entries=vec![];
             for (key,route) in &s.components{
@@ -590,7 +590,7 @@ async fn detail<S: RunStore + 'static>(
         let defaults=state.app.source_configuration(&key);
         Ok(json!({
             "tool_output_schema":if d.kind=="tool"{d.config.get("output")}else{None},
-            "test_input":if a.execute&&a.components.is_none(){state.app.studio_test_input(&key)}else{None},"step_schema":step_schema,"testable":testable,"choices":choices,"model":model,"graph":graph,"generation":s.generation,"component":d,"destinations":destinations,
+            "test_input":if a.execute&&a.components.is_none(){state.app.studio_test_input(&key)}else{None},"step_schema":step_schema,"testable":testable,"choices":choices,"profiles":model.map(|_|state.app.model_profiles(&d.id)),"model":model,"graph":graph,"generation":s.generation,"component":d,"destinations":destinations,
             "reviewed": if a.components.is_none(){state.app.reviewed_values(&key)?}else{Value::Null},
             "source_default":state.app.source_default(&key),"default":defaults
         }))
@@ -1138,6 +1138,7 @@ mod tests {
 fn retained_measurements_group_only_bounded_dimensions() {
     use agent360_core::telemetry::{self, Signal, TraceContext};
     let sample = Signal {
+        workspace: None,
         reason: None,
         started_ms: 0,
         run_id: Some("private-run".into()),

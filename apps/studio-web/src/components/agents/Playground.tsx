@@ -15,8 +15,6 @@ import {
   Button,
   Textarea,
   Skeleton,
-  NativeSelect,
-  NativeSelectOption,
   Sheet,
   SheetTrigger,
   useThemeAttributes,
@@ -35,6 +33,7 @@ import {
   type Branch,
 } from "../../api/playground";
 import { useSession } from "../Studio";
+import { ModelSelector, canTest, modelLabel } from "./ModelSelector";
 import { Evidence } from "./ReplyEvidence";
 import "./Playground.css";
 
@@ -80,6 +79,10 @@ export function Playground({ agent, name }: { agent: string; name: string }) {
     selected?.branches[0];
   const plan = thread?.plan ?? library?.plan,
     settings = draft ?? plan?.settings;
+  const unavailable =
+    !!plan &&
+    !!settings &&
+    !canTest(mode, plan.settings.model, settings.model, plan.models);
   const stale =
     !!thread &&
     !!library &&
@@ -204,6 +207,7 @@ export function Playground({ agent, name }: { agent: string; name: string }) {
       stale ||
       busy ||
       loading ||
+      unavailable ||
       (mode !== "published" && !settings.instructions.trim())
     )
       return;
@@ -392,23 +396,17 @@ export function Playground({ agent, name }: { agent: string; name: string }) {
       <small>
         {plan.release} · Generation {plan.generation}
       </small>
-      <NativeSelect
-        aria-label="Test model"
-        value={mode === "published" ? plan.settings.model : settings.model}
-        disabled={
-          mode === "published" || busy || pending || plan.models.length === 1
-        }
-        onChange={(e) => {
+      <ModelSelector
+        label="Test model"
+        profiles={plan.identity.profiles}
+        choices={plan.models}
+        model={mode === "published" ? plan.settings.model : settings.model}
+        disabled={mode === "published" || busy || pending}
+        select={(id) => {
           connect(false);
-          edit({ ...settings, model: e.target.value });
+          edit({ ...settings, model: id });
         }}
-      >
-        {plan.models.map((m) => (
-          <NativeSelectOption key={m} value={m}>
-            {m}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
+      />
       <Textarea
         aria-label="Test instructions"
         rows={7}
@@ -464,9 +462,14 @@ export function Playground({ agent, name }: { agent: string; name: string }) {
             <>
               <details>
                 <summary>Review differences</summary>
-                <small>Published · {plan.settings.model}</small>
+                <small>
+                  Published ·{" "}
+                  {modelLabel(plan.settings.model, plan.identity.profiles)}
+                </small>
                 <pre>{plan.settings.instructions}</pre>
-                <small>Draft · {settings.model}</small>
+                <small>
+                  Draft · {modelLabel(settings.model, plan.identity.profiles)}
+                </small>
                 <pre>{settings.instructions}</pre>
               </details>
               <Button
@@ -475,6 +478,7 @@ export function Playground({ agent, name }: { agent: string; name: string }) {
                   stale ||
                   busy ||
                   pending ||
+                  !plan.models.includes(settings.model) ||
                   unsaved ||
                   !prompt ||
                   (!rights.edit && !rights.checkout?.writable)
@@ -612,6 +616,9 @@ export function Playground({ agent, name }: { agent: string; name: string }) {
         </small>
       </header>
       {alert}
+      {unavailable && (
+        <p role="alert">Review unavailable model settings before testing.</p>
+      )}
       {stale && (
         <p role="alert">
           This thread uses an older version. Copy your draft and start a new
@@ -764,7 +771,7 @@ export function Playground({ agent, name }: { agent: string; name: string }) {
                           : "Incomplete test."}{" "}
                       <Button
                         variant="ghost"
-                        disabled={pending || busy}
+                        disabled={pending || busy || unavailable || stale}
                         onClick={() => void submit(t.request)}
                       >
                         Retry with current settings
@@ -850,6 +857,7 @@ export function Playground({ agent, name }: { agent: string; name: string }) {
                     busy ||
                     stale ||
                     loading ||
+                    unavailable ||
                     (mode !== "published" && !settings.instructions.trim())
                   }
                 >

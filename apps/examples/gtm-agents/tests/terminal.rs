@@ -76,7 +76,7 @@ fn terminal_lists_invokes_dispatches_and_reopens_recorded_runs() {
             .len(),
         64
     );
-    assert_eq!(saved["release"], "gtm-agents-demo-v4");
+    assert_eq!(saved["release"], "gtm-agents-demo-v5");
     let step = &saved["steps"]["main/1:generate-response"];
     assert_eq!(step["node"], "generate-response");
     let attempt = &step["attempt_history"][0];
@@ -234,7 +234,7 @@ fn inspect_sources_exposes_contracts_without_runtime_data() {
     let entries = &manifest["entries"];
     for (kind, count) in [
         ("agent", 2),
-        ("workflow", 9),
+        ("workflow", 8),
         ("tool", 1),
         ("memory-policy", 2),
     ] {
@@ -250,7 +250,8 @@ fn inspect_sources_exposes_contracts_without_runtime_data() {
             count
         );
     }
-    assert_eq!(entries["workflow/qualify-lead"]["section"], "components");
+    assert!(entries.get("workflow/qualify-lead").is_none());
+    assert!(entries.get("function/assess-lead").is_none());
     assert_eq!(entries["prompt/gtm"]["section"], "settings");
     assert_eq!(entries["fixtures/models"]["section"], "system");
     assert_eq!(entries["trigger/user-message"]["section"], "system");
@@ -306,6 +307,51 @@ fn monorepo_cli_checks_compiled_project_and_partitions_same_run_ids() {
         grants.push(serde_json::json!({"id":id,"root":id,"application":"gtm-agents-demo"}));
     }
     fs::write(root.join("agent360.workspace.toml"), manifest).unwrap();
+    let source = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gtm-agents"))
+            .env_clear()
+            .current_dir(&root)
+            .env("AGENT360_WORKSPACE_ROOT", &root)
+            .env(
+                "AGENT360_PROJECT_BINDINGS",
+                serde_json::to_string(&grants).unwrap(),
+            )
+            .env("AGENT360_EXAMPLE_DB", &shared)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let list = source(&["projects", "list"]);
+    assert!(list.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&list.stdout)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        source(&["projects", "show", "--project", "gtm"])
+            .status
+            .success()
+    );
+    assert!(
+        source(&["--project", "gtm", "inspect-sources"])
+            .status
+            .success()
+    );
+    let before = fs::read(root.join("gtm/studio.bindings.json")).unwrap();
+    for command in ["check-sources", "generate-sources"] {
+        let result = source(&["--project", "gtm", command]);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("checkout does not match"));
+    }
+    assert_eq!(
+        before,
+        fs::read(root.join("gtm/studio.bindings.json")).unwrap()
+    );
+    assert!(!shared.exists());
     let invoke = |id: Option<&str>, args: &[&str]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_gtm-agents"));
         cmd.env_clear()

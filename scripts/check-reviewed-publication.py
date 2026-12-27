@@ -73,7 +73,11 @@ class Worker:
         binary, = [Path(e["executable"]) for e in map(json.loads, events.splitlines())
                    if e.get("executable") and e["profile"]["test"]]
         for test in ["compiled_declaration_matches_checkout", "agent_owned_bindings_preserve"]:
-            output = self.run(binary, test, capture=True)
+            try:
+                output = self.run(binary, test, capture=True)
+            except subprocess.CalledProcessError as failure:
+                print(failure.stdout, flush=True)
+                raise
             assert "1 passed" in output, output
         assert git(self.repo, "rev-parse", "HEAD") == commit
         assert not git(self.repo, "status", "--porcelain", "--ignored")
@@ -107,13 +111,6 @@ def fixture(root):
     paths = git(ROOT, "ls-files", "--cached",
                 "Cargo.toml", "Cargo.lock", "packages", "apps", "agent360.workspace.json",
                 "rust-toolchain.toml", "scripts", "docs", "README.md").splitlines()
-    paths.extend([
-        "apps/examples/gtm-agents/tests/support/publication.rs",
-        "packages/sdk/tests/support/publication.json",
-        "packages/application/src/releases/reviewed/publication.rs",
-        "packages/application/src/releases/reviewed/publication/studio.rs",
-        "packages/application/src/releases/reviewed/publication/migration.rs",
-    ])
     for name in set(paths):
         src = ROOT/name
         if not src.is_file() or src.is_symlink() or src.name.startswith(".env"):
@@ -155,7 +152,7 @@ def fixture(root):
     # Generate only in the proposal checkout. The worker must verify committed
     # metadata and must never repair a stale generated index during publication.
     git(editor, "switch", "-qc", "report")
-    declaration = editor/SRC/"project.rs"
+    declaration = editor/SRC/"workflows/lead_qualification_report.rs"
     declaration.write_text(declaration.read_text().replace(
         "ENABLE_QUALIFICATION_REPORT: bool = false", "ENABLE_QUALIFICATION_REPORT: bool = true"))
     worker.repo = editor

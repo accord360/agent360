@@ -18,11 +18,14 @@ import {
   Wrench,
   Workflow,
 } from "lucide-react";
-import { Link } from "@tanstack/react-router";
+import { Link,useSearch } from "@tanstack/react-router";
+import { AuthoringContext,RetiredWorkflow } from "./composition/AuthoringContext";
 import { api } from "../api";
 import { sections, workflowViews } from "../navigation";
 import { Playground } from "./agents/Playground";
 import { AgentChat } from "./agents/AgentChat";
+import { modelLabel } from "./agents/ModelSelector";
+import { WorkspaceAccess } from "./composition/WorkspaceAccess";
 import { AgentModel } from "./agents/AgentSettings";
 import { AgentTools } from "./agents/AgentTools";
 import { AgentSurfaces } from "./agents/AgentSurfaces";
@@ -47,6 +50,7 @@ function display(value: unknown) {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);
 }
 export function CatalogPage() {
+ const query=useSearch({from:"/_studio"});
   const {
     unsaved,
     app,
@@ -102,6 +106,7 @@ export function CatalogPage() {
     visitTab,
     catalog,
   } = useSession().editor;
+  if(!selected&&query.component&&rights.full_catalog&&app.sources?.replacements?.[query.component])return <RetiredWorkflow app={app} rights={rights} requested={query.component}/>;
   if (tab === "Playground" && c?.kind === "agent")
     return (
       <Playground
@@ -315,7 +320,7 @@ export function CatalogPage() {
                   {t === "References" && <Network size={14} />}
                   {t === "Chat"
                     ? "Live chat"
-                    : t === "References"
+                    : t==="Surfaces"?"Channels":t === "References"
                       ? "Where used"
                       : t}
                 </RegistryButton>
@@ -327,7 +332,7 @@ export function CatalogPage() {
                 <AgentChat
                   key={selected}
                   agent={c.id}
-                  model={detail.model}
+                  model={detail.model && modelLabel(detail.model,detail.profiles)}
                   displayName={displayName}
                   enabled={!!rights.live_confirmation}
                   visible={tab === "Chat"}
@@ -341,6 +346,7 @@ export function CatalogPage() {
                     .filter(
                       (k) =>
                         rights.checkout?.paths[k] &&
+                        !(app.sources?.entries[selected] && (k === "configuration/defaults" || k.startsWith("binding/"))) &&
                         (tab === "Tools"
                           ? k.startsWith("agent-tool/")
                           : tab === "Surfaces"
@@ -354,7 +360,7 @@ export function CatalogPage() {
                       <Link key={k} to="/components" search={{ component: k }}>
                         {k.startsWith("restore/")
                           ? "Restore version through Git"
-                          : "Edit in Git · " + k}
+                          : k.startsWith("agent-tool/") ? "Review tool assignment" : "Edit in Git · " + k}
                       </Link>
                     ))}
                   {c.kind === "trigger" &&
@@ -365,6 +371,8 @@ export function CatalogPage() {
                     )}
                 </div>
               )}
+            {((c.kind === "agent" && tab === "Settings") || (c.kind === "workflow" && tab === "Graph") || c.kind === "step") && <WorkspaceAccess app={app} rights={rights} selected={selected}/>}
+            <AuthoringContext selected={selected} detail={detail} items={components} app={app} rights={rights} tab={tab}/>
             {tab === "Settings" && detail.reviewed && (
               <SettingsComparison detail={detail} />
             )}
@@ -399,7 +407,7 @@ export function CatalogPage() {
                 environment={app.workspace.environment}
                 published={async () => {
                   await refresh();
-                  setNotice("Surface published.");
+                  setNotice("Channel published.");
                 }}
               />
             )}

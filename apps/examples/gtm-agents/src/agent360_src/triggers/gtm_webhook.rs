@@ -1,7 +1,14 @@
-use super::routes::Routes;
-use agent360_sdk::{ProjectTrigger, Result, project_source};
+use agent360_sdk::{WorkflowTrigger, builtins};
 
-pub(crate) fn trigger(routes: &mut Routes) -> Result<Option<ProjectTrigger>> {
-    let settings = routes.settings("gtm-webhook", project_source!("triggers/gtm_webhook.rs"))?;
-    Ok(settings.map(|input| input.build()))
+#[agent360_sdk::trigger(name = "gtm-webhook")]
+pub(crate) fn gtm_webhook() -> WorkflowTrigger {
+    builtins::WEBHOOK.verify(agent360_sdk::WebhookAccess::VerifiedCaller)
+}
+
+#[test]
+fn configured_trigger_has_no_implicit_destination() {
+    let trigger = gtm_webhook();
+    assert_eq!(trigger.kind(), builtins::WEBHOOK);
+    assert_eq!(trigger.schedule_expression(), None);
+    assert_eq!(gtm_webhook::TRIGGER_ID, "gtm-webhook");
 }

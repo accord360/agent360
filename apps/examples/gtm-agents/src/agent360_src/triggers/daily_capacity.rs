@@ -1,10 +1,14 @@
-use super::routes::Routes;
-use agent360_sdk::{ProjectTrigger, Result, project_source};
+use agent360_sdk::{WorkflowTrigger, builtins};
 
-pub(crate) fn trigger(routes: &mut Routes) -> Result<Option<ProjectTrigger>> {
-    let settings = routes.settings(
-        "daily-capacity",
-        project_source!("triggers/daily_capacity.rs"),
-    )?;
-    Ok(settings.map(|input| input.build()))
+#[agent360_sdk::trigger(name = "daily-capacity")]
+pub(crate) fn daily_capacity() -> WorkflowTrigger {
+    builtins::CRON.schedule("0 0 9 * * *")
+}
+
+#[test]
+fn configured_trigger_has_no_implicit_destination() {
+    let trigger = daily_capacity();
+    assert_eq!(trigger.kind(), builtins::CRON);
+    assert_eq!(trigger.schedule_expression(), Some("0 0 9 * * *"));
+    assert_eq!(daily_capacity::TRIGGER_ID, "daily-capacity");
 }

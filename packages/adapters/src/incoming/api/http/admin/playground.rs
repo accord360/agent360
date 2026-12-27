@@ -52,6 +52,28 @@ impl Tests {
             })
     }
 }
+fn live_binding<S: RunStore>(
+    s: &HttpState<S>,
+    a: &StudioAccess,
+    kind: &str,
+    body: &Value,
+) -> Result<Value> {
+    let snapshot = s.app.snapshot(None)?;
+    let profiles: Vec<_> = snapshot
+        .components
+        .values()
+        .filter(|d| d.kind == "model")
+        .map(|d| json!([d.id, d.config, s.app.model_profiles(&d.id)]))
+        .collect();
+    Ok(json!([
+        a.caller.id(),
+        kind,
+        body,
+        snapshot.release,
+        snapshot.generation,
+        profiles
+    ]))
+}
 pub(super) fn verify_live<S: RunStore>(
     s: &HttpState<S>,
     headers: &HeaderMap,
@@ -63,7 +85,7 @@ pub(super) fn verify_live<S: RunStore>(
         .get("x-studio-confirmation")
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    if !s.playground.take(proof, json!([a.caller.id(), kind, body])) {
+    if !s.playground.take(proof, live_binding(s, a, kind, &body)?) {
         return Err(ApiError(
             StatusCode::PRECONDITION_REQUIRED,
             Error("Confirm published execution".into()),
@@ -159,7 +181,7 @@ pub(super) async fn handle<S: RunStore + 'static>(
                 return Err(forbidden());
             }
             return Ok(Json(
-                json!({"proof":s.playground.issue(json!([a.caller.id(),kind,body]))?}),
+                json!({"proof":s.playground.issue(live_binding(&s,&a,kind,body)?)?}),
             ));
         }
         Command::List { agent, .. }
@@ -544,6 +566,9 @@ mod tests {
     #[test]
     fn proof_cannot_cross_users_inputs_operations_or_replay() {
         let grants = Tests::default();
+        let pin = |revision: &str| json!(["user","agent","thread",{"identity":{"profiles":{"eligible":[{"revision":revision}]}}},{"text":"demo"}]);
+        let confirmation = grants.issue(pin("rev1")).unwrap();
+        assert!(!grants.take(&confirmation, pin("rev2")));
         let value = json!(["user", "agent", "prompt"]);
         for changed in [
             json!(["other", "agent", "prompt"]),

@@ -18,25 +18,44 @@ Cargo package with a path dependency on this SDK. It never initializes Git.
 ```sh
 cargo run --locked -p agent360-sdk --example scaffold -- ../agent360-starter
 cd ../agent360-starter
-cargo run -- generate
-cargo run --locked -- check
-cargo run --locked
+cargo run -- generate-sources
+cargo run --locked -- check-sources
+cargo run --locked -- inspect-sources
+cargo run --locked -- start-cli agents prompt analyst 'double 21'
+cargo run --locked -- start-cli agents prompt reader 'double 21'  # deliberately denied
 ```
 
 The [project declaration](../packages/sdk/templates/src/agent360_src/project.rs)
-registers one offline model, one typed tool and two agents. Both receive a
+selects an offline profile, typed tool, two agents, a workflow and its step, and disabled local telemetry. Run `cargo test --locked --all-targets` in the generated directory to exercise the [tool](../packages/sdk/templates/src/agent360_src/tools/double.rs), [agent](../packages/sdk/templates/src/agent360_src/agents/analyst.rs), [step](../packages/sdk/templates/src/agent360_src/steps/format_total.rs), [workflow](../packages/sdk/templates/src/agent360_src/workflows/receipt.rs) and [custom host](../packages/sdk/templates/embedded.rs). Select the [observability settings](../packages/sdk/templates/src/agent360_src/observability/local.rs) by name. Change the enabled signals only in that file. Both agents receive a
 request to double 21. The analyst selects `.tool("double")` and returns 42.
 The reader receives the same model call and the runtime denies it. No provider
 credentials, Studio session or database server are needed.
 
-The starter uses `src/agent360_src.rs` for module wiring. GTM declares its module inline in `src/main.rs`. Both use `src/agent360_src/project.rs`
+To change the example, edit the typed body of `double` and its adjacent test.
+The attribute generates an argument schema. Select `tool(double);` once and
+give the analyst its named reference. For a workflow step, follow
+`format_total(u64) -> Result<String>`. Mark isolated testing explicitly,
+select the step and place it in the receipt workflow with its effect.
+Keep the business body callable in an ordinary Rust test.
+
+For an embedded server, open `examples/embedded.rs` in the generated package.
+Its `serve` function passes the checked project and local server settings to
+`serve_with`. Replace the denying verifier with a trusted verifier before
+accepting traffic. The example test only verifies the project and its named
+handles, without binding a port.
+
+The starter's entire entry point is `agent360_sdk::launch!();`. The Cargo
+build hook calls `agent360_sdk_build::build()`. It generates module declarations
+from explicit `use super::agents::analyst::analyst;` style imports. Unselected
+files never register themselves. Review and remove unmapped files before a
+verified build. Both the starter and GTM use `src/agent360_src/project.rs`
 for explicit registrations. Each agent selects a model by logical ID and
 declares its own tool, memory, processor, surface and specialist references.
 Use `project_source!("agents/analyst.rs")` for a public, project-relative owner
 under `src/agent360_src/`. The macro tracks the file as a Cargo input. Keep
 credentials and private fixtures out of these files. Copying a Rust file into
 the tree does not register it. `project::scaffold` writes just the component
-tree and module wiring when integrating with an existing host.
+tree when integrating with an existing host. Use the same build hook and `agent360_sdk::compiled_project!().verified()?` to obtain the checked project in an existing service.
 
 `Project::builder(...).build()` resolves forward references by kind, checks
 ownership and validates a fresh in-memory application before returning the
@@ -57,7 +76,7 @@ generate. Both commands compile and run the selected project, so use a trusted
 checkout. Studio browsing and its writer never invoke either command.
 
 For a linked host, use `project.verified_config(root, store)` then
-`Host::from_config`, as in [the starter host](../packages/sdk/templates/src/application.rs).
+`Host::from_config`, or use the verified [embedded project](../packages/sdk/templates/embedded.rs).
 An absent or edited index, a moved owner or an out-of-date binary fails the
 check before touching the supplied store. A prompt-only edit keeps the index
 identical. Rebuild to pick up the new prompt and its digest. The SDK tracks
@@ -125,7 +144,7 @@ fn measure() -> Result<Graph> {
 Use `MessageAgent::new(registration).surface(binding)` to select inbound
 channels. Pass it and the graph to `ApplicationBuilder::on_message`. A host
 that receives a bootstrap configuration can use `agent.on_message(config, graph)?`.
-For a named agent call see [the shared response step](../apps/examples/gtm-agents/src/agent360_src/steps/generate_response.rs)
+For a named agent call see [the SDK Call Agent binding](../apps/examples/gtm-agents/src/agent360_src/workflows/hr_flow.rs)
 and [GTM approval](../apps/examples/gtm-agents/src/agent360_src/workflows/gtm_flow.rs).
 The [SQLite compatibility test](../apps/examples/gtm-agents/tests/support/compatibility.rs)
 reopens a pending approval created through the original registration API.
@@ -134,7 +153,7 @@ reopens a pending approval created through the original registration API.
 
 Use `ProjectBuilder::table` with a `ProjectTable<Row>` and a structural
 `JsonSchema`. Declare parent types through `belongs_to::<Parent>(id)`.
-Register a `RuntimeWorkspace` and `SandboxPolicy` with `.workspace` and
+Register a `RuntimeWorkspace` and `Sandbox` with `.workspace` and
 `.sandbox`. A `.resource_workflow` factory receives `ProjectBindings` at
 build time and resolves typed handles in any declaration order. Resolution
 records dependencies for Studio and rejects missing or incompatible resources.
@@ -288,22 +307,20 @@ through Invocation; see [RUN_CONTROL.md](RUN_CONTROL.md).
 ## Central application configuration
 
 The [GTM project](../apps/examples/gtm-agents/src/agent360_src/project.rs)
-uses the same `Project::builder` as the starter. Each agent names its own model,
-memory, tool, processors and surfaces. Use `.on_message(flow_id, handler::register)`
-for an annotated handler and an explicit workflow. Only agents without such
-a route get the SDK's automatic local chat workflow. A
-`TypedStep::agent_key` resolves by stable agent ID during graph validation.
-Use `.named_step` to preserve an existing durable definition ID when it differs
-from its source key.
+uses the same `project!` as the starter. Each agent names its model profile,
+memory, tools, processors and channels. The two message workflows call the
+selected agents using the SDK Call Agent step. Workflow placement IDs stay
+stable for approval and recovery. An agent without a message route gets
+the SDK's automatic local chat workflow.
 
 The [GTM entry point](../apps/examples/gtm-agents/src/main.rs) connects
-the Rust modules. The [host](../apps/examples/gtm-agents/src/application.rs)
+the Rust modules. The [host](../apps/examples/gtm-agents/src/deployment/mod.rs)
 resolves environment settings, credentials, identity and storage adapters,
 checks the compiled mapping and attaches recovery plans. See the
 [GTM migration guide](../apps/examples/gtm-agents/README.md#migration-and-verification)
 for source generation and verification.
 
-`Application::launch(application::definition()?)` uses adapter-owned bootstrap exposed by SDK.
+`agent360_sdk::launch!(deployment);` invokes the SDK launcher and adapter bootstrap.
 `packages/adapters/src/bootstrap` resolves settings, storage and trusted identity,
 assembles the application and selects its CLI/API mode. There is no separate
 bootstrap package or SDK-owned bootstrap implementation. Transport lifecycle stays in `agent360-adapters`:
@@ -413,9 +430,9 @@ let messages = &reply.content.a2ui;
 
 For Stream Reply, apply each ordered `content.a2ui` operation once and replace the text snapshot with `content.text`. Text producers emit deltas. Rich producers supply a complete, independently readable `Card.fallback` for the current state on every update, for example “Acme · 12 seats” followed by “Acme · 14 seats”. The SDK checks structure and bounds. Authors ensure the summary accurately reflects the rich state. Completion contains the full ordered A2UI sequence and last text snapshot. Reconcile by run and sequence to avoid a second message.
 
-## SDK workflow controls
+## Low-level workflow controls
 
-Import `agent360_sdk::controls::*`. Pass each returned node to `WorkflowBuilder::step` or `steps`. The first node is the entry. Supply normal application steps for the targets. The SDK owns the four controls and their version 1 identities. The [executable examples](../packages/sdk/tests/controls.rs) run offline with `cargo test --locked -p agent360-sdk --test controls`.
+For new projects use [typed workflow controls](#workflow-controls-in-gtm-agents). To maintain an existing node-based embedding, import `agent360_sdk::controls::*`. Pass each returned node to `WorkflowBuilder::step` or `steps`. The first node is the entry. Supply normal application steps for the targets. The SDK owns the four controls and their version 1 identities. The [executable examples](../packages/sdk/tests/controls.rs) run offline with `cargo test --locked -p agent360-sdk --test controls`.
 
 - **Support routing** uses `conditional("route", vec![When::new("/urgent", "escalate"), When::new("/premium", "priority")], "regular")`. If both predicates are true, escalation wins. A missing or nonboolean value fails only when evaluated. Put the most specific condition first.
 - **Onboarding** uses `switch("status", "/status", Scalar::String, vec![Case::new("new", "new"), Case::new("existing", "renew")], "other")`. Default handles valid unmatched strings. Boolean and JavaScript-safe integer cases also support exact equality. Use one scalar type, unique cases and at most 64 rows for either routing control.
@@ -434,53 +451,48 @@ grants. A reusable step has one definition and separately owned placements.
 | Module or export | Identity and build result | Dependencies and consumers |
 | --- | --- | --- |
 | `agents/{gtm,hr}.rs` | `gtm`, `hr` typed message agents | Each selects its prompt, limits, model, memory and Web. GTM also selects Slack, qualification and follow-up. Their message workflows invoke them. |
-| `models/gemini_flash.rs` | `gtm-model`, `hr-model` model choices | Bound provider or offline fixture, one per agent |
+| `model_profiles/{flash_lite,flash}.rs` | `flash-lite`, `flash` | Explicit alternatives on a provider host |
+| `model_profiles/{gtm_model,hr_model}.rs` | `gtm-model`, `hr-model` model choices | Bound provider or offline fixture, one per agent |
 | `memory/{gtm_memory,hr_memory}.rs` | `gtm-memory`, `hr-memory` independent history policies | Logical primary store and verified origin, used only by the corresponding agent |
 | `storage/primary.rs` | `primary` storage factory | Authorized launcher inputs, serving runs, conversations, memory and Slack state |
 | `tools/qualify_lead.rs` | `qualify_lead` typed pure tool | GTM, lead intake and the optional report. No HR assignment |
 | `processors/{lead_qualification,verified_follow_up}.rs` | `lead-qualification` provider guard and `verified-follow-up` continuation | GTM uses verified tool history and its bound provider |
 | `channels/{web,slack,replies}.rs` | `web`, `slack` surfaces and `replies` private reply policy | Web serves both agents, Slack serves GTM. The host verifies identity. |
-| `steps/{generate_response,internal_draft}.rs` | `generate-response` typed agent step and `internal-draft` isolated node | Response in both message graphs, draft in lead intake and demo follow-up |
+| SDK Call Agent and `steps/internal_draft.rs` | `generate-response` typed agent step and `internal-draft` isolated node | Response in both message graphs, draft in lead intake and demo follow-up |
 | `workflows/{gtm_flow,hr_flow}.rs` | `gtm-flow`, `hr-flow` message graphs | Corresponding agent, response placement and reply. GTM also accepts a webhook |
 | `workflows/{lead_intake,demo_follow_up,batch_follow_up}.rs` | `lead-intake`, `demo-follow-up`, `batch-follow-up` graphs | Intake uses qualification and GTM. Both intake and batch invoke demo follow-up. |
 | `workflows/{capacity_plan,lead_audit,discount_review}.rs` | `capacity-plan`, `lead-audit`, `discount-review` graphs | Inline computations and review steps used by the schedule and webhooks below |
 | `triggers/{daily_capacity,gtm_webhook,lead_import,discount_request}.rs` | `daily-capacity` cron and `gtm-webhook`, `lead-import`, `discount-request` webhooks | Checked settings and routes to capacity plan, GTM, lead audit and discount review respectively |
 | `notifications/slack.rs` | `slack-notifications` route and `notification-test` webhook | GTM, Slack and the permitted sender. Transport stays in the host |
 | `tables/{leads,lead_qualifications}.rs` | `leads`, `lead_qualifications` row contracts | Assessments reference leads. Both feed the optional report |
-| `workspaces/lead_reports.rs`, `sandboxes/report_builder.rs` | `lead-reports` bounded mount and `report-builder` renderer policy | Renderer uses the workspace. Only the report workflow requests these handles |
+| `workspaces/lead_reports.rs`, `sandboxes/report_builder.rs` | `lead-reports` bounded mount and `report-builder` sandbox | Renderer uses the workspace. Only the report workflow requests these handles |
 | `workflows/lead_qualification_report.rs` | `lead-qualification-report` opt-in graph | Authorized developer invocation using the tool, two tables, workspace and renderer |
-| SDK starter `models/offline.rs`, `tools/double.rs`, `agents/{analyst,reader}.rs` | `offline` model, `double` tool, `analyst` and `reader` agents | Both agents use the fixture model. Only the analyst has the tool. |
+| SDK starter `model_profiles/offline.rs`, `tools/double.rs`, `agents/{analyst,reader}.rs` | `offline` model, `double` tool, `analyst` and `reader` agents | Both agents use the fixture model. Only the analyst has the tool. |
 
 The audit identified three incomplete exports in the initial migration.
 A shared count hid both memory policies, capability flags omitted the storage
 factory and trigger modules returned objects already built by the routes loader.
 The replacements own construction in their respective modules. Prompts, JSON
 defaults, assignments, routes and trigger inputs are reviewed settings or
-relationships. Module wiring, `steps/graph.rs`, fixture models, sample inputs,
+relationships. Module wiring, fixture models, sample inputs,
 legacy recovery steps and generated schemas are supporting records. The
 generated index is evidence of the build and cannot activate a component.
 
 ### Storage and memory construction
 
-Declare one named `ProjectStorage` with approved capabilities and a fallible
-offline factory. Reference its ID from `ProjectMemory::new("gtm-memory", "primary")`
-and select that memory on the agent. Assembly checks the references, history
-and retention limits. `Project::host()` opens the selected offline fixture once.
-`Project::inspect_sources` uses scratch state. An unavailable factory fails
-launch without replacing an installed application. The GTM launcher passes
-the same factory into bootstrap and keeps environment-specific physical
-adapters there. Per-project durable bindings, migrations and isolation are
-tracked in `scope-workspace-project-storage`.
+Declare one `#[storage(name = "primary")]` function returning `ApplicationStorage`.
+It owns a logical plan and offline factory. Select it in the project via
+`storage(primary_storage);`. Reference it from `AgentMemory::new("primary")`
+and select the named memory on each agent. Assembly checks the references
+and retention limits. Inspection uses scratch state. Missing adapters or
+an invalid binding fail launch. See [workspace storage](WORKSPACE_STORAGE.md).
 
-History bounds limit the context sent to a model. They do not delete saved
-conversations. Long-term retention and automatic writes require an explicit
-`LongTermMemory` policy. To enable structured facts use
-`ProjectMemory::working(knowledge::WorkingPolicy { ... })` with an object
-schema, positive retention and a memory-capable store. Only trusted host code
-should bind `Application::working_memory` to the authenticated caller, approved
-thread and live access check. Create, edit, read and delete grants are separate.
-Edits require the current fact revision. Expiries are absolute Unix milliseconds
-within the declared retention. Expired facts are invisible and may be deleted.
+Short-term history limits the context sent to a model. It does not delete
+stored conversations. Only explicit long-term settings can request
+structured facts. Use a typed schema, positive retention, a memory-capable
+store and separate grants for each action. The host must bind the verified
+user, agent, thread and live access check. An edit requires the current
+revision. Expired facts are invisible. See [private agent memory](#private-agent-memory).
 
 For optional semantic recall, provide a local embedding function, matching
 vector and index dimensions, and a limit from 1 to 32. The reference adapter
@@ -538,27 +550,23 @@ operation in Runs & traces. Resolve historical uses against the saved compositio
 
 ### Explicit declaration shorthand
 
-Before, an ordinary placement looked like
-`.workflow(workflows::demo_follow_up::workflow(), project_source!("workflows/demo_follow_up.rs"))`.
-Inside `project! { APPLICATION_KEY; ... }` the same declaration is
-`workflow(workflows::demo_follow_up::workflow()) @ workflows::demo_follow_up;`.
-The optional suffix supplies just the source argument. A quoted path handles exceptional
-ownership. `register! { builder; ... }` continues any existing builder. Neither form
-scans modules or imports a pack. Removing the prefix and using ordinary method calls
-retains exactly the same validation.
+Import the named factory from its owning module. Select it once, for
+example `workflow(demo_follow_up);`. The build derives the location and
+checks references. Tool, step and channel choices live with the consuming
+agent or workflow. The four inline triggered workflows are the exception.
+For example, select `trigger(builtins::CRON);`, `trigger(daily_capacity);`
+and `workflow(capacity_plan);` before declaring
+`triggered_workflow(daily_capacity => capacity_plan);`. Schedule and
+verification settings stay in the trigger. The server must still authorize
+activation. See [the complete inventory](../apps/examples/gtm-agents/src/agent360_src/project.rs).
 
-| Selection | Typed methods available inside either macro |
-| --- | --- |
-| Named agents, tools and workflows | agent, tool, workflow, resource_workflow |
-| Named functions and step bodies | function, bound_function, step_body, step, named_step |
-| Skills and integrations | skill, app_adapter, connected_app, mcp_server with explicitly declared operations |
-| Channel wiring | surface, channel_event, bind_message, triggers, notification, reply_policy |
-| SDK messaging | reply, notify_group |
-| Runtime resources | model, memory, processor, model_processor, storage, registered_storage, table, workspace, sandbox, resource |
-
-The typed `#[agent]`, `#[workflow]`, `#[tool]` and `#[step]` helpers remain optional.
-Importing a constructor confers no permission. The project file owns selection and each
-module owns its code. Keep account values, deployment settings and credentials outside definitions.
+In linked Studio, select the trigger or workflow and follow **Review destination**.
+An authorized local author can change just the destination token when the
+operator sets `AGENT360_LOCAL_ROUTE_TARGETS` to a JSON map such as
+`{"daily-capacity":["lead-audit"]}` for the local writer. This is an example
+for an isolated project. Choose only compatible destinations permitted by
+deployment policy. By default no destination can change. The source review
+does not modify running grants, rebuild or activate a route.
 
 ### Choosing SDK components
 
@@ -571,11 +579,10 @@ Bind it through `Callable::<String, Record>::function("parse")`.
 Each binding pins its schema and limits. The model must have tested structured
 output support. Provider failure or invalid output stops downstream actions.
 
-Select `reply(REPLY)`, `notify(source)` or `notify_group(NOTIFY_GROUP)` individually.
+Select `step(builtins::REPLY);` and `step(builtins::NOTIFY_GROUP);` individually.
 Resolve `p.notify_group()?` for a digest with an authorized sink, two to sixteen
 unique recipients and an explicit reviewer. Reply requires a verified reply origin.
-Select memory recall with a host reader restricted to the invocation's caller and
-agent. Select each workspace tool separately with a scoped, revocable grant resolver.
+Bound long-term memory supplies Recall or Store only for the enabled operations. Select each workspace tool separately with a scoped, revocable grant resolver.
 Writes also require a writable mount and explicit patch review. Studio drafts use
 simulated effects. Neither registration nor a preceding shared lookup supplies grants.
 
@@ -585,3 +592,358 @@ with `mcp_server(builtins::scheduling(endpoint_ref)?, source)`. Supply only logi
 references. Server and downstream app access are authorized separately. Remove
 placements before deleting a selection, rebuild and review the use list, then
 drain pinned releases before retiring adapters or credentials.
+
+### Named resources
+
+In GTM, `#[data_table(name = ID)]` names a typed `DataTable<Lead>`. The second
+table declares `.belongs_to::<leads::Lead>(leads::ID)`. Select each factory once
+with `data_table(leads);` and `data_table(lead_qualifications);`. The selected
+`storage(primary_storage);` supplies `ApplicationStorage` and the permitted
+backend plans. A workflow that resolves table handles activates the durable
+table plan. Listing the schemas alone opens no database and provisions nothing.
+
+`workspace(lead_reports);` sets virtual file bounds and expiry.
+`sandbox(report_builder);` selects a `Sandbox` with a one-second timeout and
+network disabled. Only the enabled report renderer gets this capability.
+Both resources are read-only in Studio. The starter requires none of these
+report resources. Imported aliases leave IDs and source owners unchanged.
+
+### Selecting workflows and steps
+
+The `workflow` selector accepts an imported declaration by its Rust name. An
+alias does not change the stable name in the attribute or the source file.
+For example, select `workflow(hr_flow);` and `step(builtins::REPLY);` in
+either order. The builder equivalent is
+`builder.select_named(hr_flow::select_workflow)?.reply(builtins::REPLY, owner)`.
+For components constructed by hand, use
+`Named::new(id, owner, workflow).select_workflow(builder)?`. The project
+resolves the same owner and scoped dependencies through both paths.
+
+* `Workflow::<I, O>::ready(graph)` accepts an existing typed graph.
+* `Workflow::deferred(|bindings| ...)` resolves dependencies only after the
+  inventory is complete. Return the graph with its declared name and contract.
+* `Workflow::optional(reason, constructor)` records a read-only inactive
+  source until trusted launch code supplies the typed input for this name.
+  Project validation rejects unexpected or duplicate inputs. Use
+  `bindings.after_validation(...)` for deployment setup requiring the validated
+  graph. Keep construction free of external effects.
+
+A project uses `step(internal_draft);` and each consumer chooses its own
+placement. The explicit equivalent is
+`internal_draft::definition().select(builder, internal_draft::source())`.
+A reusable step may expose a pure function to isolated Studio tests by
+adding `isolated_test` to `#[step]`. This never authorizes live use.
+The SDK reserves `sdk.` step identities. A user-supplied label cannot
+substitute for a selected SDK operation. Use
+`builder.select_named(primary_storage::select_storage)?` for storage.
+
+### Reuse a tool or step at the consumer
+
+GTM selects `tool(qualify_lead)` once. The typed declaration marks the local
+calculation `effect = agent360_sdk::Effect::Pure`. A new typed Tool defaults
+to reconciliation. The intake workflow binds that same implementation via
+`Callable::<LeadInput, Qualification>::tool(QUALIFY_LEAD)`. The agent lists
+`.tool(QUALIFY_LEAD)`. Neither needs a wrapper workflow.
+
+For the opposite direction, select a step body in the project. In the
+consuming agent, use a local name and a reviewed description.
+
+```rust
+let preview = Callable::<String, String>::step("internal-draft")
+    .as_tool("preview_draft", "Format an internal draft");
+let agent = LlmAgent::new("Reviewer")
+    .instructions(prompt)
+    .model_profile("fixture")
+    .bind_tool(preview)
+    .tool_policy(ToolPolicy::default().only(["preview_draft"]));
+```
+
+The binding grants no isolated testing, channel, storage or delivery rights.
+A mapping can narrow the input and output. A placement cannot weaken a
+declared minimum effect or bypass approval through an alias. Use
+`require_approval = true` on protected tool declarations. Bind directly
+with a workflow reviewer or a matching agent tool approval policy and trusted
+approval lookup. The caller and exact arguments are checked on dispatch.
+The runnable examples in `packages/sdk/tests/bindings.rs` cover a step as
+an agent tool, a mapped tool as a reviewed step, and a two-stage workflow
+exposed to an agent with its own durable approval.
+
+### Select an audience before sending a message
+
+Select the built-in steps you need individually in `project.rs`. Selection never
+installs a listener, links an account or authorizes delivery.
+
+| Built-in selection | Who receives it | Required context |
+| --- | --- | --- |
+| `step(builtins::REPLY)` | The verified conversation, in its original thread | A trusted incoming event. A caller cannot substitute a recipient. |
+| `step(builtins::NOTIFY)` | One linked person, in a private conversation | A selected route, authorized sender and permitted recipient |
+| `step(builtins::NOTIFY_GROUP)` | 2–16 distinct linked people in separate private conversations | A bounded route and an authorized sender. The SDK checks the whole group before delivery. |
+
+All three support text and validated A2UI. Reply may stream provisional
+frames. Notifications use final content. A group recipient never becomes the
+run's caller. Keep the original item keys and content on retry. The SDK
+retains successful receipts, retries eligible failures and requires review
+when delivery is uncertain. Call Agent only generates an answer. Select and
+place Reply separately when a conversation should receive that answer.
+
+The GTM example selects `trigger(builtins::USER_MESSAGE)` and `channel(slack)`.
+Slack owns the normal message event. A custom channel can use
+`AgentChannel::slack().event(preset)` with a Slack-compatible contract.
+The agent chooses its channels and workflow. The host must still enable and
+verify inbound requests. The optional notification example selects
+`trigger(builtins::WEBHOOK)`, `trigger(notification_test)`,
+`step(builtins::NOTIFY_GROUP)` and `notification(slack_notifications)`.
+The notification declaration specifies the target, permitted sender and
+limit. The SDK owns the delivery graph. The original batch graphs are only
+available for pinned checkpoints through the scoped migration reader.
+
+### Workflow controls in GTM Agents
+
+The control steps use the normal durable executor. Select each one with
+`step(builtins::NAME);` in the project inventory. Compose it in the owning
+`Workflow::deferred` closure. Selection checks happen before execution, even
+for a branch the current input would skip.
+
+| Selection | Workflow method | GTM example |
+| --- | --- | --- |
+| `CONDITIONAL` | `.conditional(ctx, predicate, yes, no)` | Discount Review asks for approval only over 10%. Both paths return the same type. |
+| `PARALLEL` and `COLLECT` | `.parallel(ctx, branches, join, reduce)` | Demo Follow Up combines Agenda and Discovery in declaration order. Missing results fail the join. |
+| `FOR_EACH` | `.for_each`, `.for_each_collect_errors`, or `.range` | Lead Audit processes at most 64 rows with concurrency three. The error-collecting variant preserves each input index. |
+| `ITERATE` | `.iterate(ctx, guard, limit, predicate, body, finish)` | Capacity Plan checks the seed, estimates days one through five and totals 18 slots. A true predicate after the bound fails. |
+
+Use `map("step-name", function)` for pure local computations. Give effects
+an explicit placement and review policy. A branch can be a single typed
+step or a `Branch::from(step).then(next)` chain. For Each accepts empty
+lists and checks the item ceiling before starting a window. Lead Audit adds
+its own nonempty input rule. Both the control limit and the enclosing graph
+budget apply. On resume the executor reads each recorded decision and
+completed child. It never interprets an uncertain delivery as a safe retry.
+
+### Private agent memory
+
+Select `memory(gtm_memory);` in the project and refer to that name in the
+agent. GTM and HR each keep eight recent entries. A tool exchange occupies one
+slot. GTM also stops at a thread boundary or unsuccessful turn. Both declarations
+use `LongTerm::off()`. No persistent tools are installed by these defaults.
+
+For a typed fact schema such as an object named `Preference`, the memory owner
+can opt in with `LongTerm::facts::<Preference>().scope(Scope::project_user_agent_thread())
+.read(true).write_after_reply(true).retention_days(30).max_entries(20)`.
+Enable each operation independently. A private authenticated conversation,
+a durable host memory store and current operation grants are required. Recall
+reads an unexpired fact by ID. Semantic ranking separately requires a compatible
+embedding function and index. Store stages a validated new fact until the
+reply succeeds and authority is checked again. Replaying the same completion
+does not restore deleted or expired facts. Host storage and deletion APIs
+are trusted operations and require an explicit access check. Avoid manual
+tools named `recall` or `store` when enabling these operations.
+
+### Bind a deployment once
+
+Use `model_profile(gtm_model);` and `model_profile(hr_model);` to select
+profiles by name. The corresponding agent refers to `gtm-model` or `hr-model`.
+Each named function returns a typed `ModelProfile<ModelBinding>`. Its resolver
+receives the trusted deployment input and returns the existing SDK `Model`.
+The GTM example shares options in `model_profiles/defaults.rs` and keeps
+fixture implementations separate. Missing or mismatched bindings are errors.
+Profile registration never activates a provider or grants a tool. Select `model_profile(flash_lite);` and `model_profile(flash);` individually.
+Both return a `ProviderProfile` and are inactive without a host provider.
+Use `.approve_profile("flash-lite")` and `.approve_profile("flash")` only on
+agents that may select them. A host override supplies the default client
+and model ID, while each profile owns its own inference options. The generated
+source index links all consumers to the reviewed defaults.
+
+The launch inventory chooses a storage plan before opening any adapter.
+A normal launch uses the selected primary roles. Reporting requires the
+durable table and artifact roles. Host-supplied services are borrowed.
+A failed settings or identity check stops startup before acquisition.
+An invalid source digest prevents workflow initialization. Provisioning
+requires both the selected report and explicit deployment authorization.
+
+The developer Studio adapter accepts a dedicated Unix socket only for a
+standalone deployment. It keeps the Studio token off the TCP verifier.
+For direct loopback development the exported token wins over the project's
+local file. Only the token field is imported. Discovery and offline commands
+skip credential resolution. A shared workspace cannot use that private socket.
+
+### Mount a protected custom route
+
+For a local service with an existing trusted verifier, start from the same
+compiled project. The verifier implements `api::http::IdentityVerifier`.
+It must verify the incoming credential and implement `allows_route` using
+the verified caller, scoped application and exact permission. The default
+denies every custom permission. The quote below uses synthetic integer units.
+
+```rust
+use agent360_sdk::{Launcher, Route, ServerSettings, Result, JsonSchema};
+use agent360_sdk::{api::http::IdentityVerifier, server::HostAdapter};
+
+#[derive(serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Estimate {
+    #[schemars(range(min = 1, max = 100))]
+    seats: u32,
+}
+
+#[derive(serde::Serialize, JsonSchema)]
+struct Quote { units: u32 }
+
+async fn mount(verifier: impl IdentityVerifier + 'static, host: impl HostAdapter) -> Result<()> {
+    let settings = ServerSettings::local().prefix("/agent360")
+        .max_body_bytes(65536)
+        .authenticate(verifier)
+        .route(Route::post::<Estimate, Quote>("/quote", |_request, input| {
+            Ok(Quote { units: input.seats * 2 })
+        }).require("quotes.read"));
+    Launcher::new(agent360_sdk::compiled_project!())
+        .server(settings).serve_with(host).await
+}
+```
+
+Use `.serve().await` for the SDK listener. A supplied host must declare all
+required capabilities, reserve the normalized prefix before accepting traffic
+and serve the router unchanged. Remote listeners require explicit opt-in and
+an exact browser-origin allowlist. The host is responsible for TLS and its
+credential verifier. No Studio admin routes are mounted on this public surface.
+The standalone deployment keeps its separate private Studio transport.
+
+Middleware sees verified caller context and a matched path. It may reject a
+request or add a validated locale. It receives neither raw credentials nor
+mutable grants. Completion unwinds in reverse order when the response body
+finishes, fails or is dropped. Timeouts end the HTTP wait. A blocking operation
+that already began must implement cooperative cancellation and its own effect
+receipts. Signed Slack ingress stays on its dedicated adapter and verifies the
+original request bytes before decoding.
+
+## Public declarations and startup
+
+Import `agent360_sdk::prelude::*` in a component file. It includes the named
+factories, their declaration attributes, `project!`, `Bindings`, `Scope` and
+the typed `Tool<I, O>` and `McpServer` authoring types. Qualify execution
+traits as `agent360_sdk::Tool` and `agent360_sdk::McpServer` when implementing
+an adapter. An explicit builder can select the same typed descriptor via
+`component::definition()?.select_memory(builder)?` for a memory, for example.
+The macro and the builder share validation. Importing a component gives no
+authority. Use `sdk = renamed_sdk` in the attribute if Cargo renames the SDK.
+
+### Optional observability
+
+Select `observability(gtm_signals);` once in the project. The GTM example
+declares the policy in `observability/gtm_signals.rs`. Both launch paths
+acquire a host lease, reject competing pipelines and release it on failure
+or shutdown. The embedded router keeps the host's subscriber. The default
+executable installs local logging only when requested and respects existing
+subscribers. A process-wide subscriber outlives a single launch.
+
+`Observability::new()` is disabled. Opt in with `.enabled(true)`, choose
+`.logs(SafeJson)`, `.metrics(Bounded)`, `.traces(Sample::Ratio(0.25))` independently,
+and use `.export_if_bound("private-otlp")` for the private Victoria deployment
+or an explicit loopback OTLP endpoint. Store credentials outside Git.
+`AGENT360_OBSERVABILITY=off` disables the SDK pipeline. Existing host sinks
+and local runtime counters remain independent. Sampling selects a whole trace
+by ID and honors the upstream sampling flag. Metrics use operation, outcome
+and optional trigger kind, never trace IDs. A full queue sheds export events
+and records loss without blocking the request. The shutdown wait is capped by
+`flush_timeout_ms` (1–10000 ms). Late export may be lost. Authorization still
+applies to Studio evidence, and missing spans do not indicate a zero count.
+
+### Reuse model defaults
+
+The following declaration clears inherited thinking for an offline model.
+Select `model_profile(fast);` in your project and reference it with
+`.model_profile("fast")` on the agent. Allocate an explicit call budget on the
+consumer. A host or agent can tighten the profile ceiling. Additional strict
+requirements accumulate. Settings contain a binding reference only.
+
+```rust
+use agent360_sdk::{GenerationOptions, Model, ModelProfile, ProfileDefaults, Thinking, ThinkingLevel};
+use agent360_sdk::prelude::EchoProvider;
+
+fn defaults() -> ProfileDefaults {
+    ProfileDefaults::default().binding("demo").call_ceiling(4)
+        .options(GenerationOptions {
+            max_output_tokens: Some(1024),
+            thinking: Some(Thinking::Level(ThinkingLevel::Minimal)),
+            ..Default::default()
+        })
+}
+
+#[agent360_sdk::model_profile(name = "fast")]
+fn fast() -> ModelProfile {
+    ModelProfile::from_binding(|_| Model::new(EchoProvider, "fixture/echo"))
+        .defaults(defaults().thinking(None))
+}
+```
+
+Run `cargo test -p agent360-sdk --test profiles` for this example.
+
+### Named file workspaces
+
+Run `python3 scripts/check-workspace-consumer.py` to compile the standalone coding
+project in [the public SDK fixture](../scripts/fixtures/workspace-project.rs).
+Its inventory selects `workspace(code);` and `sandbox(checks);`. The workspace
+owns three mounts and a bounded set of file tools. The sandbox declares the
+one input and export target. The builder selections `mounted_workspace` and
+`execution_sandbox` produce the same descriptors. In a named agent, request
+`.workspace("code", |a| a.mount("/repo").files([Files::List, Files::Read]))`.
+In a deferred workflow use `ctx.files("code", requested)?` and, only for an
+execution consumer, `ctx.command("checks","code","format-check")?`. These are
+reviewed dependencies. Runtime leases require separate host grants.
+
+Issue a short-lived `isolation::Grant` from the authenticated host using
+`Scope::authority`, `open`, explicit `mount:/prefix` permissions and approved
+operations. Never accept scope, grant or deployment binding claims from model
+input. Each Lease pins the reviewed spec and verified backend revisions.
+The lease checks its consumer, tenant, deployment, actor, run and deadline
+on each operation. Request a new grant for a child. A per-run memory view
+cannot resume after losing its handle. Only durable adapters may reopen
+a thread partition. Persist LeasePin privately with the run, reauthorize
+on resume and close in reverse acquisition order, also on partial failure.
+
+### Binding file stores
+
+At the trusted host boundary, bind `LocalFilesystem::rooted` to an absolute, dedicated, immutable Unix snapshot and an operator revision for one scope and virtual mount. Never mount the user's home or a writable working tree. Use a case-sensitive filesystem without submounts. Do not allow another process to mutate this snapshot. Root identity, descriptor-relative traversal and regular-file checks reject replacement, links and devices. Unsupported platforms fail closed. Use a separate reviewed backend for writes. Bindings contain host paths privately. Git contains only binding names and virtual paths.
+
+Implement `WorkspaceFilesystem` and `Partition` to add a store. Derive a separate namespace from the opaque partition, advertise an honest revision, bound enumeration and reads, and commit by compare-and-swap together with the operation receipt. Verify a preloaded fixture with `mounted::check_filesystem` and exercise the failure cases in `packages/sdk/tests/mounted.rs`. Memory partitions live for one open instance.
+
+### Job visibility
+
+| Mode | Bytes intentionally exposed | Output |
+| --- | --- | --- |
+| Tools only | Explicit command stdin, no workspace | Bounded streams |
+| Shared | Read-only lease through the isolated provider's scoped view, validated against its partition and revision | Bounded streams |
+| Staged | Only manifest entries checked before dispatch and again before release | Declared files become candidates. Call `Job::export` and separately review the patch |
+
+Bind the approved provider to the exact reviewed declaration. Issue launch consent for the prepared digest after inspecting the operation. The adapter must advertise and enforce its protections. Isolation requires confinement, denied network and hard resource limits. An unavailable provider blocks launch. Local execution never qualifies as isolated. An approved file tool cannot launch a command.
+
+### Trusted LocalSandbox
+
+**The process has the host user's permissions.** Only enable on a dedicated, trusted single-operator development machine. Do not run untrusted code. Neither staging nor a private current directory restricts native access to files, processes, CPU, memory or network. For confinement use an isolated backend. Keep binaries and their parents immutable and exclusively administered, close ambient descriptors on exec, disable plugins and select only trusted programs that never detach. The operator must review templates, including literal arguments, independently of the project. Arguments from calls can only select declared alternatives or bounded unsigned counts.
+
+Run `cargo test --locked -p agent360-sdk --test mounted explicit_local_launch` on Unix for a complete private launch. Select `Sandbox::builder(LocalSandbox::trusted().command("check")).workspace("code").build()?` in the project. The operator must separately call `LocalSandbox::enable(Trust::SingleOperator, private_root, templates)`. Bind an absolute approved executable with `CommandTemplate::pin` and keep the returned template pinned. Missing enablement, unsupported hosts and shared workers have no launch path.
+
+Use a dedicated, private, non-synced receipts directory with restricted retention. Preserve intent and result together for at least the retry window. Treat results as sensitive. Reopen the same journal and pinned lease and use `Job::reconcile` with fresh authorization. Never retry under a new ID after an unknown outcome. Reconcile the original effect with the operator. Stop the dedicated worker before cleaning orphaned scratch directories, confirm ownership by journal and directory evidence and verify that no detached process remains. Do not signal a historical PID or sweep durable workspace roots.
+
+### Skills in a mount
+
+Allowlist a root and skill names in the workspace. Request list, read and the specific skill on the consumer. `discover_skills` returns a name, directory and scoped digest. Resolve collisions with a virtual folder such as `/repo/skills/lint-guide`. Each immediate skill directory contains UTF-8 `SKILL.md` beginning with a fenced `---` header, required `name: lint-guide`, optional description and optional `resources: notes.md, rules.json`. Only plain text, Markdown and JSON assets are permitted. The restricted header has no executable directives. Approval of the exact content digest is required again after any referenced file changes. Treat returned instructions as untrusted content. They cannot grant a tool or a connection.
+
+### Index freshness
+
+Call `Lease::index` to build a private, in-memory index over declared roots and `refresh` to add changed files. A scan spends lease list, byte and request budgets, including directory entries and chunks. Each query rechecks live readable revisions before ranking and before returning bounded snippets. Missing or modified chunks disappear immediately, including after a failed refresh. Drop the index with the lease or call `purge` sooner. Keyword retrieval uses BM25. Vector and hybrid retrieval require a pinned embedding binding with an independent embed grant and an additional egress grant for remote services. Hybrid combines keyword and cosine ranks. Neither mode silently downgrades.
+
+### Optional desktop
+
+Only an explicitly isolated desktop provider exposes screen capture. Grant observation for bounded RGBA frames. Clicking inside the latest frame or typing bounded text also requires interaction and a one-use confirmation of the intent. Session expiry and ownership are enforced independently. Screens and keystrokes must stay in private memory. The reference fixture uses a simulated display. No host desktop driver is enabled.
+
+### Language inspection
+
+Select an isolated duplex provider and an explicit read-only root. The LanguageProvider must pin and recheck the installed binary, materialize exactly the authorized snapshot under file:///project/, complete protocol initialization with plugins, automatic installation, edits and command capabilities disabled, enforce deadlines even at idle, and shut down on stop. The SDK checks snapshot and executable revisions, UTF-16 positions, method, message IDs, size and virtual locations. Only hover, definitions, implementations and pull diagnostics are supported. Responses are untrusted text. The SDK installs no servers. Run `cargo test --locked -p agent360-sdk --test mounted read_only_language_session` with Python 3 for the framed process fixture. For an optional installed-server smoke test, bind an operator-pinned server in a disposable isolated provider with a single reviewed source file, inspect a known symbol, rotate the binary pin and verify stale denial and process exit before teardown.
+
+### Reproduce the coding fixture
+
+On Unix, `python3 scripts/check-workspace-consumer.py` runs a temporary external project using only the public SDK. It uses synthetic source, a custom report store and an explicitly pinned local copy command. It does not run a compiler on agent input. The reviewer can list and read /repo and independently request its approved lint guide and keyword index. The review placement can read /repo and propose changes under /reports. The process receives lib.rs through staging and returns only result.json. The host reviews the bytes before applying them. Reusing the receipt does not reapply the write. A different user cannot see the output and missing launch or indexing permission fails.
+
+Use `files_for` and `command_for` with the exact placement and resolve the result through `Project::step_access`. Use `Project::agent_files` for an agent. Check the compiled `inspect-sources` manifest for the workspace revision, consumer requests and Sandbox dependencies. This is deployment evidence. A live lease reports the effective operations after host authorization through `file_tools`. Git edits to protected providers and storage require review in the owning file. Never grant a binding from a preview.
+
+For an agent that needs an approved command, bind its specific Sandbox with `.sandbox("checks", "code", |r| r.mount("/repo").files([Files::Read]).command("format-check"))` and resolve `project.agent_sandbox("analyst", "checks")?`. Use `sandbox_for` for a combined step request including optional session capabilities. These declarations validate against both selected resources and still require a host grant for each use.

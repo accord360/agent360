@@ -33,10 +33,10 @@ own concrete incoming API/CLI and outgoing integrations. There is no standalone
 bootstrap package. Applications normally use:
 
 ```rust,ignore
-agent360_sdk::Application::launch(application::definition()?)
+agent360_sdk::launch!();
 ```
 
-The [GTM agents example](../apps/examples/gtm-agents/src/application.rs) shows a
+The [GTM agents example](../apps/examples/gtm-agents/src/deployment/mod.rs) shows a
 central declaration with modular function handlers. [AUTHORING.md](AUTHORING.md)
 documents attributes and explicit execution choices.
 

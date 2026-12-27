@@ -80,7 +80,7 @@ pub fn stream_checked<P: ModelProvider + ?Sized>(
     };
     check()?;
     request.validate(adapter)?;
-    provider.preflight(&request)?;
+    request.checked_preflight(provider)?;
     let caps = provider.capabilities(&request.model);
     if caps.adapter != adapter || caps.model != request.model {
         return Err(ProviderError::new(

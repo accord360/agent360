@@ -1,5 +1,5 @@
 //! Conservative example-domain intake. Unknown wording is clarified, never defaulted.
-use crate::{agent360_src::tools::LeadInput, constants::QUALIFY_LEAD};
+use crate::{agent360_src::tools::qualify_lead::LeadInput, deployment::constants::QUALIFY_LEAD};
 use agent360_sdk::{
     ContentBlock, ModelProvider, ModelRequest, ModelResponse, ProviderErrorKind, Role, ToolChoice,
 };
@@ -432,6 +432,11 @@ fn integer(word: &str) -> Option<u32> {
 }
 
 /// Business grounding stays in this app; vendor adapters retain their common protocol.
+#[agent360_sdk::processor(name = "lead-qualification")]
+pub(crate) fn lead_qualification() -> agent360_sdk::AgentProcessor {
+    agent360_sdk::AgentProcessor::Model(guard)
+}
+
 pub(crate) fn guard(provider: Arc<dyn ModelProvider>) -> Arc<dyn ModelProvider> {
     Arc::new(GroundedGtmProvider(provider))
 }
@@ -788,7 +793,7 @@ mod tests {
             ] {
                 let mut r=request(&json!({"current":current,"history":[{"kind":"message","message":{"author_user":"user","content":earlier}}]}).to_string());
                 r.tools.push(
-                    crate::agent360_src::tools::qualify_lead::register()
+                    crate::agent360_src::tools::qualify_lead::qualify_lead::register()
                         .1
                         .definition(),
                 );
@@ -829,7 +834,7 @@ mod tests {
     #[test]
     fn invented_arguments_never_reach_the_registered_qualification_tool() {
         let provider = GroundedGtmProvider(Arc::new(Invented));
-        let (_, tool) = crate::agent360_src::tools::qualify_lead::register();
+        let (_, tool) = crate::agent360_src::tools::qualify_lead::qualify_lead::register();
         let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
         let report = agent360_sdk::execute_report_with_context(
             &agent,
@@ -852,7 +857,7 @@ mod tests {
 
     #[test]
     fn slack_form_uses_registered_tool_once_and_never_guesses_period() {
-        let (_, tool) = crate::agent360_src::tools::qualify_lead::register();
+        let (_, tool) = crate::agent360_src::tools::qualify_lead::qualify_lead::register();
         let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
         let provider = GroundedGtmProvider(Arc::new(NoInference));
         let reply = "Northwind Labs\nSeats - 100\nBudget - 5000 USD";
@@ -916,7 +921,7 @@ mod tests {
             }
         }
         let provider = GroundedGtmProvider(Arc::new(Malformed));
-        let (_, tool) = crate::agent360_src::tools::qualify_lead::register();
+        let (_, tool) = crate::agent360_src::tools::qualify_lead::qualify_lead::register();
         let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
         let report = agent360_sdk::execute_report_with_context(
             &agent,
@@ -944,7 +949,7 @@ mod tests {
             }
         }
         let provider = GroundedGtmProvider(Arc::new(Ungrounded));
-        let (_, tool) = crate::agent360_src::tools::qualify_lead::register();
+        let (_, tool) = crate::agent360_src::tools::qualify_lead::qualify_lead::register();
         let agent = Agent::new("gtm", INSTRUCTIONS, "offline");
         let report = agent360_sdk::execute_report_with_context(
             &agent,
@@ -961,8 +966,8 @@ mod tests {
     #[test]
     fn complete_fixture_uses_supplied_values_instead_of_sample_defaults() {
         let provider =
-            GroundedGtmProvider(Arc::new(crate::agent360_src::models::offline::GtmFixture));
-        let (_, tool) = crate::agent360_src::tools::qualify_lead::register();
+            GroundedGtmProvider(Arc::new(crate::agent360_src::fixtures::offline::GtmFixture));
+        let (_, tool) = crate::agent360_src::tools::qualify_lead::qualify_lead::register();
         let agent = Agent::new("gtm", INSTRUCTIONS, "fixture/gtm");
         let report = agent360_sdk::execute_report_with_context(
             &agent,

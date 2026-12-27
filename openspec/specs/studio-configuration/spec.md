@@ -336,9 +336,9 @@ Studio SHALL make Agents, Workflows, Tools and Runs & traces directly accessible
 Studio SHALL support discovery and reuse directly in Agents, Workflows, Tools and MCP Servers without an Advanced or Registry page. It SHALL show understandable labels, purpose, contracts, effects, authorized where-used relationships and appropriate actions. Routine views SHALL exclude generic inventory counts, source paths, internal keys and Git panels.
 
 #### Scenario: Find a qualification workflow
-- **WHEN** an editor searches for qualification from Workflows or the GTM tool picker
-- **THEN** one eligible workflow provides a summary, input and result, dependencies and links to its GTM tool and lead intake placements
-- **AND** the editor can inspect each placement separately and navigate to permitted executions without confusing them with definitions
+- **WHEN** an editor searches for qualification from Tools, the GTM tool picker or the Lead Intake workflow step picker
+- **THEN** the single selected qualification tool provides a summary, input and result, dependencies and links to its GTM tool and lead intake placements
+- **AND** the editor can inspect each placement separately and navigate to permitted executions without confusing them with definitions or mistaking the former qualification workflow for another active implementation
 
 #### Scenario: Prevent a renamed inventory
 - **WHEN** a project has many mapped settings, models, continuations, surfaces and policies
@@ -422,3 +422,98 @@ Studio SHALL present reusable event presets in channel wiring and route settings
 - **WHEN** a developer selects Slack Message once and binds it to two agent workflows
 - **THEN** channel wiring shows one preset with two authorized usage links, while the route settings remain separate
 - **AND** selecting the preset alone neither activates ingress nor authorizes a call
+
+### Requirement: Explain workspace access at the consumer
+Studio and CLI SHALL present the authorized workspace, Sandbox, mount modes, effective tools, visibility to commands and capability restrictions for an agent or workflow step. Source inspection SHALL distinguish selected, requested, granted and deployed state without disclosing hidden resources.
+
+#### Scenario: Compare tools with command visibility
+- **WHEN** an editor inspects a consumer with three mounts and only a staged input for execution
+- **THEN** the editor can tell which virtual paths are visible to tools, which files reach commands and which changes require review
+- **AND** LocalSandbox displays a host-permission warning, unsupported capabilities have actionable reasons and an inaccessible sibling remains hidden
+
+#### Scenario: Review the owner
+- **WHEN** a publisher proposes a change to a shared mount, tool policy or execution provider
+- **THEN** the review names authorized affected uses, opens the owning file and compares reviewed and running revisions
+- **AND** missing permissions prevent review or application, a protected field stays read-only, and a draft never changes a running job or a deployed binding
+
+#### Scenario: Navigate with limited space
+- **WHEN** an operator opens the workspace details from an agent or workflow step using a keyboard or narrow viewport
+- **THEN** loading, unavailable, empty and denied states are distinguishable, focus returns to the opening control on close and no global inventory is required
+
+### Requirement: Protect tests and diagnostics
+Studio tests SHALL use private fixtures by default and require separate operation-specific authorization for real execution. Diagnostic evidence SHALL correlate the consumer and operation with the pinned workspace and result while excluding sensitive content.
+
+#### Scenario: Inspect a denied or timed-out command
+- **WHEN** an operator follows a test reply to its run
+- **THEN** authorized evidence identifies the affected step, adapter class, duration, byte counts and terminal reason without raw command arguments, host paths, credentials, files, streams, screenshots or keystrokes
+- **AND** ordinary counters use bounded dimensions and no user, path, run or command labels
+
+#### Scenario: Refuse stale consent
+- **WHEN** Playground compares two drafts or a confirmed command changes scope, inputs, mount revision or adapter
+- **THEN** each comparison uses an isolated fixture and stale confirmation cannot open the host, use a live desktop, publish artifacts or write into a checkout
+
+### Requirement: Navigate the same association from its owners
+Studio SHALL expose each authorized trigger and workflow association through Where used on either endpoint and direct edits to the single defining pair. It SHALL link other choices to the consumer that owns them, preserve contextual navigation and hide inaccessible details.
+
+#### Scenario: Review a schedule from either side
+- **WHEN** an editor opens daily-capacity and then capacity-plan
+- **THEN** both paths expose one relationship, the same effective route and account policy subject to access, and one review destination
+- **AND** the schedule opens its trigger source, workflow logic opens the workflow source and the destination opens only the inline pair
+
+#### Scenario: Follow a channel choice
+- **WHEN** an editor inspects GTM or HR and follows an assigned channel
+- **THEN** the assignment belongs to the agent and transport configuration to the channel, with no independent project-level override
+- **AND** users without review access cannot infer hidden selections or paths through links, counts, stale routes or previews
+
+### Requirement: Use the same concepts in Studio and the SDK
+Studio SHALL display the author-facing concepts from the SDK guide consistently in contextual editors, pickers, usage links, diagnostics and source review. Labels SHALL distinguish reusable definitions, configured placements, runtime instances and unavailable historical versions without changing stable references.
+
+#### Scenario: Inspect derived memory tools
+- **WHEN** an authorized editor checks project inspection and an agent's effective tools
+- **THEN** both views identify memory-derived Recall or Store, the originating AgentMemory, allowed operations and access restrictions without prompting manual registration or exposing facts
+
+#### Scenario: Identify shared tools and sandboxes
+- **WHEN** an editor inspects an agent tool, the same tool in a workflow and the isolated renderer
+- **THEN** Studio labels the shared item Tool in both contexts and presents Sandbox with its limits and network setting in one place
+- **AND** the MCP Servers collection opens an individual MCP Server using the same terminology in selection, review and details
+
+#### Scenario: Inspect an agent and its workflow
+- **WHEN** a developer opens GTM, HR and their workflow editors
+- **THEN** each agent shows its authorized model profile, instructions, channels, history and optional long-term access and the workflow shows Call Agent separately from Reply, including target, review and effect
+- **AND** primary navigation stays task-oriented with no new resource inventory, source paths, internal IDs or technical category counts
+
+#### Scenario: Review a shared change
+- **WHEN** a permitted editor changes channel policy, table schema, storage settings or a step placement
+- **THEN** preview distinguishes the owner and affected uses, shows the actual Git paths only on demand and preserves review, conflict and activation rules
+- **AND** read-only fixtures, generated metadata, obsolete mappings, SDK bodies and unapproved resources offer no write, live test or hidden consumer disclosure
+
+#### Scenario: Follow a historical qualification link
+- **WHEN** an authorized user follows a saved qualification workflow link or opens a pinned run after the tool becomes the shared definition
+- **THEN** historical evidence retains its original version, paths and recorded calls and links to a known replacement are labelled explicitly
+- **AND** unavailable historical source is explained without fabricating an execution, installing a retired workflow or enabling its invocation
+
+### Requirement: Compatible agent profile choices
+Studio SHALL show only server-approved compatible profiles for the selected agent and configured provider in configuration and Playground. It SHALL distinguish names sharing a model ID, show effective settings and evidence scope, and explain authorized exclusions without exposing restricted entries.
+
+#### Scenario: Empty selection
+- **WHEN** the current profile is incompatible and no eligible option remains
+- **THEN** Studio displays the unmet need and corrective action, disables affected tests and submission and makes no automatic substitution
+
+#### Scenario: Bypassed selector
+- **WHEN** a direct edit, test, compare, review, publication or run requests a stale, unauthorized or incompatible binding
+- **THEN** server validation prevents the operation before mutation or inference and returns a safe actionable reason
+
+### Requirement: Reviewed and pinned profile resolution
+Profile definitions and references SHALL retain source provenance and existing review controls. Published versions and run pins SHALL preserve the resolved nonsecret profile identity, revision and settings.
+
+#### Scenario: Shared definition changes
+- **WHEN** a shared profile is edited
+- **THEN** review shows the affected agents and effective changes, drafts leave live behavior intact and only new runs on the new published version adopt the change
+
+#### Scenario: Resume after publication
+- **WHEN** an older run resumes or retries after its profile name is reused
+- **THEN** it uses its pinned configuration subject to current authorization or stops explicitly if unavailable
+
+#### Scenario: Ambiguous legacy value
+- **WHEN** two approved profiles match a historical raw model selection equally
+- **THEN** historical versions retain their settings and migration to a named selection requires an explicit reviewed choice

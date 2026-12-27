@@ -1,6 +1,11 @@
 //! Named project store. Durable connections are supplied only by the launcher.
 use agent360_sdk::{MemoryRunStore, ProjectStorage, StorageCapabilities};
-pub(crate) const fn storage() -> ProjectStorage {
+#[agent360_sdk::storage(name = "primary")]
+pub(crate) fn primary_storage() -> agent360_sdk::ApplicationStorage {
+    agent360_sdk::ApplicationStorage::new(storage(), PLAN).with_table_storage(plan(true))
+}
+
+const fn storage() -> ProjectStorage {
     ProjectStorage {
         id: "primary",
         capabilities: StorageCapabilities {
@@ -58,5 +63,99 @@ pub(crate) const fn plan(reporting: bool) -> StoragePlan {
         ],
         require_durable: true,
         ..PLAN
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent360_src::{
+        memory::{gtm_memory::gtm_memory as sales, hr_memory::hr_memory},
+        sandboxes::report_builder::report_builder,
+        tables::{lead_qualifications::lead_qualifications, leads::leads},
+        workspaces::lead_reports::lead_reports,
+    };
+    use agent360_sdk::{Project, project, project_source};
+    #[test]
+    fn named_components_preserve_typed_builder_and_owners() -> Result<()> {
+        let named = project! {"comparison";
+            sandbox(report_builder); data_table(lead_qualifications);
+            memory(sales); memory(hr_memory); storage(primary_storage);
+            workspace(lead_reports); data_table(leads);
+        }
+        .build()?;
+        let explicit = Project::builder("comparison", project_source!("project.rs"))
+            .registered_storage(storage(), PLAN, project_source!("storage/primary.rs"))
+            .memory(
+                sales().named("gtm-memory"),
+                project_source!("memory/gtm_memory.rs"),
+            )
+            .memory(
+                hr_memory().named("hr-memory"),
+                project_source!("memory/hr_memory.rs"),
+            )
+            .table(leads().named("leads"), project_source!("tables/leads.rs"))
+            .table(
+                lead_qualifications().named("lead_qualifications"),
+                project_source!("tables/lead_qualifications.rs"),
+            )
+            .mounted_workspace(
+                "lead-reports",
+                lead_reports()?,
+                project_source!("workspaces/lead_reports.rs"),
+            )
+            .execution_sandbox(
+                "report-builder",
+                report_builder()?,
+                project_source!("sandboxes/report_builder.rs"),
+            )
+            .build()?;
+        assert_eq!(
+            serde_json::json!(named.source_index()?),
+            serde_json::json!(explicit.source_index()?)
+        );
+        assert!(
+            named
+                .host()?
+                .application()
+                .composition_inventory()?
+                .uses
+                .is_empty()
+        );
+        assert!(project! {"comparison";memory(sales);}.build().is_err());
+        assert!(
+            project! {"comparison";sandbox(report_builder);}
+                .build()
+                .is_err()
+        );
+        assert!(
+            project! {"comparison";data_table(lead_qualifications);}
+                .build()
+                .is_err()
+        );
+        assert!(
+            project! {"comparison";data_table(leads);data_table(leads);}
+                .build()
+                .is_err()
+        );
+        Ok(())
+    }
+    #[test]
+    fn invalid_storage_or_render_settings_fail_before_launch() -> Result<()> {
+        let selected = primary_storage::definition()?;
+        let mut bad = selected;
+        bad.value.plan.id = "foreign";
+        assert!(bad.select_storage(project! {"invalid";}).is_err());
+        let mut bad = primary_storage::definition()?;
+        bad.value.plan.roles = &[];
+        assert!(bad.select_storage(project! {"invalid";})?.build().is_err());
+        let mut bad = report_builder::definition()?;
+        bad.value.0.timeout_ms = 0;
+        assert!(
+            bad.select_sandbox(project! {"invalid";workspace(lead_reports);})?
+                .build()
+                .is_err()
+        );
+        Ok(())
     }
 }

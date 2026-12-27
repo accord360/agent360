@@ -25,6 +25,7 @@ impl<S: RunStore> Application<'_, S> {
         for d in defs.values_mut() {
             self.normalize_agent_settings(d)
         }
+        self.validate_profiles(&defs)?;
         let result = project(build, sources, &defs, &self.settings.source_defaults)?;
         result.reference()?;
         Ok(result)

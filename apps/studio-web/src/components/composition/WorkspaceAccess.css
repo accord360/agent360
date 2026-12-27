@@ -1,0 +1,84 @@
+.ws-access {
+  margin-block: 0.8rem;
+}
+.ws-access button {
+  font: inherit;
+  font-weight: 550;
+  color: inherit;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-radius: 0.55rem;
+  padding: 0.45rem 0.8rem;
+  cursor: pointer;
+  background: transparent;
+}
+.ws-access button:hover {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.ws-access :is(a, button):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+.ws-access dialog {
+  color: CanvasText;
+  background: Canvas;
+  margin: auto;
+  width: min(35rem, 94vw);
+  max-height: 86dvh;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 1rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  box-shadow: 0 22px 80px #0003;
+}
+.ws-access dialog::backdrop {
+  background: #10162788;
+}
+.ws-access header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: sticky;
+  top: 0;
+  background: Canvas;
+  padding: 1rem 1.2rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+.ws-body {
+  padding: 0 1.2rem 1.2rem;
+  font-size: 0.91rem;
+  line-height: 1.5;
+}
+.ws-body :is(h3, h4) {
+  font-weight: 650;
+  font-size: 1rem;
+  margin-block: 1.2rem 0.4rem;
+}
+.ws-body p {
+  margin-block: 0.55rem;
+}
+.ws-body ul,
+.ws-body section {
+  padding: 0.75rem;
+  border-radius: 0.6rem;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  margin-block: 0.8rem;
+  list-style: none;
+}
+.ws-body h4:first-child {
+  margin-top: 0;
+}
+.ws-body a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ws-warning {
+  border-inline-start: 3px solid #e39528;
+  padding: 0.6rem;
+  font-weight: 600;
+}
+.workspace-empty {
+  font-size: 0.9rem;
+  opacity: 0.8;
+}

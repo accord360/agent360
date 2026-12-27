@@ -1,5 +1,5 @@
 use super::leads;
-use agent360_sdk::{JsonSchema, ProjectTable};
+use agent360_sdk::{DataTable, JsonSchema};
 
 pub(crate) const ID: &str = "lead_qualifications";
 
@@ -19,8 +19,9 @@ pub(crate) struct Assessment {
     pub estimated_monthly_usd: u64,
 }
 
-pub(crate) fn table() -> ProjectTable<Assessment> {
-    ProjectTable::new(ID).belongs_to::<leads::Lead>(leads::ID)
+#[agent360_sdk::data_table(name=ID)]
+pub(crate) fn lead_qualifications() -> DataTable<Assessment> {
+    DataTable::new().belongs_to::<leads::Lead>(leads::ID)
 }
 
 impl agent360_sdk::project::Related<leads::Lead> for Assessment {

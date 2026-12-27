@@ -4,7 +4,11 @@ export type Mode = "published" | "draft" | "compare";
 export type Plan = {
   generation: number;
   release: string;
-  identity: { build?: string; pin?: { release_id?: string } };
+  identity: {
+    profiles?: import("./index").Profiles | null;
+    build?: string;
+    pin?: { release_id?: string };
+  };
   settings: Settings;
   models: string[];
   history: number;

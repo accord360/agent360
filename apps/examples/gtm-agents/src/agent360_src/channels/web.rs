@@ -1,6 +1,12 @@
-use crate::constants::WEB;
-use agent360_sdk::ChatSurface;
+use crate::deployment::constants::WEB;
+use agent360_sdk::AgentChannel;
 
-pub(crate) fn web() -> (String, ChatSurface) {
-    (WEB.into(), ChatSurface::Web)
+#[agent360_sdk::channel(name = WEB)]
+pub(crate) fn web() -> AgentChannel {
+    AgentChannel::web()
+}
+
+#[test]
+fn channel_owns_inbound_event() {
+    assert_eq!(web().inbound_event(), None);
 }

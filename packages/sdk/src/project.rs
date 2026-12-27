@@ -4,7 +4,7 @@ use std::{fs, io, path::Path};
 mod extensions;
 mod index;
 pub use extensions::{
-    AppAdapter, AppOperation, AppRequirement, ChatSurfaceKind, ConnectedApp, McpServerDefinition,
+    AppAdapter, AppOperation, AppRequirement, ChatSurfaceKind, ConnectedApp, McpServer,
     TriggerPreset,
 };
 mod review;
@@ -13,18 +13,36 @@ pub use state::{ProjectMemory, ProjectStorage};
 mod registry;
 mod resources;
 pub use registry::{
-    ModelProcessor, Project, ProjectAgent, ProjectBuilder, ProjectResource, ProjectSource,
-    ProjectTrigger, ReplyPolicy, SelectedAgent,
+    AgentChannel, AgentProcessor, AgentSettings, LlmAgent, ModelProcessor,
+    Notification as AuthoredNotification, Project, ProjectAgent, ProjectBuilder, ProjectResource,
+    ProjectSource, ProjectTrigger, ReplyPolicy, SelectedAgent, TriggerKind, WebhookAccess,
+    WorkflowTrigger, generation_only,
 };
 pub use resources::*;
 
 pub const COMPONENT_ROOT: &str = "src/agent360_src";
 /// The starter contains only the definitions selected by its project.
-pub const GROUPS: [&str; 4] = ["agents", "agents/prompts", "models", "tools"];
+pub const GROUPS: [&str; 7] = [
+    "agents",
+    "agents/prompts",
+    "model_profiles",
+    "tools",
+    "steps",
+    "workflows",
+    "observability",
+];
 const STARTER: &[(&str, &str)] = &[
     (
-        "agent360_src.rs",
-        include_str!("../templates/src/agent360_src.rs"),
+        "agent360_src/steps/format_total.rs",
+        include_str!("../templates/src/agent360_src/steps/format_total.rs"),
+    ),
+    (
+        "agent360_src/workflows/receipt.rs",
+        include_str!("../templates/src/agent360_src/workflows/receipt.rs"),
+    ),
+    (
+        "agent360_src/observability/local.rs",
+        include_str!("../templates/src/agent360_src/observability/local.rs"),
     ),
     (
         "agent360_src/project.rs",
@@ -39,8 +57,8 @@ const STARTER: &[(&str, &str)] = &[
         include_str!("../templates/src/agent360_src/agents/prompts/reader.md"),
     ),
     (
-        "agent360_src/models/offline.rs",
-        include_str!("../templates/src/agent360_src/models/offline.rs"),
+        "agent360_src/model_profiles/offline.rs",
+        include_str!("../templates/src/agent360_src/model_profiles/offline.rs"),
     ),
     (
         "agent360_src/tools/double.rs",
@@ -119,3 +137,6 @@ fn project_layout_is_explicit_and_non_destructive() -> io::Result<()> {
     assert!(validate(&root).is_err());
     fs::remove_dir_all(root)
 }
+
+mod mounted;
+pub use mounted::*;

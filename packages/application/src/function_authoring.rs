@@ -196,6 +196,12 @@ pub struct AgentContext<'a> {
     host: Option<&'a dyn StepHost>,
 }
 impl AgentContext<'_> {
+    pub fn request<T: DeserializeOwned + 'static>(
+        &self,
+        text: String,
+    ) -> Result<crate::AgentRequest<T>> {
+        crate::verified::request(&self.agent.name, self.invocation, text)
+    }
     pub fn project(&self) -> AgentProject<'_> {
         AgentProject(self)
     }

@@ -163,6 +163,24 @@ pub struct ModelRequest {
     pub extensions: Value,
 }
 impl ModelRequest {
+    pub(crate) fn checked_preflight<P: ModelProvider + ?Sized>(
+        &self,
+        provider: &P,
+    ) -> ModelResult<()> {
+        let attempt = self.control.as_ref().and_then(|c| c.model_attempt.as_ref());
+        provider.preflight(self).inspect_err(|_| {
+            if let Some(attempt) = attempt {
+                attempt.reject_preflight();
+            }
+        })?;
+        if let Some(control) = &self.control {
+            control.check().map_err(ProviderError::from)?;
+        }
+        if let Some(attempt) = attempt {
+            attempt.mark_dispatched();
+        }
+        Ok(())
+    }
     pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
         Self {
             control: None,
@@ -503,6 +521,29 @@ pub trait ModelProvider: Send + Sync {
         caps.reasoning = self.reasoning_capabilities(model);
         caps
     }
+    /// Pure compatibility probe. Never contacts a service or opens credentials.
+    fn validate_options(
+        &self,
+        _model: &str,
+        options: &GenerationOptions,
+        _has_tools: bool,
+    ) -> ModelResult<()> {
+        if options.max_output_tokens == Some(0)
+            || options
+                .temperature
+                .is_some_and(|x| !(0.0..=2.0).contains(&x))
+            || options
+                .top_p
+                .is_some_and(|x| x <= 0.0 || x > 1.0 || !x.is_finite())
+            || options.stop_sequences.iter().any(String::is_empty)
+        {
+            return Err(ProviderError::new(
+                self.descriptor().id,
+                ProviderErrorKind::InvalidConfiguration,
+            ));
+        }
+        Ok(())
+    }
     fn preflight(&self, request: &ModelRequest) -> ModelResult<()> {
         let caps = self.capabilities(&request.model);
         if caps.adapter != self.descriptor().id || caps.model != request.model {
@@ -543,7 +584,7 @@ pub trait ModelProvider: Send + Sync {
         {
             return crate::stream_checked(self, request, |_| {});
         }
-        self.preflight(request)?;
+        request.checked_preflight(self)?;
         self.complete(request)
     }
     fn complete(&self, request: &ModelRequest) -> ModelResult<ModelResponse>;

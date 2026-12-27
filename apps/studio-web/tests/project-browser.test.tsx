@@ -68,7 +68,7 @@ test("bookmarked group, search and unavailable states are distinct", async () =>
 });
 
 test("resource kinds are discoverable with approved review links and read-only reasons", async () => {
-  const entries: ProjectEntry[] = ["skill", "sandbox-policy"].map((kind) => ({
+  const entries: ProjectEntry[] = ["skill", "sandbox"].map((kind) => ({
     key: kind + "/inspect",
     kind,
     name: kind,
@@ -83,7 +83,7 @@ test("resource kinds are discoverable with approved review links and read-only r
   expect(html).toContain("No approved source writer");
   expect(html).toContain("Review source");
   expect(
-    await render("/components?kind=sandbox-policy", entries),
+    await render("/components?kind=sandbox", entries),
   ).not.toContain("project-skill");
 });
 test("explicit browser import creates only an inert compatible trigger plan", () => {
@@ -139,7 +139,7 @@ test("report definitions link to the enabled workflow and its scoped resources",
     references: key === flow ? resources : [flow],
   }));
   const html = await render("/components", entries);
-  for (const label of ["Data tables", "Workspaces", "Sandboxes"])
+  for (const label of ["Data tables", "Workspaces", "Sandbox"])
     expect(html).toContain(label);
   const tables = await render("/components?kind=table", entries);
   expect(tables.replaceAll(/%2F/gi, "/")).toContain(
@@ -263,6 +263,31 @@ test("table review lists references and consumers without querying rows", () => 
     expect(html).toContain(key);
 });
 
+test("Sandbox shows only the selected limits and authorized workspace", () => {
+  const base = { version: 1, writer: null, read_only: "Protected", files: [], registered: false };
+  const sandbox = {
+    ...base,
+    dependencies: ["workspace/report"],
+    schema: { properties: { timeout_ms: { const: 1000 }, network: { const: false } } },
+  };
+  const workspace = {
+    ...base, dependencies: [],
+    schema: { properties: { max_input_bytes: { const: 512 }, max_output_bytes: { const: 1024 }, ttl_ms: { const: 900000 } } },
+  };
+  function inspect(visible: boolean) {
+    const entries = { "sandbox/renderer": sandbox, ...(visible ? { "workspace/report": workspace } : {}) };
+    return renderToStaticMarkup(
+      <StorageReview component="sandbox/renderer"
+        sources={{ version: 2, project: "demo", index_digest: "fixture", entries }} />
+    );
+  }
+  const html = inspect(true);
+  for (const detail of ["Sandbox", "Disabled", "1000 ms", "512 bytes", "1024 bytes", "900000 ms"])
+    expect(html).toContain(detail);
+  expect(inspect(false)).not.toContain("512 bytes");
+  expect(inspect(false)).toContain("Unavailable");
+});
+
 import { Dashboard } from "../src/components/Dashboard";
 import type { App, Rights } from "../src/api";
 test("everyday GTM home leaves technical definitions in Advanced", () => {
@@ -296,4 +321,106 @@ test("everyday GTM home leaves technical definitions in Advanced", () => {
 test("legacy selections survive typed navigation without importing other fields", () => {
   const q = { component: "step/one", step: "first", tab: "graph", q: "find" };
   expect(studioSearch({ ...q, secret: "omit" })).toEqual(q);
+});
+
+import { WorkspaceAccess } from "../src/components/composition/WorkspaceAccess";
+import type { App, Rights } from "../src/api";
+test("workspace and execution views respect owner, placement and access", async () => {
+  const router = getRouter();
+  router.update({
+    history: createMemoryHistory({ initialEntries: ["/workflows"] }),
+  });
+  await router.load();
+  const selected = "workflow/check";
+  const workspace = "workspace/code";
+  const sandbox = "sandbox/lint";
+  const access = {
+    mounts: ["/repo"],
+    files: ["read"],
+    commands: ["check"],
+    skills: [],
+  };
+  const entries = {
+    [selected]: { dependencies: [workspace, sandbox] },
+    [workspace]: {
+      dependencies: [],
+      schema: {
+        properties: {
+          workspace: {
+            const: {
+              tools: ["read", "propose_write"],
+              mounts: ["/repo", "/reports", "/tmp"].map((path) => ({
+                path,
+                filesystem: {
+                  mode: path === "/repo" ? "read_only" : "review",
+                  kind: "memory",
+                  max_bytes: 100,
+                },
+              })),
+              lifetime: "run",
+              max_requests: 20,
+              max_bytes: 300,
+              ttl_ms: 10000,
+            },
+          },
+          consumers: {
+            const: {
+              [selected]: [{ access, step: "lint", sandbox }],
+              "agent/secret": [{ access }],
+            },
+          },
+        },
+      },
+    },
+    [sandbox]: {
+      dependencies: [workspace],
+      schema: {
+        properties: {
+          sandbox: {
+            const: {
+              provider: "local",
+              timeout_ms: 100,
+              view: { kind: "staged", inputs: { input: "/repo/selected.rs" } },
+            },
+          },
+        },
+      },
+    },
+  };
+  const render = (rows: unknown, allow = true) =>
+    renderToStaticMarkup(
+      <RouterContextProvider router={router}>
+        <WorkspaceAccess
+          app={
+            {
+              sources: { entries: rows },
+              workspace: { environment: "test" },
+            } as App
+          }
+          rights={{ read: true, full_catalog: allow } as Rights}
+          selected={selected}
+        />
+      </RouterContextProvider>,
+    );
+  const html = render(entries);
+  for (const text of [
+    "/repo",
+    "/reports",
+    "/tmp",
+    "host permissions",
+    "Read only",
+    "Review required",
+    "Staged inputs · /repo/selected.rs",
+    "Visible mounts · /repo",
+  ])
+    expect(html).toContain(text);
+  expect(html).not.toContain("Secret");
+  expect(render(entries, false)).not.toContain("/repo");
+  expect(render({ [selected]: { dependencies: [] } })).toContain(
+    "No workspace attached",
+  );
+  expect(render({})).toContain("unavailable");
+  const limited = { ...entries, [sandbox]: undefined };
+  delete (limited as Partial<typeof limited>)[sandbox];
+  expect(render(limited)).not.toContain("selected.rs");
 });

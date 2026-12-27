@@ -1,6 +1,9 @@
-use agent360_sdk::ProjectMemory;
+use agent360_sdk::{AgentMemory, LongTerm, ShortTerm};
 
-/// Only authorized recent turns. No persistent facts, embeddings or automatic writes.
-pub(crate) fn memory() -> ProjectMemory {
-    ProjectMemory::new("hr-memory", "primary").history(8)
+/// Keep authorized recent turns only. Never store or recall durable facts.
+#[agent360_sdk::memory(name = "hr-memory")]
+pub(crate) fn hr_memory() -> AgentMemory {
+    AgentMemory::new("primary")
+        .short_term(ShortTerm::history(8))
+        .long_term(LongTerm::off())
 }

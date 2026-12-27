@@ -23,11 +23,14 @@ function bindings(): Binding[] {
           application: env.SOURCE_APPLICATION,
           root: env.SOURCE_DIRECTORY,
           role: env.SOURCE_ROLE,
+          routeTargets: env.SOURCE_ROUTE_TARGETS
+            ? JSON.parse(env.SOURCE_ROUTE_TARGETS)
+            : undefined,
         },
       ];
   check(Array.isArray(grants) && grants.length > 0 && grants.length <= 128);
   const ids = new Set<string>();
-  return grants.map(({ id, application, root, role }) => {
+  return grants.map(({ id, application, root, role, routeTargets }) => {
     check(
       typeof id === "string" &&
         id &&
@@ -45,6 +48,7 @@ function bindings(): Binding[] {
       application,
       directory: root,
       role: role as Role,
+      routeTargets,
       ...(workspace ? { workspace: true } : {}),
     };
   });

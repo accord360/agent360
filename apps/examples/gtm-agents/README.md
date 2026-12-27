@@ -47,10 +47,10 @@ unset AGENT360_EXAMPLE_DB AGENT360_EXAMPLE_TOKEN AGENT360_EXAMPLE_MODEL_PROVIDER
 
 ## Standalone demos
 
-This standalone application declares GTM and HR agents, two workflows, a
-user-message trigger, a GTM webhook, Web and Slack surfaces, tools and
-providers. The entry point delegates to `application::launch()`, which passes the
-example's local settings source to the SDK through `definition()?.run_with(...)`.
+The example declares GTM and HR, eight active workflows and an optional
+report. The SDK starts it through `agent360_sdk::launch!(deployment);`.
+The deployment module binds the selected providers and runtime settings.
+
 For a direct loopback API, set `AGENT360_EXAMPLE_STUDIO_TOKEN` in the ignored
 repository-root `.env`, restart the API and copy the value into Studio.
 An exported token takes precedence. No other credentials are automatically
@@ -125,10 +125,16 @@ intake use the lead tool. Switching topics ends pending intake.
 
 Start at [project.rs](src/agent360_src/project.rs). The harness builds this
 `Project` for offline runs and Gemini. Register new definitions there.
-[main.rs](src/main.rs) wires Rust modules and exposes the source inspection commands.
-[application.rs](src/application.rs) resolves the provider, identity, state
-adapters, Slack transport, launch settings and prior releases. It stages the
-whole project and checks the generated source evidence before installing it.
+[main.rs](src/main.rs) invokes `agent360_sdk::launch!(deployment)`. The SDK
+derives modules from the inventory imports, dispatches source commands, checks
+the selected workspace and runs the configured host. The [deployment](src/deployment/mod.rs)
+supplies this example's provider, credential references, local operator and
+private Studio settings. [Inspection](src/deployment/inspection.rs) resolves
+fixtures without live credentials. [Release bindings](src/deployment/releases.rs)
+keep saved checkpoints on their original graphs. [Observability](src/agent360_src/observability/gtm_signals.rs)
+selects the optional private export policy. Agent settings own the shared
+model-call limits and Studio examples. Channel settings own inbound messages.
+The four inline pairs are the only workflow destinations in the inventory.
 
 Each non-prompt file in [agents](src/agent360_src/agents/) exports an agent.
 [GTM](src/agent360_src/agents/gtm.rs) selects Web and Slack, thread-scoped
@@ -143,40 +149,40 @@ Neither policy opts into persistent writes, working facts or embeddings.
 
 | Source | Responsibility |
 | --- | --- |
-| [models](src/agent360_src/models/gemini_flash.rs) | Provider profiles, model options and allowed alternatives |
+| [model profiles](src/agent360_src/model_profiles/defaults.rs) | Provider profiles, model options and allowed alternatives |
 | [processors](src/agent360_src/processors/) | Qualification guard and read-only continuation of verified assessments |
 | [tools](src/agent360_src/tools/) | Pure lead qualification and schemas |
 | [channels](src/agent360_src/channels/) | Web, Slack and the private reply rule |
-| [steps](src/agent360_src/steps/) | Shared response generation, internal draft, graph construction and prior answer logic |
-| [triggers](src/agent360_src/triggers/) | Reviewed JSON registrations, workflow destinations, webhooks and UTC schedules |
-| [notifications](src/agent360_src/notifications/) | Slack notification route, webhook and recovery graphs |
-| [settings](src/agent360_src/settings/) | Call limits, Studio defaults and typed loaders |
+| [steps](src/agent360_src/steps/) | Typed internal draft reused by intake and follow-up |
+| [triggers](src/agent360_src/triggers/) | Configured webhook and UTC schedule definitions |
+| [notifications](src/agent360_src/notifications/) | Slack notification settings and sender selection |
+| [settings](src/agent360_src/settings/) | Call limits, Studio defaults and shared constraints |
 | [storage](src/agent360_src/storage/primary.rs) | Primary store, logical role bindings, retention and adapter factory |
 | [tables](src/agent360_src/tables/) | Typed lead and qualification schemas |
 | [workspaces](src/agent360_src/workspaces/lead_reports.rs) | Report file bounds and expiry |
 | [sandboxes](src/agent360_src/sandboxes/report_builder.rs) | Pinned isolated renderer and limits |
-| [offline models](src/agent360_src/models/offline.rs) and [inputs](src/agent360_src/settings/inputs.rs) | Offline providers and public example inputs |
-| [application.rs](src/application.rs) | Host-side Slack fixtures and offline scenarios |
+| [offline models](src/agent360_src/fixtures/offline.rs) and [inputs](src/agent360_src/fixtures/inputs.rs) | Offline providers and public example inputs |
+| [deployment fixtures](src/deployment/demo.rs) | Host-side Slack fixtures and offline scenarios |
 
-Each of the four built-in triggers has a Rust export, including
+The project selects four SDK trigger types. Configured triggers such as
 [daily capacity](src/agent360_src/triggers/daily_capacity.rs) and
-[GTM webhook](src/agent360_src/triggers/gtm_webhook.rs). They resolve reviewed
-JSON settings and destinations in the same folder. Studio-created triggers use
-the same registry. Retired IDs stay reserved. Channel declarations retain the
-Web and Slack surface IDs in the runtime and Studio.
-
+[GTM webhook](src/agent360_src/triggers/gtm_webhook.rs) own their settings.
+Four `triggered_workflow` pairs identify destinations directly in
+[project.rs](src/agent360_src/project.rs). The test notification webhook is
+separate. Channel declarations retain the Web and Slack IDs. Selection never
+opens a listener or grants delivery rights.
 
 ### Optional qualification report
 
 GTM normally registers eight workflows. Studio lists the two typed tables,
-workspace and sandbox in **Components**. An author can propose Rust changes to
+workspace and sandbox in **Project Settings → Diagnostic catalog**. An author can propose Rust changes to
 a storage policy or table definition. Studio shows affected consumers and
 migration impact. Applying a source change never provisions storage or changes
 rows. The store policy, definitions and relationships are also available through
 `inspect-sources` without database credentials.
 
 To opt into the ninth workflow, set `ENABLE_QUALIFICATION_REPORT` to `true`
-in [project.rs](src/agent360_src/project.rs) in a trusted checkout. Regenerate
+in [the report declaration](src/agent360_src/workflows/lead_qualification_report.rs) in a trusted checkout. Regenerate
 the index, review both files and rebuild. No setting or inbound chat can
 register the workflow. Disable it by reverting that declaration and regenerating
 the index. Keep durable data for any required recovery.
@@ -253,26 +259,17 @@ cargo test --locked -p agent360-gtm-agents
 cargo test --locked -p agent360-gtm-agents review_compiled_sources_in_studio -- --ignored
 ```
 
-The writer integration requires Node 24 and Git. The reviewed
-[trigger registry](src/agent360_src/triggers/trigger-sources.json) and
-[destinations](src/agent360_src/triggers/routes.json) supply the dynamic
-entries in the compiled manifest. Rebuild after changing them. A prompt-only
-edit keeps the map unchanged. Preserve the shared `Generate Response` schema
-identity and historical release binaries for in-flight runs.
+The writer integration requires Node 24 and Git. Each selected
+[trigger](src/agent360_src/triggers) owns its schedule or webhook policy.
+The four explicit `triggered_workflow` pairs in [project.rs](src/agent360_src/project.rs)
+are the only editable destinations. The notification test is a separate
+opt-in webhook, with its sender policy in the notification declaration.
+Only a configured host can activate ingress. Regenerate the source index
+after structural edits. Preserve prior release evidence for in-flight work.
 
-Built-in trigger modules construct their triggers from typed settings. The
-same constructor handles reviewed JSON additions. A retired ID stays inactive
-even when its Rust module remains for compatibility. When renaming, review
-the old and new files, destinations and retirement list together.
-
-The migration was checked in a clean disposable Compose project with SQLite,
-fixture models and Slack disabled. Before and after a reviewed prompt edit,
-the CLI and authenticated API agreed on all 124 source records. Chrome showed
-two agents, eight workflows, one tool, two independent memory policies and
-two tables. Only the prompt digest changed after rebuilding the harness. A
-pre-rebuild run still opened through the CLI. The upgrade tests also resumed
-pending approvals on retained releases. The separate report fixture ran with
-nine workflows and returned an artifact reference.
+For evidence from an isolated Studio checkout, verified backups and
+retained releases see [SDK release checks](../../../docs/SDK_RELEASE_CHECKS.md)
+and the [upgrade guide](../../../docs/SDK_MIGRATION.md).
 
 Move any legacy `src/agent-defaults.json` and `src/studio.json` changes into
 [settings](src/agent360_src/settings/), reconciling both copies first. Build
@@ -296,19 +293,19 @@ Use `.then(...)` for a sequence of compatible typed steps. Choose the effect
 explicitly for each step. An agent's `.on_message(...)` derives the route and
 surface policy from the same declaration. The webhook remains independent.
 
-Chat graph version 3 validates the input and calls **Generate Response** at
+Chat graph version 4 validates the input and uses **Call Agent** at
 `main/1:generate-response`. The GTM approval gate stays on that step.
 SDK **Reply** at `main/2:reply` delivers the approved response once. HR uses
 the same Reply without review. The CLI prints the text by default. JSON clients
 receive both `content.text` and `content.a2ui`. Direct workflow invocations
-and unaddressed webhooks use version `3-generation` and return a string.
-Release v1 checkpoints retain graph version 2 and `main/1:answer`. Release v2 retains its original chat and generation-only graphs.
+and unaddressed webhooks use version `4-generation` and return a string.
+Release v1 checkpoints retain graph version 2 and `main/1:answer`. Releases v2 through v4 retain their original chat and generation-only graphs.
 
 ## Renamed application state
 
 The example now uses application `gtm-agents-demo`, agent `gtm`, workflow `gtm-flow`,
-and fixture releases `gtm-agents-demo-v3` / `gtm-agents-demo-approval-v3`. Gemini
-mode uses `gtm-agents-gemini-v3` / `gtm-agents-gemini-approval-v3`. Its Slack settings use the
+and fixture releases `gtm-agents-demo-v5` / `gtm-agents-demo-approval-v5`. Gemini
+mode uses `gtm-agents-gemini-v5` / `gtm-agents-gemini-approval-v5`. Its Slack settings use the
 `AGENT360_SLACK_GTM_AGENTS_DEMO__GTM_` prefix; Compose port/mode settings use
 `AGENT360_GTM_AGENTS_*`, and approval uses `AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL`.
 Existing Sales and singular GTM application state, saved runs, identity links and credentials are
@@ -720,10 +717,33 @@ assembly. The Slack Message event is wired only to GTM. HR remains web-only.
 Common budgets come from project settings with the host ceiling applied.
 The HR model uses the normal loop. GTM retains its verified follow-up handler.
 
-In release v4, `assess-lead` runs inside `qualify-lead`. The agent calls that workflow
-as `qualify_lead` and lead intake calls it as a child. Sales review receives the
+Release v5 selects `tool(qualify_lead)` once. The GTM agent calls it by name.
+Lead intake uses the same tool directly in the `qualify-lead` step. Sales review receives the
 result with the qualification tool disabled. Try twelve seats at a monthly USD budget
 of 300 and 299 in the offline fixture. The first produces a demo plan and the second
-a budget review. Follow the intake step's child run to inspect the single assessment.
-Retain the v1–v3 recovery definitions until old checkpoints and receipts drain.
+a budget review. Inspect the intake step's single assessment attempt.
+Release v4 retains its child workflow for existing runs. Retain the v1–v4 recovery definitions until old checkpoints and receipts drain.
 Regenerate the Studio index after changing source and use check-sources before review.
+
+### Build and workspace verification
+
+Cargo runs the SDK build hook for the monorepo. Use `cargo run --locked -p agent360-gtm-agents -- generate-sources`
+from the trusted project after changing registrations, then run `check-sources`
+and `inspect-sources` in place of `generate-sources`. In an authorized workspace
+use `projects list`, `projects show --project gtm` and prefix execution or source
+commands with `--project gtm` (use the granted project ID).
+Selection verifies both the entry point and reviewed index. Only the matching
+build root can generate or check files. Inspection uses embedded evidence and
+does not open a deployment database.
+
+For the container image, rebuild with
+`docker compose --profile gtm-agents build example-gtm-agents-harness`.
+Inspect the compiled metadata with
+`docker compose --profile gtm-agents run --rm --no-deps example-gtm-agents-harness inspect-sources`
+before restarting. Inspection requires no provider or Slack call.
+
+### Report workspace
+
+The opt-in qualification report uses the named `lead-reports` workspace with private per-run memory. `render-report` alone requests the isolated `report-builder` Sandbox. It stages input.json (512 bytes maximum), captures report.json (1024 bytes maximum), permits no network and keeps the one-second rendering deadline and 15-minute file lifetime. Normal GTM and HR chat requests receive neither capability. The renderer requires the approved locally pinned Linux Python image. There is no host fallback.
+
+Use the reviewed release's original graph for recovery. Check the durable qualification and artifact receipts before retrying and retain prior contracts when rolling new work back. A reviewed mount or provider change requires a rebuilt release. Existing artifacts remain subject to their original owner and expiry checks.

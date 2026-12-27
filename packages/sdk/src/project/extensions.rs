@@ -124,14 +124,14 @@ pub struct AppRequirement {
     pub app: String,
     pub scopes: Names,
 }
-pub struct McpServerDefinition {
+pub struct McpServer {
     public: Option<Arc<dyn agent360_core::McpServer>>,
     pub(crate) id: String,
     pub(crate) endpoint: String,
     pub(crate) tools: Vec<AppOperation>,
     pub(crate) needs: Vec<AppRequirement>,
 }
-impl McpServerDefinition {
+impl McpServer {
     pub fn builder(id: &str) -> Self {
         Self {
             public: None,
@@ -204,11 +204,12 @@ pub(crate) struct Extensions {
     pub presets: BTreeMap<String, TriggerPreset>,
     pub routes: Vec<(TriggerPreset, String, String)>,
     pub steps: BTreeMap<String, Arc<dyn Tool>>,
+    pub owners: BTreeMap<String, String>,
     pub functions: BTreeMap<String, Arc<dyn Tool>>,
     pub skills: BTreeMap<String, Skill>,
     pub apps: BTreeMap<String, ConnectedApp>,
     pub adapters: BTreeMap<String, Arc<dyn AppAdapter>>,
-    pub servers: BTreeMap<String, Arc<McpServerDefinition>>,
+    pub servers: BTreeMap<String, Arc<McpServer>>,
     pub errors: Vec<String>,
 }
 impl Extensions {
@@ -308,7 +309,7 @@ impl ProjectBuilder {
         self.extensions.apps.insert(id.clone(), app);
         self.resource(resource("connected-app", &id, src))
     }
-    pub fn mcp_server(mut self, server: McpServerDefinition, src: ProjectSource) -> Self {
+    pub fn mcp_server(mut self, server: McpServer, src: ProjectSource) -> Self {
         let mut r = resource("mcp-server", &server.id, src);
         for a in &server.needs {
             r = r.requires("connected-app", &a.app)
@@ -380,6 +381,14 @@ impl super::registry::Project {
                             all.edges
                                 .push((key.clone(), node.id.clone(), UseRole::Step, to));
                         }
+                        if super::registry::call_agent::operation(node).is_some() {
+                            all.edges.push((
+                                key.clone(),
+                                format!("{}:operation", node.id),
+                                UseRole::Step,
+                                "step-definition/generate-response".into(),
+                            ));
+                        }
                         if let Some(s) = agent360_application::messaging::builtin(node) {
                             all.edges.push((
                                 key.clone(),
@@ -390,7 +399,7 @@ impl super::registry::Project {
                         }
                     }
                 }
-                Definition::Trigger(t) => refs.push(format!("workflow/{}", t.workflow)),
+                Definition::Trigger(t, _) => refs.push(format!("workflow/{}", t.workflow)),
                 _ => {}
             }
             for target in refs {
@@ -450,6 +459,13 @@ impl super::registry::Project {
                         .get(id)
                         .ok_or_else(|| Error("missing preset".into()))?;
                     view.description = preset.label.into();
+                }
+                "step-definition"
+                    if id == super::registry::call_agent::KEY
+                        && matches!(&d.value, Definition::Step(_, true)) =>
+                {
+                    view.description = "Call Agent".into();
+                    view.origin = Some("sdk".into());
                 }
                 "step-definition" if id.starts_with("sdk.") => {
                     view.description = id.trim_start_matches("sdk.").replace('-', " ");
@@ -574,20 +590,26 @@ impl ProjectBuilder {
 }
 
 impl ProjectBuilder {
+    pub(crate) fn select_step_body(
+        mut self,
+        (id, handler): (String, Arc<dyn Tool>),
+        source: ProjectSource,
+    ) -> Self {
+        self.extensions.steps.insert(id.clone(), handler);
+        self.step(&id, source)
+    }
     pub fn step_body<
         I: DeserializeOwned + JsonSchema + 'static,
         O: Serialize + JsonSchema + 'static,
     >(
-        mut self,
+        self,
         f: Function<I, O>,
         src: ProjectSource,
     ) -> Self {
-        let (id, t) = f.as_tool(&f.name);
-        self.extensions.steps.insert(id.clone(), t);
-        self.step(&id, src)
+        self.select_step_body(f.as_tool(&f.name), src)
     }
 }
-impl agent360_core::McpServer for McpServerDefinition {
+impl agent360_core::McpServer for McpServer {
     fn tools(&self) -> Result<Vec<crate::ToolDefinition>> {
         Ok(self
             .tools

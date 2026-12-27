@@ -43,7 +43,7 @@ export function AgentSurfaces({
   const unavailable =
     reason ||
     (!available.length
-      ? "No additional surfaces are authorized for this agent."
+      ? "No additional channels are authorized for this agent."
       : "");
   const operation = selected?.attached
     ? selected.enabled
@@ -88,15 +88,15 @@ export function AgentSurfaces({
         setDraft(saved.id);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Surface update failed.");
+      setError(e instanceof Error ? e.message : "Channel update failed.");
     } finally {
       setBusy(false);
     }
   }
   return (
-    <section className="agent-surfaces" aria-label="Agent surfaces">
+    <section className="agent-surfaces" aria-label="Agent channels">
       <div className="surface-head">
-        <h3>Connected surfaces</h3>
+        <h3>Connected channels</h3>
         {!selected && (
           <Button
             variant="secondary"
@@ -104,7 +104,7 @@ export function AgentSurfaces({
             onClick={() => setKey(available[0].key)}
           >
             <Plus size={15} />
-            Add surface
+            Add channel
           </Button>
         )}
       </div>
@@ -137,7 +137,7 @@ export function AgentSurfaces({
             </span>
           );
         })}
-        {!attached.length && <small>No surfaces attached.</small>}
+        {!attached.length && <small>No channels attached.</small>}
       </div>
       {rights.source_sync &&
         !selected &&
@@ -158,14 +158,14 @@ export function AgentSurfaces({
               <strong>{detail.component.id}</strong> in{" "}
               <strong>{environment}</strong>?{" "}
               {selected.enabled
-                ? "New messages from this surface will no longer reach this agent."
-                : "New messages on this surface will reach the agent. Conversations stay separate."}
+                ? "New messages from this channel will no longer reach this agent."
+                : "New messages on this channel will reach the agent. Conversations stay separate."}
             </p>
           ) : (
             <label>
-              Available surface
+              Available channel
               <NativeSelect
-                aria-label="Available surface"
+                aria-label="Available channel"
                 value={key}
                 disabled={busy}
                 onChange={(e) => setKey(e.currentTarget.value)}
@@ -192,7 +192,7 @@ export function AgentSurfaces({
             </Button>
             <Button onClick={submit} disabled={busy || !!reason} loading={busy}>
               {draft
-                ? "Publish surface"
+                ? "Publish channel"
                 : selected.attached
                   ? "Review change"
                   : "Review addition"}
