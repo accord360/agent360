@@ -17,6 +17,7 @@ dependencies = [
  "hmac",
  "http-body",
  "jsonschema",
+ "nix",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",

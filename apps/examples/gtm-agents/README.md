@@ -741,3 +741,9 @@ For the container image, rebuild with
 Inspect the compiled metadata with
 `docker compose --profile gtm-agents run --rm --no-deps example-gtm-agents-harness inspect-sources`
 before restarting. Inspection requires no provider or Slack call.
+
+### Report workspace
+
+The opt-in qualification report uses the named `lead-reports` workspace with private per-run memory. `render-report` alone requests the isolated `report-builder` Sandbox. It stages input.json (512 bytes maximum), captures report.json (1024 bytes maximum), permits no network and keeps the one-second rendering deadline and 15-minute file lifetime. Normal GTM and HR chat requests receive neither capability. The renderer requires the approved locally pinned Linux Python image. There is no host fallback.
+
+Use the reviewed release's original graph for recovery. Check the durable qualification and artifact receipts before retrying and retain prior contracts when rolling new work back. A reviewed mount or provider change requires a rebuilt release. Existing artifacts remain subject to their original owner and expiry checks.

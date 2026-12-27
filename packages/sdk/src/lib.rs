@@ -45,6 +45,7 @@ pub use launch::Launcher;
 pub mod messaging;
 pub mod migration;
 pub mod project;
+pub use project::{Configured, SandboxBuilder, WorkspaceBuilder};
 pub mod workspace;
 pub use project::{
     AgentChannel, AgentProcessor, AgentSettings, LlmAgent, ModelProcessor, Project, ProjectAgent,
@@ -127,3 +128,6 @@ pub use binding::Callable;
 pub mod composition;
 pub use composition::{DefinitionRef, Function, Occurrence, UseRef, UseRole};
 pub mod builtins;
+
+/// Scoped workspace capabilities and trusted execution adapters.
+pub use isolation::mounted;

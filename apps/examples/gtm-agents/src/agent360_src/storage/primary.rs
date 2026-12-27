@@ -99,12 +99,14 @@ mod tests {
                 lead_qualifications().named("lead_qualifications"),
                 project_source!("tables/lead_qualifications.rs"),
             )
-            .workspace(
-                lead_reports(),
+            .mounted_workspace(
+                "lead-reports",
+                lead_reports()?,
                 project_source!("workspaces/lead_reports.rs"),
             )
-            .sandbox(
-                report_builder(),
+            .execution_sandbox(
+                "report-builder",
+                report_builder()?,
                 project_source!("sandboxes/report_builder.rs"),
             )
             .build()?;
@@ -148,7 +150,7 @@ mod tests {
         bad.value.plan.roles = &[];
         assert!(bad.select_storage(project! {"invalid";})?.build().is_err());
         let mut bad = report_builder::definition()?;
-        bad.value.timeout_ms = 0;
+        bad.value.0.timeout_ms = 0;
         assert!(
             bad.select_sandbox(project! {"invalid";workspace(lead_reports);})?
                 .build()

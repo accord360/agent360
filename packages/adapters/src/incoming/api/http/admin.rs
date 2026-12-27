@@ -1138,6 +1138,7 @@ mod tests {
 fn retained_measurements_group_only_bounded_dimensions() {
     use agent360_core::telemetry::{self, Signal, TraceContext};
     let sample = Signal {
+        workspace: None,
         reason: None,
         started_ms: 0,
         run_id: Some("private-run".into()),

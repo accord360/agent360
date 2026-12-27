@@ -735,13 +735,13 @@ fn report_schema_and_sandbox_checks_are_source_only() -> Reply<()> {
     );
     let limit = repo.change(
         "src/agent360_src/sandboxes/report_builder.rs",
-        "timeout_ms: 1_000",
-        "timeout_ms: 900",
+        "Duration::from_secs(1)",
+        "Duration::from_millis(900)",
     );
     let workspace = repo.change(
         "src/agent360_src/workspaces/lead_reports.rs",
-        "max_input_bytes: 512",
-        "max_input_bytes: 480",
+        ".report_files(512, 1024)",
+        ".report_files(480, 1024)",
     );
     let index: Value = serde_json::from_slice(&repo.files[INDEX]).unwrap();
     let mut table = index.clone();
@@ -752,11 +752,22 @@ fn report_schema_and_sandbox_checks_are_source_only() -> Reply<()> {
         .unwrap()
         .push(json!("lead_revision"));
     let mut sandbox = index.clone();
-    sandbox["resources"]["sandbox/report-builder"]["schema"]["properties"]["timeout_ms"]["const"] =
-        json!(900);
+    let props = &mut sandbox["resources"]["sandbox/report-builder"]["schema"]["properties"];
+    let mut spec: agent360_sdk::mounted::SandboxSpec =
+        serde_json::from_value(props["sandbox"]["const"].clone()).unwrap();
+    spec.timeout_ms = 900;
+    props["timeout_ms"]["const"] = json!(900);
+    props["revision"]["const"] = json!(spec.revision().unwrap());
+    props["sandbox"]["const"] = json!(spec);
     let mut ws = index;
-    ws["resources"]["workspace/lead-reports"]["schema"]["properties"]["max_input_bytes"]["const"] =
-        json!(480);
+    let props = &mut ws["resources"]["workspace/lead-reports"]["schema"]["properties"];
+    let mut spec: agent360_sdk::mounted::WorkspaceSpec =
+        serde_json::from_value(props["workspace"]["const"].clone()).unwrap();
+    spec.report.as_mut().unwrap().input = 480;
+    spec.mounts[0].filesystem.max_bytes = 480 + 1024;
+    props["max_input_bytes"]["const"] = json!(480);
+    props["revision"]["const"] = json!(spec.revision().unwrap());
+    props["workspace"]["const"] = json!(spec);
     let report = "registration/lead-qualification-report";
     let checks = vec![
         repo.checked(&op, table, report),
@@ -773,7 +784,8 @@ fn report_schema_and_sandbox_checks_are_source_only() -> Reply<()> {
                 (&limit, "security"),
                 (&workspace, "adapter"),
             ] {
-                let result = request(h, &ticket, cmd.clone())?;
+                let result = request(h, &ticket, cmd.clone())
+                    .unwrap_or_else(|error| panic!("{} {note} preview: {error:?}", g.instance));
                 let plan = &result["plan"];
                 assert!(
                     plan["affected"]
@@ -788,8 +800,8 @@ fn report_schema_and_sandbox_checks_are_source_only() -> Reply<()> {
             assert_eq!(baseline.get_or_insert(plans.clone()), &plans);
             let changed = repo.change(
                 "src/agent360_src/sandboxes/report_builder.rs",
-                "network: false",
-                "network: true",
+                "Provider::Docker",
+                "Provider::Local",
             );
             assert_eq!(request(h, &ticket, changed), Err(Failure::Unsupported));
             let st = remote.0.lock().unwrap();

@@ -25,6 +25,7 @@ import { sections, workflowViews } from "../navigation";
 import { Playground } from "./agents/Playground";
 import { AgentChat } from "./agents/AgentChat";
 import { modelLabel } from "./agents/ModelSelector";
+import { WorkspaceAccess } from "./composition/WorkspaceAccess";
 import { AgentModel } from "./agents/AgentSettings";
 import { AgentTools } from "./agents/AgentTools";
 import { AgentSurfaces } from "./agents/AgentSurfaces";
@@ -370,6 +371,7 @@ export function CatalogPage() {
                     )}
                 </div>
               )}
+            {((c.kind === "agent" && tab === "Settings") || (c.kind === "workflow" && tab === "Graph") || c.kind === "step") && <WorkspaceAccess app={app} rights={rights} selected={selected}/>}
             <AuthoringContext selected={selected} detail={detail} items={components} app={app} rights={rights} tab={tab}/>
             {tab === "Settings" && detail.reviewed && (
               <SettingsComparison detail={detail} />

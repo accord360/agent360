@@ -78,6 +78,23 @@ impl LlmAgent {
         self.agent = self.agent.processor(id);
         self
     }
+    pub fn workspace(
+        mut self,
+        id: &str,
+        access: impl FnOnce(crate::mounted::Requested) -> crate::mounted::Requested,
+    ) -> Self {
+        self.agent = self.agent.workspace(id, access);
+        self
+    }
+    pub fn sandbox(
+        mut self,
+        id: &str,
+        workspace: &str,
+        access: impl FnOnce(crate::mounted::Requested) -> crate::mounted::Requested,
+    ) -> Self {
+        self.agent = self.agent.sandbox(id, workspace, access);
+        self
+    }
     pub fn uses(mut self, kind: &str, id: &str) -> Self {
         self.agent = self.agent.uses(kind, id);
         self

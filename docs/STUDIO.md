@@ -798,3 +798,11 @@ GTM selection from the default to 3.6 Flash, reloads both agents and checks
 HR retained its selection. No model call is needed. Run the isolated Playground
 browser suite in a separate fixture-mode project. Never run publication
 tests against a developer database.
+
+## Workspace access
+
+Open an agent’s Settings, a workflow’s Graph or a step and choose **Workspace access**. The panel reads the running source manifest. A deployment without a selected workspace shows an empty state. Follow the revision links to the protected owner and review all affected consumers. Git owns mount paths, tool choices, limits and provider requirements. Operators supply actual private roots, executable pins and grants. Access for a particular user or run can be narrower. A missing grant, provider or source prevents use.
+
+Check the staged inputs or verified shared view separately from the file tools. LocalSandbox runs with host authority. Neither opening the panel nor comparing drafts grants live access. Changes require source review, rebuild and deployment. A new revision, caller, operation or input needs fresh confirmation.
+
+For a failed job, open Runs & traces and choose its Sandbox span. Check the parent step, adapter class, timing, byte count, operation and cleanup status. Lease and consumer references are opaque correlation values. Metrics group only bounded operations and outcomes. Verify the deployment binding and provider capabilities on denied access. A reconciliation-required result means check the original receipt and private worker state before releasing scratch or authorizing more work. Never paste raw commands, files or captured frames into logs. Older spans may lack these fields.

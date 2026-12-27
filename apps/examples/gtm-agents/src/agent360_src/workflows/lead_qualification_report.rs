@@ -268,10 +268,10 @@ fn bound_workflow(
     bindings: &mut ProjectBindings<'_>,
     resources: Option<Resources>,
 ) -> Result<Graph> {
-    let workspace = bindings.workspace(lead_reports::ID)?;
+    let workspace = bindings.report_workspace(lead_reports::ID)?;
     let leads = bindings.table(leads::ID)?;
     let assessments = bindings.table(lead_qualifications::ID)?;
-    let renderer = bindings.sandbox(report_builder::ID, &workspace)?;
+    let renderer = bindings.renderer_for("render-report",report_builder::ID, &workspace)?;
     let rows = if let Some(runtime) = &resources {
         let pair = runtime.data.bind(leads, assessments)?;
         let pair = Arc::new(pair);
@@ -560,6 +560,16 @@ mod tests {
         let app = host.application();
         let index = enabled.source_index()?;
         let manifest = app.validate_project_sources(&index)?;
+        let step=format!("step/{}",json!([ID,"render-report"]));
+        let ws=&manifest.entries["workspace/lead-reports"];
+        let fields=&ws.schema["properties"];
+        assert_eq!(fields["consumers"]["const"][&key][0]["step"],"render-report");
+        assert_eq!(fields["max_input_bytes"]["const"],512);
+        assert_eq!(fields["max_output_bytes"]["const"],1024);
+        assert!(manifest.entries[&step].dependencies.contains("sandbox/report-builder"));
+        for other in ["agent/gtm","agent/hr"]{
+            assert!(fields["consumers"]["const"].get(other).is_none());
+        }
         let links = &manifest.entries[&key].dependencies;
         for resource in [
             "table/leads",
@@ -606,7 +616,7 @@ mod tests {
     fn reporting_requires_real_matching_declarations() {
         const FILE: ProjectSource = ProjectSource::new("src/agent360_src/project.rs", "fixture");
         let base = || Project::builder(APPLICATION_KEY, FILE).resource_workflow(workflow, FILE);
-        let workspace = || base().workspace(lead_reports::lead_reports(), FILE);
+        let workspace = || base().mounted_workspace(lead_reports::ID,lead_reports::lead_reports().unwrap(), FILE);
         let tables = || {
             workspace()
                 .table(leads::leads().named(leads::ID), FILE)
@@ -631,11 +641,11 @@ mod tests {
             ),
             (tables(), "sandbox/report-builder"),
             (
-                tables().sandbox(
-                    agent360_sdk::Sandbox {
-                        network: true,
-                        ..report_builder::report_builder()
-                    },
+                tables().execution_sandbox(report_builder::ID,{
+                    let mut configured=report_builder::report_builder().unwrap();
+                    configured.0.isolated=false;
+                    configured
+                },
                     FILE,
                 ),
                 "unsupported or incompatible",

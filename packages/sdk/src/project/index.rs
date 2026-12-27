@@ -227,10 +227,26 @@ impl Project {
                     owner(&mut index, key, d.source, Some(SourceWriter::Rust));
                     for node in graph.nodes.values() {
                         let placement = format!("step/{}", json!([graph.id, node.id]));
+                        if let Some(uses) = self.workspace_usage.get(key) {
+                            for u in uses.iter().filter(|u| u.step.as_ref() == Some(&node.id)) {
+                                index
+                                    .references
+                                    .entry(placement.clone())
+                                    .or_default()
+                                    .extend(
+                                        std::iter::once(u.workspace.clone())
+                                            .chain(u.sandbox.clone()),
+                                    );
+                            }
+                        }
                         let source = if let Some(shared) = super::registry::shared_step(node) {
                             let reference = self.step_keys[shared].clone();
                             let implementation = self.declarations[&reference].source;
-                            index.references.insert(placement.clone(), vec![reference]);
+                            index
+                                .references
+                                .entry(placement.clone())
+                                .or_default()
+                                .push(reference);
                             if super::registry::call_agent::operation(node).is_some() {
                                 d.source
                             } else {
@@ -302,6 +318,37 @@ impl Project {
                 }
                 Definition::Resource(r) => {
                     resource.schema = r.schema.clone();
+                    if matches!(r.binding, Some(super::resources::Binding::Mounted(_))) {
+                        let mut consumers = BTreeMap::new();
+                        for (caller, uses) in &self.workspace_usage {
+                            let filtered = uses
+                                .iter()
+                                .filter(|u| &u.workspace == key)
+                                .collect::<Vec<_>>();
+                            if !filtered.is_empty() {
+                                consumers.insert(caller.clone(), json!(filtered));
+                            }
+                        }
+                        for (caller, d) in &self.declarations {
+                            if let Definition::Agent(a) = &d.value {
+                                let mut views = a
+                                    .sandbox_access
+                                    .iter()
+                                    .filter(|u| &u.workspace == key)
+                                    .map(|u| json!(u))
+                                    .collect::<Vec<_>>();
+                                for (name, access) in &a.workspace_access {
+                                    if &format!("workspace/{name}") == key {
+                                        views.push(json!({"workspace":key,"access":access}));
+                                    }
+                                }
+                                if !views.is_empty() {
+                                    consumers.insert(caller.clone(), json!(views));
+                                }
+                            }
+                        }
+                        resource.schema["properties"]["consumers"] = json!({"const":consumers});
+                    }
                     resource.references = r.references.clone();
                     resource.references.sort();
                     resource.references.dedup();

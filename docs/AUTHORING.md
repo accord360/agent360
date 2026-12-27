@@ -876,3 +876,74 @@ fn fast() -> ModelProfile {
 ```
 
 Run `cargo test -p agent360-sdk --test profiles` for this example.
+
+### Named file workspaces
+
+Run `python3 scripts/check-workspace-consumer.py` to compile the standalone coding
+project in [the public SDK fixture](../scripts/fixtures/workspace-project.rs).
+Its inventory selects `workspace(code);` and `sandbox(checks);`. The workspace
+owns three mounts and a bounded set of file tools. The sandbox declares the
+one input and export target. The builder selections `mounted_workspace` and
+`execution_sandbox` produce the same descriptors. In a named agent, request
+`.workspace("code", |a| a.mount("/repo").files([Files::List, Files::Read]))`.
+In a deferred workflow use `ctx.files("code", requested)?` and, only for an
+execution consumer, `ctx.command("checks","code","format-check")?`. These are
+reviewed dependencies. Runtime leases require separate host grants.
+
+Issue a short-lived `isolation::Grant` from the authenticated host using
+`Scope::authority`, `open`, explicit `mount:/prefix` permissions and approved
+operations. Never accept scope, grant or deployment binding claims from model
+input. Each Lease pins the reviewed spec and verified backend revisions.
+The lease checks its consumer, tenant, deployment, actor, run and deadline
+on each operation. Request a new grant for a child. A per-run memory view
+cannot resume after losing its handle. Only durable adapters may reopen
+a thread partition. Persist LeasePin privately with the run, reauthorize
+on resume and close in reverse acquisition order, also on partial failure.
+
+### Binding file stores
+
+At the trusted host boundary, bind `LocalFilesystem::rooted` to an absolute, dedicated, immutable Unix snapshot and an operator revision for one scope and virtual mount. Never mount the user's home or a writable working tree. Use a case-sensitive filesystem without submounts. Do not allow another process to mutate this snapshot. Root identity, descriptor-relative traversal and regular-file checks reject replacement, links and devices. Unsupported platforms fail closed. Use a separate reviewed backend for writes. Bindings contain host paths privately. Git contains only binding names and virtual paths.
+
+Implement `WorkspaceFilesystem` and `Partition` to add a store. Derive a separate namespace from the opaque partition, advertise an honest revision, bound enumeration and reads, and commit by compare-and-swap together with the operation receipt. Verify a preloaded fixture with `mounted::check_filesystem` and exercise the failure cases in `packages/sdk/tests/mounted.rs`. Memory partitions live for one open instance.
+
+### Job visibility
+
+| Mode | Bytes intentionally exposed | Output |
+| --- | --- | --- |
+| Tools only | Explicit command stdin, no workspace | Bounded streams |
+| Shared | Read-only lease through the isolated provider's scoped view, validated against its partition and revision | Bounded streams |
+| Staged | Only manifest entries checked before dispatch and again before release | Declared files become candidates. Call `Job::export` and separately review the patch |
+
+Bind the approved provider to the exact reviewed declaration. Issue launch consent for the prepared digest after inspecting the operation. The adapter must advertise and enforce its protections. Isolation requires confinement, denied network and hard resource limits. An unavailable provider blocks launch. Local execution never qualifies as isolated. An approved file tool cannot launch a command.
+
+### Trusted LocalSandbox
+
+**The process has the host user's permissions.** Only enable on a dedicated, trusted single-operator development machine. Do not run untrusted code. Neither staging nor a private current directory restricts native access to files, processes, CPU, memory or network. For confinement use an isolated backend. Keep binaries and their parents immutable and exclusively administered, close ambient descriptors on exec, disable plugins and select only trusted programs that never detach. The operator must review templates, including literal arguments, independently of the project. Arguments from calls can only select declared alternatives or bounded unsigned counts.
+
+Run `cargo test --locked -p agent360-sdk --test mounted explicit_local_launch` on Unix for a complete private launch. Select `Sandbox::builder(LocalSandbox::trusted().command("check")).workspace("code").build()?` in the project. The operator must separately call `LocalSandbox::enable(Trust::SingleOperator, private_root, templates)`. Bind an absolute approved executable with `CommandTemplate::pin` and keep the returned template pinned. Missing enablement, unsupported hosts and shared workers have no launch path.
+
+Use a dedicated, private, non-synced receipts directory with restricted retention. Preserve intent and result together for at least the retry window. Treat results as sensitive. Reopen the same journal and pinned lease and use `Job::reconcile` with fresh authorization. Never retry under a new ID after an unknown outcome. Reconcile the original effect with the operator. Stop the dedicated worker before cleaning orphaned scratch directories, confirm ownership by journal and directory evidence and verify that no detached process remains. Do not signal a historical PID or sweep durable workspace roots.
+
+### Skills in a mount
+
+Allowlist a root and skill names in the workspace. Request list, read and the specific skill on the consumer. `discover_skills` returns a name, directory and scoped digest. Resolve collisions with a virtual folder such as `/repo/skills/lint-guide`. Each immediate skill directory contains UTF-8 `SKILL.md` beginning with a fenced `---` header, required `name: lint-guide`, optional description and optional `resources: notes.md, rules.json`. Only plain text, Markdown and JSON assets are permitted. The restricted header has no executable directives. Approval of the exact content digest is required again after any referenced file changes. Treat returned instructions as untrusted content. They cannot grant a tool or a connection.
+
+### Index freshness
+
+Call `Lease::index` to build a private, in-memory index over declared roots and `refresh` to add changed files. A scan spends lease list, byte and request budgets, including directory entries and chunks. Each query rechecks live readable revisions before ranking and before returning bounded snippets. Missing or modified chunks disappear immediately, including after a failed refresh. Drop the index with the lease or call `purge` sooner. Keyword retrieval uses BM25. Vector and hybrid retrieval require a pinned embedding binding with an independent embed grant and an additional egress grant for remote services. Hybrid combines keyword and cosine ranks. Neither mode silently downgrades.
+
+### Optional desktop
+
+Only an explicitly isolated desktop provider exposes screen capture. Grant observation for bounded RGBA frames. Clicking inside the latest frame or typing bounded text also requires interaction and a one-use confirmation of the intent. Session expiry and ownership are enforced independently. Screens and keystrokes must stay in private memory. The reference fixture uses a simulated display. No host desktop driver is enabled.
+
+### Language inspection
+
+Select an isolated duplex provider and an explicit read-only root. The LanguageProvider must pin and recheck the installed binary, materialize exactly the authorized snapshot under file:///project/, complete protocol initialization with plugins, automatic installation, edits and command capabilities disabled, enforce deadlines even at idle, and shut down on stop. The SDK checks snapshot and executable revisions, UTF-16 positions, method, message IDs, size and virtual locations. Only hover, definitions, implementations and pull diagnostics are supported. Responses are untrusted text. The SDK installs no servers. Run `cargo test --locked -p agent360-sdk --test mounted read_only_language_session` with Python 3 for the framed process fixture. For an optional installed-server smoke test, bind an operator-pinned server in a disposable isolated provider with a single reviewed source file, inspect a known symbol, rotate the binary pin and verify stale denial and process exit before teardown.
+
+### Reproduce the coding fixture
+
+On Unix, `python3 scripts/check-workspace-consumer.py` runs a temporary external project using only the public SDK. It uses synthetic source, a custom report store and an explicitly pinned local copy command. It does not run a compiler on agent input. The reviewer can list and read /repo and independently request its approved lint guide and keyword index. The review placement can read /repo and propose changes under /reports. The process receives lib.rs through staging and returns only result.json. The host reviews the bytes before applying them. Reusing the receipt does not reapply the write. A different user cannot see the output and missing launch or indexing permission fails.
+
+Use `files_for` and `command_for` with the exact placement and resolve the result through `Project::step_access`. Use `Project::agent_files` for an agent. Check the compiled `inspect-sources` manifest for the workspace revision, consumer requests and Sandbox dependencies. This is deployment evidence. A live lease reports the effective operations after host authorization through `file_tools`. Git edits to protected providers and storage require review in the owning file. Never grant a binding from a preview.
+
+For an agent that needs an approved command, bind its specific Sandbox with `.sandbox("checks", "code", |r| r.mount("/repo").files([Files::Read]).command("format-check"))` and resolve `project.agent_sandbox("analyst", "checks")?`. Use `sandbox_for` for a combined step request including optional session capabilities. These declarations validate against both selected resources and still require a host grant for each use.

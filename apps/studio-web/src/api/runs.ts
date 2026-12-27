@@ -23,6 +23,7 @@ export type Run = {
   parent?: string;
 };
 type Span = {
+  workspace?: { lease: string; operation: string; consumer: string; adapter:string; bytes:number; cleanup:string } | null;
   reason?: string;
   context: { span_id: string };
   parent_span_id: string | null;

@@ -102,6 +102,8 @@ pub struct ProjectAgent {
     pub(super) prompt: ProjectSource,
     pub(super) model: String,
     pub(super) alternatives: Vec<String>,
+    pub(super) sandbox_access: Vec<super::resources::AccessRequest>,
+    pub(super) workspace_access: Vec<(String, crate::mounted::Requested)>,
     pub(super) memory: Option<String>,
     tools: Vec<String>,
     pub(super) processors: Vec<String>,
@@ -123,6 +125,8 @@ impl ProjectAgent {
             prompt,
             model: model.into(),
             alternatives: vec![],
+            workspace_access: vec![],
+            sandbox_access: vec![],
             memory: None,
             tools: vec![],
             processors: vec![],
@@ -185,6 +189,30 @@ impl ProjectAgent {
         self
     }
     /// Declare additional source dependencies used by a custom handler.
+    pub fn workspace(
+        mut self,
+        id: &str,
+        access: impl FnOnce(crate::mounted::Requested) -> crate::mounted::Requested,
+    ) -> Self {
+        self.workspace_access
+            .push((id.into(), access(Default::default())));
+        self.uses("workspace", id)
+    }
+    /// Select one file view and its optional command or session permissions as a single usage.
+    pub fn sandbox(
+        mut self,
+        id: &str,
+        workspace: &str,
+        access: impl FnOnce(crate::mounted::Requested) -> crate::mounted::Requested,
+    ) -> Self {
+        self.sandbox_access.push(super::resources::AccessRequest {
+            step: None,
+            workspace: format!("workspace/{workspace}"),
+            sandbox: Some(format!("sandbox/{id}")),
+            access: access(Default::default()),
+        });
+        self.uses("workspace", workspace).uses("sandbox", id)
+    }
     pub fn uses(mut self, kind: &str, id: &str) -> Self {
         self.resources.push(format!("{kind}/{id}"));
         self
@@ -239,6 +267,46 @@ impl ProjectAgent {
             ) {
                 return Err(Error(format!("expected handler resource: {key}")));
             }
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for (id, access) in &self.workspace_access {
+            let Definition::Resource(r) = get("workspace", id)? else {
+                return Err(Error("invalid workspace".into()));
+            };
+            let Some(Binding::Mounted(w)) = &r.binding else {
+                return Err(Error("unavailable filesystem".into()));
+            };
+            if !names.insert(id)
+                || !access.commands.is_empty()
+                || access.observe
+                || access.interact
+                || access.inspect
+            {
+                return Err(Error("invalid workspace access".into()));
+            }
+            access.validate(w)?;
+        }
+        let mut runners = std::collections::BTreeSet::new();
+        for bound in &self.sandbox_access {
+            let id = bound
+                .sandbox
+                .as_deref()
+                .ok_or_else(|| Error("missing sandbox".into()))?;
+            if !runners.insert(id) {
+                return Err(Error("ambiguous sandbox".into()));
+            }
+            let find = |key: &str| match lookup(declarations, &self.id, key)? {
+                Definition::Resource(r) => r
+                    .binding
+                    .as_ref()
+                    .ok_or_else(|| Error("missing typed binding".into())),
+                _ => Err(Error("wrong resource kind".into())),
+            };
+            let (Binding::Execution(d), Binding::Mounted(w)) = (find(id)?, find(&bound.workspace)?)
+            else {
+                return Err(Error("invalid Sandbox view".into()));
+            };
+            bound.validate(w, d)?;
         }
         let mut policy = self.policy.clone();
         for key in &policy.surfaces {
@@ -693,12 +761,26 @@ impl ProjectBuilder {
         let mut setup = vec![];
         let mut scopes = BTreeMap::new();
         let mut workflow_resources = BTreeMap::new();
+        let mut workspace_usage = BTreeMap::new();
         for (factory, source) in std::mem::take(&mut self.factories) {
             let mut bindings = ProjectBindings::new(&self.id, &self.declarations);
             bindings.review = self.review;
             let graph = factory(&mut bindings)?;
             scopes.insert(graph.id.clone(), bindings.scope.clone());
             setup.append(&mut bindings.setup);
+            for usage in &bindings.usages {
+                if usage
+                    .step
+                    .as_ref()
+                    .is_some_and(|id| !graph.nodes.contains_key(id))
+                {
+                    return Err(Error("unknown resource placement".into()));
+                }
+            }
+            workspace_usage.insert(
+                format!("workflow/{}", graph.id),
+                std::mem::take(&mut bindings.usages),
+            );
             let references = bindings.references();
             if !references.is_empty() {
                 workflow_resources.insert(format!("workflow/{}", graph.id), references);
@@ -924,6 +1006,7 @@ impl ProjectBuilder {
             agents,
             step_keys,
             workflow_resources,
+            workspace_usage,
             source: self.source,
         };
         if let Some(hashes) = evidence {
@@ -1050,6 +1133,7 @@ pub struct Project {
     pub(super) source: ProjectSource,
     pub(super) declarations: BTreeMap<String, Declaration>,
     agents: Vec<BuiltAgent>,
+    pub(super) workspace_usage: BTreeMap<String, Vec<super::resources::AccessRequest>>,
     pub(super) workflow_resources: BTreeMap<String, Vec<String>>,
     pub(super) step_keys: BTreeMap<String, String>,
 }

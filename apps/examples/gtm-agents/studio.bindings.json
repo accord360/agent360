@@ -506,8 +506,33 @@
           "network": {
             "const": false
           },
-          "renderer": {
-            "const": "json-pretty-v1"
+          "revision": {
+            "const": "_RBpdVwXpz-g6iSJb3ZsJNvwZa-Ky-5zbpmcNPkQX10"
+          },
+          "sandbox": {
+            "const": {
+              "binding": "renderer",
+              "commands": [
+                "json-pretty-v1"
+              ],
+              "desktop": false,
+              "isolated": true,
+              "lsp": null,
+              "max_output_bytes": 1024,
+              "provider": "docker",
+              "timeout_ms": 1000,
+              "version": "1",
+              "view": {
+                "inputs": {
+                  "input.json": "/input.json"
+                },
+                "kind": "staged",
+                "outputs": {
+                  "report.json": "/report.json"
+                }
+              },
+              "workspace": "lead-reports"
+            }
           },
           "timeout_ms": {
             "const": 1000
@@ -516,7 +541,7 @@
         "type": "object"
       },
       "writer": null,
-      "read_only": "Sandbox capabilities require security review"
+      "read_only": "Sandbox changes require review"
     },
     "settings/agent-rules": {
       "version": 1,
@@ -785,6 +810,9 @@
       "references": [],
       "schema": {
         "properties": {
+          "consumers": {
+            "const": {}
+          },
           "input": {
             "const": "input.json"
           },
@@ -797,14 +825,50 @@
           "output": {
             "const": "report.json"
           },
+          "revision": {
+            "const": "nyG9PxU2fOpeVJQIKDwl-BOQkF6EjGMbZAR_dC3Pivw"
+          },
           "ttl_ms": {
             "const": 900000
+          },
+          "workspace": {
+            "const": {
+              "lifetime": "run",
+              "max_bytes": 4194304,
+              "max_files": 2,
+              "max_requests": 4096,
+              "mounts": [
+                {
+                  "filesystem": {
+                    "binding": "memory",
+                    "kind": "memory",
+                    "max_bytes": 1536,
+                    "mode": "read_only"
+                  },
+                  "path": "/"
+                }
+              ],
+              "report": {
+                "input": 512,
+                "output": 1024
+              },
+              "search": null,
+              "skills": {
+                "names": [],
+                "roots": []
+              },
+              "tools": [
+                "read"
+              ],
+              "ttl_ms": 900000,
+              "version": "1"
+            }
           }
         },
         "type": "object"
       },
       "writer": null,
-      "read_only": "Workspace limits require adapter review"
+      "read_only": "Workspace changes require review"
     }
   },
   "system": {

@@ -322,3 +322,105 @@ test("legacy selections survive typed navigation without importing other fields"
   const q = { component: "step/one", step: "first", tab: "graph", q: "find" };
   expect(studioSearch({ ...q, secret: "omit" })).toEqual(q);
 });
+
+import { WorkspaceAccess } from "../src/components/composition/WorkspaceAccess";
+import type { App, Rights } from "../src/api";
+test("workspace and execution views respect owner, placement and access", async () => {
+  const router = getRouter();
+  router.update({
+    history: createMemoryHistory({ initialEntries: ["/workflows"] }),
+  });
+  await router.load();
+  const selected = "workflow/check";
+  const workspace = "workspace/code";
+  const sandbox = "sandbox/lint";
+  const access = {
+    mounts: ["/repo"],
+    files: ["read"],
+    commands: ["check"],
+    skills: [],
+  };
+  const entries = {
+    [selected]: { dependencies: [workspace, sandbox] },
+    [workspace]: {
+      dependencies: [],
+      schema: {
+        properties: {
+          workspace: {
+            const: {
+              tools: ["read", "propose_write"],
+              mounts: ["/repo", "/reports", "/tmp"].map((path) => ({
+                path,
+                filesystem: {
+                  mode: path === "/repo" ? "read_only" : "review",
+                  kind: "memory",
+                  max_bytes: 100,
+                },
+              })),
+              lifetime: "run",
+              max_requests: 20,
+              max_bytes: 300,
+              ttl_ms: 10000,
+            },
+          },
+          consumers: {
+            const: {
+              [selected]: [{ access, step: "lint", sandbox }],
+              "agent/secret": [{ access }],
+            },
+          },
+        },
+      },
+    },
+    [sandbox]: {
+      dependencies: [workspace],
+      schema: {
+        properties: {
+          sandbox: {
+            const: {
+              provider: "local",
+              timeout_ms: 100,
+              view: { kind: "staged", inputs: { input: "/repo/selected.rs" } },
+            },
+          },
+        },
+      },
+    },
+  };
+  const render = (rows: unknown, allow = true) =>
+    renderToStaticMarkup(
+      <RouterContextProvider router={router}>
+        <WorkspaceAccess
+          app={
+            {
+              sources: { entries: rows },
+              workspace: { environment: "test" },
+            } as App
+          }
+          rights={{ read: true, full_catalog: allow } as Rights}
+          selected={selected}
+        />
+      </RouterContextProvider>,
+    );
+  const html = render(entries);
+  for (const text of [
+    "/repo",
+    "/reports",
+    "/tmp",
+    "host permissions",
+    "Read only",
+    "Review required",
+    "Staged inputs · /repo/selected.rs",
+    "Visible mounts · /repo",
+  ])
+    expect(html).toContain(text);
+  expect(html).not.toContain("Secret");
+  expect(render(entries, false)).not.toContain("/repo");
+  expect(render({ [selected]: { dependencies: [] } })).toContain(
+    "No workspace attached",
+  );
+  expect(render({})).toContain("unavailable");
+  const limited = { ...entries, [sandbox]: undefined };
+  delete (limited as Partial<typeof limited>)[sandbox];
+  expect(render(limited)).not.toContain("selected.rs");
+});

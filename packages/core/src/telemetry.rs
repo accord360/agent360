@@ -5,6 +5,8 @@ use std::{
     time::Instant,
 };
 
+pub const WORKSPACE: &str = "agent360.workspace";
+pub const SANDBOX: &str = "agent360.sandbox";
 pub const POLICY: &str = "agent360.policy";
 pub const PROVIDER_HTTP: &str = "agent360.provider.http";
 pub const PROVIDER_PARSE: &str = "agent360.provider.parse";
@@ -151,7 +153,18 @@ impl TraceContext {
     }
 }
 #[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceEvidence {
+    pub lease: String,
+    pub operation: String,
+    pub consumer: String,
+    pub adapter: &'static str,
+    pub bytes: usize,
+    pub cleanup: &'static str,
+}
+#[derive(Debug, Clone, Serialize)]
 pub struct Signal {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceEvidence>,
     pub reason: Option<Reason>,
     pub started_ms: u64,
     pub run_id: Option<String>,
@@ -187,6 +200,7 @@ pub fn install(sink: Arc<dyn TelemetrySink>) -> Result<(), Arc<dyn TelemetrySink
     SINK.set(sink)
 }
 pub struct Operation {
+    workspace: Option<WorkspaceEvidence>,
     execution_id: Option<String>,
     reason: Option<Reason>,
     run_id: Option<String>,
@@ -241,6 +255,7 @@ impl Operation {
             parent,
             name,
             reason: None,
+            workspace: None,
             started_ms: crate::unix_time_ms(),
             run_id: None,
             execution_id: None,
@@ -303,6 +318,43 @@ impl Operation {
     pub fn outcome(&mut self, outcome: &'static str) {
         self.outcome = outcome;
     }
+    pub fn workspace(
+        &mut self,
+        run: &str,
+        [lease, key, consumer]: [&str; 3],
+        adapter: &str,
+        bytes: usize,
+        quarantine: bool,
+    ) {
+        use sha2::{Digest, Sha256};
+        let id = |s: &str| {
+            Sha256::digest(s.as_bytes())
+                .iter()
+                .take(8)
+                .map(|v| format!("{v:02x}"))
+                .collect::<String>()
+        };
+        if valid_hex(run, 32) {
+            self.run_id = Some(run.into())
+        }
+        self.workspace = Some(WorkspaceEvidence {
+            lease: id(lease),
+            operation: id(key),
+            consumer: id(consumer),
+            adapter: match adapter {
+                "local" => "local",
+                "docker" => "docker",
+                "custom" => "custom",
+                _ => "files",
+            },
+            bytes,
+            cleanup: if quarantine {
+                "check_required"
+            } else {
+                "normal"
+            },
+        });
+    }
     pub fn reason(&mut self, reason: Reason) {
         self.reason = Some(reason);
     }
@@ -318,6 +370,7 @@ impl Drop for Operation {
     fn drop(&mut self) {
         let signal = Signal {
             reason: self.reason,
+            workspace: self.workspace.take(),
             started_ms: self.started_ms,
             run_id: self.run_id.take(),
             execution_id: self.execution_id.take(),

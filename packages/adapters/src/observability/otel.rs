@@ -403,6 +403,19 @@ impl Export {
         if let Some(kind) = s.trigger {
             log.add_attribute(attribute::TRIGGER_KIND, kind)
         }
+        if let Some(w) = &s.workspace {
+            for (k, v) in [
+                ("agent360.lease", w.lease.clone()),
+                ("agent360.job", w.operation.clone()),
+                ("agent360.consumer", w.consumer.clone()),
+                ("agent360.adapter", w.adapter.to_owned()),
+                ("agent360.bytes", w.bytes.to_string()),
+                ("agent360.cleanup", w.cleanup.to_owned()),
+            ] {
+                labels.push(KeyValue::new(k, v.clone()));
+                log.add_attribute(k, v);
+            }
+        }
         if let Some(reason) = s.reason {
             labels.push(KeyValue::new(attribute::REASON, reason.code()));
             log.add_attribute(attribute::REASON, reason.code());
@@ -472,6 +485,7 @@ mod retention_tests {
             };
             for started_ms in 0..5 {
                 bridge.record(Signal {
+                    workspace: None,
                     reason: None,
                     started_ms,
                     run_id: None,

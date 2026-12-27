@@ -49,7 +49,10 @@ pub struct Sandbox {
     pub network: bool,
 }
 
+use crate::mounted::{Requested, SandboxSpec, WorkspaceSpec};
 pub(super) enum Binding {
+    Mounted(Box<WorkspaceSpec>),
+    Execution(Box<SandboxSpec>),
     Table(TypeId, Option<(String, TypeId)>),
     Workspace(RuntimeWorkspace),
     Sandbox(Sandbox),
@@ -104,11 +107,58 @@ impl ProjectBuilder {
     }
 }
 
+#[derive(Clone, serde::Serialize)]
+pub(super) struct AccessRequest {
+    pub step: Option<String>,
+    pub workspace: String,
+    pub sandbox: Option<String>,
+    pub access: Requested,
+}
+impl AccessRequest {
+    pub(super) fn validate(&self, w: &WorkspaceSpec, d: &SandboxSpec) -> Result<()> {
+        let r = &self.access;
+        r.validate(w)?;
+        d.validate(w)?;
+        let visible = |path: &str| {
+            r.mounts.is_empty()
+                || r.mounts.iter().any(|m| {
+                    path == m
+                        || m == "/"
+                        || path.strip_prefix(m).is_some_and(|p| p.starts_with('/'))
+                })
+        };
+        if self.workspace != format!("workspace/{}", d.workspace)
+            || r.commands.iter().any(|id| !d.commands.contains(id))
+            || r.interact && !r.observe
+            || r.observe && !d.desktop
+            || r.inspect
+                && (d.lsp.is_none()
+                    || !matches!(&d.view, crate::mounted::View::Shared { .. })
+                    || !r.files.contains(&crate::mounted::Files::List))
+            || r.commands.is_empty() && !r.observe && !r.inspect
+            || match &d.view {
+                crate::mounted::View::ToolsOnly => false,
+                crate::mounted::View::Shared { root } => {
+                    !visible(root) || !r.files.contains(&crate::mounted::Files::Read)
+                }
+                crate::mounted::View::Staged { inputs, .. } => {
+                    !inputs.is_empty()
+                        && (!r.files.contains(&crate::mounted::Files::Read)
+                            || !inputs.values().all(|p| visible(p)))
+                }
+            }
+        {
+            return Err(Error("incompatible Sandbox access".into()));
+        }
+        Ok(())
+    }
+}
 /// Scoped to one build. An untyped extension with the same name cannot issue a handle.
 pub struct ProjectBindings<'a> {
     project: &'a str,
     pub(super) definitions: &'a [(String, Declaration)],
     used: BTreeSet<String>,
+    pub(super) usages: Vec<AccessRequest>,
     pub(super) scope: std::sync::Arc<()>,
     pub(super) review: bool,
     pub(super) setup: Vec<Box<dyn FnOnce() -> Result<()>>>,
@@ -119,6 +169,7 @@ impl<'a> ProjectBindings<'a> {
             project,
             definitions,
             used: BTreeSet::new(),
+            usages: vec![],
             scope: std::sync::Arc::new(()),
             review: false,
             setup: vec![],
@@ -175,6 +226,10 @@ impl<'a> ProjectBindings<'a> {
                     };
                     compatible && r.schema["type"] == "object" && r.schema["properties"].is_object()
                 }
+                Binding::Mounted(ws) => ws.validate().is_ok(),
+                Binding::Execution(s) => {
+                    matches!(self.lookup(&format!("workspace/{}",s.workspace))?,Binding::Mounted(w) if s.validate(w).is_ok())
+                }
                 Binding::Workspace(w) => {
                     (1..=65536).contains(&w.max_input_bytes)
                         && (1..=65536).contains(&w.max_output_bytes)
@@ -208,6 +263,148 @@ impl<'a> ProjectBindings<'a> {
             project: self.project.into(),
             id: id.into(),
             row: PhantomData,
+        })
+    }
+    pub fn files(&mut self, id: &str, access: Requested) -> Result<WorkspaceSpec> {
+        let key = format!("workspace/{id}");
+        let Binding::Mounted(w) = self.lookup(&key)? else {
+            return Err(denied());
+        };
+        access.validate(w)?;
+        if !access.commands.is_empty() || access.observe || access.interact || access.inspect {
+            return Err(Error(
+                "file access cannot select a Sandbox operation".into(),
+            ));
+        }
+        let w = *w.clone();
+        self.used.insert(key.clone());
+        self.usages.push(AccessRequest {
+            step: None,
+            workspace: key,
+            sandbox: None,
+            access,
+        });
+        Ok(w)
+    }
+    pub fn command(&mut self, id: &str, workspace: &str, name: &str) -> Result<SandboxSpec> {
+        let key = format!("sandbox/{id}");
+        let Binding::Execution(s) = self.lookup(&key)? else {
+            return Err(denied());
+        };
+        if s.workspace != workspace || !s.commands.iter().any(|n| n == name) {
+            return Err(denied());
+        }
+        let s = *s.clone();
+        self.usages.push(AccessRequest {
+            step: None,
+            workspace: format!("workspace/{workspace}"),
+            sandbox: Some(key.clone()),
+            access: Requested::default().command(name),
+        });
+        self.used.insert(key);
+        self.used.insert(format!("workspace/{workspace}"));
+        Ok(s)
+    }
+    pub fn files_for(&mut self, step: &str, id: &str, r: Requested) -> Result<WorkspaceSpec> {
+        let w = self.files(id, r)?;
+        self.usages.last_mut().ok_or_else(denied)?.step = Some(step.into());
+        Ok(w)
+    }
+    pub fn sandbox_for(
+        &mut self,
+        step: &str,
+        id: &str,
+        workspace: &str,
+        access: Requested,
+    ) -> Result<SandboxSpec> {
+        let key = format!("sandbox/{id}");
+        let usage = AccessRequest {
+            step: Some(step.into()),
+            workspace: format!("workspace/{workspace}"),
+            sandbox: Some(key.clone()),
+            access,
+        };
+        let (Binding::Execution(d), Binding::Mounted(w)) =
+            (self.lookup(&key)?, self.lookup(&usage.workspace)?)
+        else {
+            return Err(denied());
+        };
+        usage.validate(w, d)?;
+        let spec = *d.clone();
+        self.used.insert(key);
+        self.used.insert(usage.workspace.clone());
+        self.usages.push(usage);
+        Ok(spec)
+    }
+    pub fn command_for(
+        &mut self,
+        step: &str,
+        id: &str,
+        workspace: &str,
+        command: &str,
+    ) -> Result<SandboxSpec> {
+        let d = self.command(id, workspace, command)?;
+        self.usages.last_mut().ok_or_else(denied)?.step = Some(step.into());
+        Ok(d)
+    }
+    pub fn report_workspace(&mut self, id: &'static str) -> Result<WorkspaceHandle> {
+        let key = format!("workspace/{id}");
+        let Binding::Mounted(w) = self.lookup(&key)? else {
+            return self.workspace(id);
+        };
+        let r = w.report.as_ref().ok_or_else(denied)?;
+        let limits = RuntimeWorkspace {
+            id,
+            max_input_bytes: r.input,
+            max_output_bytes: r.output,
+            ttl_ms: w.ttl_ms,
+        };
+        if **w != WorkspaceSpec::from(limits) {
+            return Err(denied());
+        }
+        self.used.insert(key);
+        Ok(WorkspaceHandle {
+            scope: self.scope.clone(),
+            project: self.project.into(),
+            limits,
+        })
+    }
+    pub fn renderer_for(
+        &mut self,
+        step: &str,
+        id: &'static str,
+        ws: &WorkspaceHandle,
+    ) -> Result<SandboxHandle> {
+        let key = format!("sandbox/{id}");
+        let Binding::Execution(d) = self.lookup(&key)? else {
+            return self.sandbox(id, ws);
+        };
+        let policy = Sandbox {
+            id,
+            workspace: ws.limits.id,
+            renderer: "json-pretty-v1",
+            network: false,
+            timeout_ms: d.timeout_ms,
+        };
+        let mut expected = SandboxSpec::from(policy);
+        expected.max_output_bytes = ws.limits.max_output_bytes;
+        if !std::sync::Arc::ptr_eq(&ws.scope, &self.scope)
+            || ws.project != self.project
+            || **d != expected
+        {
+            return Err(Error("unsupported or incompatible report sandbox".into()));
+        }
+        let checked = self.report_workspace(policy.workspace)?;
+        self.command_for(step, id, policy.workspace, policy.renderer)?;
+        self.usages
+            .last_mut()
+            .ok_or_else(denied)?
+            .access
+            .files
+            .push(crate::mounted::Files::Read);
+        Ok(SandboxHandle {
+            workspace: checked,
+            policy,
         })
     }
     pub fn workspace(&mut self, id: &str) -> Result<WorkspaceHandle> {

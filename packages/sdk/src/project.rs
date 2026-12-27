@@ -137,3 +137,6 @@ fn project_layout_is_explicit_and_non_destructive() -> io::Result<()> {
     assert!(validate(&root).is_err());
     fs::remove_dir_all(root)
 }
+
+mod mounted;
+pub use mounted::*;

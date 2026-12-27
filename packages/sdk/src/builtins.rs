@@ -310,3 +310,58 @@ macro_rules! triggers {
     )+};
 }
 triggers! {CRON=>Cron, WEBHOOK=>Webhook, USER_MESSAGE=>UserMessage,USER_ACTION=>UserAction}
+
+/// Bind one approved usage to a host resolver. Never accept ownership or approval from arguments.
+pub fn mounted_file(
+    id: &str,
+    op: crate::mounted::Files,
+    resolve: impl Fn(&Invocation) -> Result<(Arc<crate::mounted::Lease>, crate::mounted::Scope, String)>
+    + Send
+    + Sync
+    + 'static,
+    review: impl Fn(&Invocation, &crate::mounted::Patch) -> bool + Send + Sync + 'static,
+) -> (String, Arc<dyn Tool>) {
+    use crate::mounted::Files;
+    let fields: &[&str] = if op == Files::ProposeWrite {
+        &["path", "text"]
+    } else {
+        &["path"]
+    };
+    resource(
+        id,
+        fields,
+        Arc::new(move |ctx, v| {
+            let (l, s, key) = resolve(ctx)?;
+            if s.run != ctx.run_id || s.subject != ctx.caller || !l.file_tools(&s)?.contains(&op) {
+                return Err(denied());
+            }
+            let path = v["path"].as_str().ok_or_else(denied)?;
+            match op {
+                Files::List => Ok(json!(l.list(&s, path)?)),
+                Files::Read => {
+                    let f = l.read(&s, path)?;
+                    if f.data.len() > 65536 {
+                        return Err(denied());
+                    }
+                    Ok(json!(String::from_utf8(f.data).map_err(|_| denied())?))
+                }
+                Files::Delete | Files::ProposeWrite => {
+                    let data = if op == Files::Delete {
+                        None
+                    } else {
+                        let text = v["text"].as_str().ok_or_else(denied)?;
+                        if text.len() > 65536 {
+                            return Err(denied());
+                        }
+                        Some(text.as_bytes().to_vec())
+                    };
+                    let patch = l
+                        .propose(&s, &key, path, data)?
+                        .review(|p| review(ctx, p))?;
+                    ctx.check_control()?;
+                    Ok(json!({"receipt":l.apply(&s,&patch)?}))
+                }
+            }
+        }),
+    )
+}

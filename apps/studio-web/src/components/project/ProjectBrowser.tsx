@@ -1,3 +1,4 @@
+import {WorkspaceAccess} from "../composition/WorkspaceAccess";
 import {RetiredWorkflow} from "../composition/AuthoringContext";
 import type { App } from "../../api";
 import type { Sources } from "../../api/checkout";
@@ -432,6 +433,7 @@ export function ProjectBrowser() {
         </Link>
         <h2>{component}</h2>
         <Repository rights={catalog.rights} app={catalog.app} selected={key} />
+        {(component.startsWith("workspace/") || component.startsWith("sandbox/")) && <WorkspaceAccess app={catalog.app} rights={catalog.rights} selected={component}/>}
         {(component.startsWith("storage/") ||
           component.startsWith("sandbox/") ||
           component.startsWith("table/")) && (
