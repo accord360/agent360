@@ -4,7 +4,12 @@ services:
   example-gtm-agents-harness:
     environment:
       AGENT360_STUDIO_LINKED: "1"
+      # Private harness volume. Never mount this in the Studio web or Git writer.
+      AGENT360_STUDIO_SURFACE_DIR: /studio-state
+      AGENT360_STUDIO_SURFACE_KEY_DIR: /studio-keys
       AGENT360_LOCAL_REPOSITORY: ${AGENT360_LOCAL_REPOSITORY:?Specify owner/repository}
+    volumes:
+      - gtm-studio-keys:/studio-keys
   example-gtm-agents-studio-web:
     environment:
       AGENT360_LOCAL_WRITER: "1"
@@ -64,7 +69,10 @@ services:
       retries: 6
     restart: unless-stopped
 volumes:
+  gtm-studio-keys:
   gtm-writer-state:
   gtm-writer-ipc:
   gtm-source-ipc:
   gtm-source-state:
+    # A verified replacement checkout needs a fresh approval store.
+    name: ${AGENT360_LOCAL_SOURCE_VOLUME:-${COMPOSE_PROJECT_NAME}_gtm-source-state}

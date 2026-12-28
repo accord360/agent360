@@ -1,7 +1,25 @@
 import { expect, test } from "bun:test";
-import { readEvents } from "../src/api/playground";
+import { conversationRequest, readEvents } from "../src/api/playground";
 import { execute } from "../src/api/gateway.server";
 import { studioSearch } from "../src/navigation";
+
+test("old agent chat links open Playground without reusing a live thread", () => {
+  expect(studioSearch({
+    component: "agent/gtm", tab: "chat", thread: "live", turn: "old", side: "Draft",
+  })).toEqual({ component: "agent/gtm", tab: "playground" });
+});
+
+test("chat and retries send only the configured model with no draft", () => {
+  const turn = conversationRequest("hello", 0);
+  expect(turn.mode).toBe("published");
+  expect(turn.external).toBe(true);
+  expect(turn).not.toHaveProperty("draft");
+  const retry = conversationRequest(turn.text, 1, turn.event);
+  expect(retry.event).not.toBe(turn.event);
+  expect(retry.retry).toBe(turn.event);
+  expect(retry.revision).toBe(1);
+  expect(retry).not.toHaveProperty("draft");
+});
 
 test("reply bookmark keeps opaque selection and drops message content", () => {
   const ref = {

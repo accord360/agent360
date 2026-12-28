@@ -1,4 +1,12 @@
 //! Select one preset at a time. Nothing in this module starts an adapter.
+/// Prebuilt structural steps, accepted only at the two ends of a typed workflow.
+#[derive(Clone, Copy)]
+pub struct Start(());
+#[derive(Clone, Copy)]
+pub struct End(());
+pub const START: Start = Start(());
+pub const END: End = End(());
+
 pub const SLACK_MESSAGE: crate::TriggerPreset = crate::TriggerPreset {
     id: "slack-message",
     label: "Slack Message",
@@ -44,6 +52,8 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("tool", "workspace.list"),
     ("tool", "workspace.read"),
     ("tool", "workspace.write"),
+    ("step", crate::START_ID),
+    ("step", crate::END_ID),
     ("step", "generate-response"),
     ("step", "sdk.conditional"),
     ("step", "sdk.parallel"),
@@ -283,7 +293,7 @@ pub fn workspace(
 // Macro descriptors share the existing value names. Use the actual item path,
 // so importing a preset under another name does not change its identity.
 macro_rules! steps {
-    ($($item:ident => $id:literal),+ $(,)?) => {$(
+    ($($item:ident => $id:expr),+ $(,)?) => {$(
         #[allow(non_snake_case)]
         #[doc(hidden)]
         pub mod $item {
@@ -294,6 +304,7 @@ macro_rules! steps {
     )+};
 }
 steps! {
+START=>crate::START_ID, END=>crate::END_ID,
 CONDITIONAL=>"sdk.conditional", PARALLEL=>"sdk.parallel", COLLECT=>"sdk.collect",
 FOR_EACH=>"sdk.for-each", ITERATE=>"sdk.iterate", CALL_AGENT=>"generate-response",REPLY=>"sdk.reply",NOTIFY_GROUP=>"sdk.notify-group", NOTIFY=>"sdk.notify"}
 

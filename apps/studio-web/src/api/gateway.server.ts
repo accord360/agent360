@@ -7,6 +7,7 @@ import { localSource } from "./checkout.server";
 import { projectComponents } from "./project-components.server";
 import { title, triggeredWorkflows } from "../triggeredWorkflows";
 import type { Command, Item } from "./index";
+import { runQuery } from "../runQuery";
 type Result = {
   stream?: Response;
   status: number;
@@ -171,7 +172,9 @@ export async function execute(
       },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(
-        path === "playground" || path === "component-test" ? 130000 : 10000,
+        path === "playground" || path === "component-test"
+          ? 130000
+          : input.action === "agent-surface" ? 15000 : 10000,
       ),
     });
     if (local && process.env.AGENT360_GATEWAY_LOGS === "1") {
@@ -303,10 +306,7 @@ export async function execute(
         result = await call("harness-metrics");
         break;
       case "runs":
-        result = await call(
-          "runs?limit=200&offset=" +
-            (Number.isSafeInteger(input.base) ? input.base : 0),
-        );
+        result = await call("runs?" + runQuery(input));
         break;
       case "message-preview":
         result = await call(input.action, input.config?.content);
@@ -548,6 +548,53 @@ export async function execute(
         };
         break;
       }
+      case "agent-surface": {
+        const { key, id, config, base } = input;
+        const action = config?.action;
+        if (!key || !id || !Number.isSafeInteger(base) ||
+            typeof action !== "string" ||
+            !["details", "manifest", "test", "verify", "save", "begin-dm", "watch-dm"].includes(action))
+          return { status: 400, error: "Invalid surface request." };
+        // Credentials may travel only through the local harness relay.
+        const privateHost = local && !target &&
+          ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+        const credentials = action === "verify" || action === "save";
+        if (credentials && !privateHost)
+          return { status: 403, error: "Connect to the local harness to manage credentials." };
+        const agent = segment(key);
+        const view = await call("agents/" + agent + "/surfaces/" + segment(id), {
+          action, base,
+          ...(credentials || action === "manifest"
+            ? { mode: config?.mode, origin: config?.origin }
+            : {}),
+          ...(action === "watch-dm" ? { check_id: config?.check_id } : {}),
+          ...(credentials ? { bot_token: config?.bot_token, secret: config?.secret } : {}),
+          ...(action === "save"
+            ? { revision: config?.revision, team: config?.team, user: config?.user }
+            : {}),
+        });
+        const common = {
+          kind: view.kind, enabled: view.enabled, ready: view.ready, can_test: view.can_test,
+        };
+        if (view.kind === "web") {
+          const origin = (local && !target && process.env.AGENT360_PUBLIC_API) || url.origin;
+          const endpoint = origin.replace(/\/$/, "") + "/v1/agents/" + agent + "/chat";
+          result = { ...common, endpoint, stream: endpoint + "/stream" };
+        } else if (view.kind === "slack") {
+          result = {
+            ...common, can_save: privateHost && view.can_save === true,
+            transport: view.transport, host_mode: view.host_mode, origin: view.origin,
+            saved_mode: view.saved_mode, saved_origin: view.saved_origin,
+            revision: view.revision, pending: view.pending, team: view.team, user: view.user,
+            ...(action === "manifest" ? { manifest: view.manifest } : {}),
+            ...(action === "begin-dm" ? {
+              prompt: view.prompt, check_id: view.check_id, callback: view.callback,
+            } : {}),
+            ...(action === "begin-dm" || action === "watch-dm" ? { stage: view.stage } : {}),
+          };
+        } else throw new Response(null, { status: 404 });
+        break;
+      }
       case "detail":
       case "history": {
         const [kind, ...id] = (input.key ?? "").split("/");
@@ -616,6 +663,19 @@ export async function execute(
     return { status: 200, json: JSON.stringify(result) };
   } catch (e) {
     const status = e instanceof Response ? e.status : 503;
+    if (input.action === "agent-surface") {
+      // Never forward an error body for a request that may contain credentials.
+      const messages: Record<number, string> = {
+        401: "Reconnect to Studio to continue.",
+        403: "You do not have access to configure this surface.",
+        404: "Surface setup is unavailable. Check the harness version and agent binding.",
+        409: "The connection or published configuration changed. Reload before trying again.",
+        412: "The workspace or bot differs from the installation for this agent.",
+        422: "Check the HTTPS origin, transport and credential formats.",
+        502: "Slack could not verify this bot. Check the bot token and network access.",
+      };
+      return { status, error: messages[status] ?? "Check the harness and its private storage, then reload." };
+    }
     if (e instanceof Response && status === 422) {
       const body = await e.json().catch(() => null);
       if (

@@ -48,6 +48,16 @@ impl ProjectBindings<'_> {
         I: Serialize + DeserializeOwned + JsonSchema + 'static,
         O: Serialize + DeserializeOwned + JsonSchema + 'static,
     {
+        self.call_agent_at(KEY, name)
+    }
+
+    /// Place a Call Agent step under a workflow-local ID. Each placement uses
+    /// the same definition, contracts and authorization as `call_agent`.
+    pub fn call_agent_at<I, O>(&mut self, id: &str, name: &str) -> Result<TypedStep<I, O>>
+    where
+        I: Serialize + DeserializeOwned + JsonSchema + 'static,
+        O: Serialize + DeserializeOwned + JsonSchema + 'static,
+    {
         self.require_step(KEY)?;
         let agent_key = format!("agent/{name}");
         let Some(Definition::Agent(agent)) = self
@@ -67,10 +77,10 @@ impl ProjectBindings<'_> {
             )));
         }
         let call = Callable::<I, O>::agent(name)
-            .as_step(KEY, Effect::Reconcile)
+            .as_step(id, Effect::Reconcile)
             .into_node();
         Ok(TypedStep::bound(
-            KEY,
+            id,
             CallAgent {
                 task: call.task,
                 scope: self.scope.clone(),

@@ -105,7 +105,10 @@ impl Graph {
         ])))
     }
 }
+mod boundaries;
+pub use boundaries::{BoundaryStep, END_ID, START_ID, WorkflowBoundaries, boundary_definitions};
 pub mod controls;
+mod inspection;
 pub use controls::{Control, control, control_definitions};
 impl Graph {
     pub fn validate(&self) -> Result<()> {
@@ -186,6 +189,8 @@ pub struct Approval {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttemptRecord {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_loops: Vec<agent360_core::AgentLoopRecord>,
     pub step: String,
     pub number: usize,
     pub input: Value,
@@ -235,6 +240,12 @@ pub struct GraphRun {
     /// Time the run was first queued or started. Legacy checkpoints have no timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_ms: Option<u64>,
+    /// First execution admission, excluding time spent queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    /// Latest terminal outcome. Cleared if execution resumes after failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<u64>,
     #[serde(default)]
     pub stop_reason: Option<agent360_core::StopReason>,
     pub schema_version: u32,
@@ -414,6 +425,8 @@ pub fn run_graph(
         let run = GraphRun {
             plan: Some(plan),
             created_ms: Some(unix_ms()),
+            started_ms: None,
+            ended_ms: None,
             schema_version: 1,
             id: id.into(),
             workflow: graph.id.clone(),
@@ -460,6 +473,10 @@ pub fn run_graph(
         trace,
     };
     session.update(|run| {
+        if run.status == RunStatus::Queued || (run.events.is_empty() && run.steps.is_empty()) {
+            run.started_ms.get_or_insert_with(unix_ms);
+        }
+        run.ended_ms = None;
         run.status = RunStatus::Running;
         event(run, "", constants::RUNNING);
         Ok(())
@@ -481,6 +498,7 @@ pub fn run_graph(
             session.update(|r| {
                 r.output = Some(output);
                 r.status = RunStatus::Succeeded;
+                r.ended_ms = Some(unix_ms());
                 r.error = None;
                 event(r, "", constants::SUCCEEDED);
                 Ok(())
@@ -523,6 +541,7 @@ pub fn run_graph(
         Err(error) => {
             let committed = session.update(|r| {
                 r.stop_reason = agent360_core::StopReason::from_error(&error);
+                r.ended_ms = Some(unix_ms());
                 r.status = if r.stop_reason.is_some() {
                     RunStatus::Cancelled
                 } else {
@@ -764,6 +783,7 @@ fn walk(
                 }
                 step.attempts += 1;
                 step.attempt_history.push(AttemptRecord {
+                    agent_loops: vec![],
                     step: path.clone(),
                     number: step.attempts,
                     input: step.input.clone(),
@@ -778,6 +798,7 @@ fn walk(
             })?;
             session.check_control()?;
             context.attempt = session.snapshot().steps[&path].attempts as u32;
+            context.agent_loops = Some(Default::default());
             context.trace = Some(step_signal.context());
             context.waiting_connection = Default::default();
             context.waiting_input = Default::default();
@@ -808,6 +829,7 @@ fn walk(
                         step.status = constants::WAITING_FOR_CHILD.into();
                         if let Some(attempt) = step.attempt_history.last_mut() {
                             attempt.outcome = constants::PAUSED.into();
+                            attempt.agent_loops = context.take_agent_loops();
                             attempt.finished_unix_ms = Some(unix_ms());
                         }
                         event(r, &path, constants::WAITING_FOR_CHILD);
@@ -826,6 +848,7 @@ fn walk(
                         step.status = "waiting_for_children".into();
                         if let Some(attempt) = step.attempt_history.last_mut() {
                             attempt.outcome = constants::PAUSED.into();
+                            attempt.agent_loops = context.take_agent_loops();
                             attempt.finished_unix_ms = Some(unix_ms());
                         }
                         event(r, &path, "waiting_for_children");
@@ -861,6 +884,7 @@ fn walk(
                     step.status = waiting.into();
                     if let Some(attempt) = step.attempt_history.last_mut() {
                         attempt.outcome = constants::PAUSED.into();
+                        attempt.agent_loops = context.take_agent_loops();
                         attempt.finished_unix_ms = Some(unix_ms());
                     }
                     event(r, &path, waiting);
@@ -924,6 +948,7 @@ fn walk(
                             attempt.output = concrete_output.clone();
                             attempt.error = Some(error.to_string());
                             attempt.outcome = constants::FAILED.into();
+                            attempt.agent_loops = context.take_agent_loops();
                             attempt.finished_unix_ms = Some(unix_ms());
                         }
                         event(r, &path, "attempt_failed");
@@ -955,6 +980,7 @@ fn walk(
                 if let Some(attempt) = step.attempt_history.last_mut() {
                     attempt.output = Some(output.clone());
                     attempt.outcome = constants::SUCCEEDED.into();
+                    attempt.agent_loops = context.take_agent_loops();
                     attempt.finished_unix_ms = Some(unix_ms());
                 }
                 event(r, &path, constants::COMPLETED);
@@ -1399,6 +1425,8 @@ pub fn enqueue_graph(
     let run = GraphRun {
         plan: Some(plan),
         created_ms: Some(unix_ms()),
+        started_ms: None,
+        ended_ms: None,
         schema_version: 1,
         id: id.into(),
         workflow: graph.id.clone(),

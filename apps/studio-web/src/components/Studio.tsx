@@ -14,6 +14,7 @@ import {
   ArrowRight,
   Bot,
   Cable,
+  FlaskConical,
   GitBranch,
   LayoutDashboard,
   LogOut,
@@ -41,7 +42,7 @@ import {
   type Version,
 } from "../api";
 import type { ProjectEntry } from "../api/project-components";
-import { sections } from "../navigation";
+import { detailTabs, libraries, sections } from "../navigation";
 import { schemaIssue } from "../schemaRules";
 import { stepLibrary } from "../stepLibrary";
 import { graphForTrigger } from "../triggeredWorkflows";
@@ -113,40 +114,19 @@ function Brand() {
   );
 }
 function selectedTab(
-  detail: Detail,
+  kind: string,
   rights: Rights,
   tab?: string,
   step?: string,
   prompt?: Detail,
 ) {
-  if (detail.component.kind === "trigger") return "Settings";
-  if (tab === "instructions" && prompt) return "Instructions";
-  if (
-    detail.component.kind === "workflow" &&
-    (tab === "graph" || (!tab && step))
-  )
-    return "Graph";
-
-  if (
-    tab === "chat" &&
-    detail.component.config.internal !== true &&
-    rights.execute &&
-    detail.component.kind === "agent"
-  )
-    return "Chat";
-  if (tab === "playground" && detail.component.kind === "agent")
-    return "Playground";
-  if (tab === "tools" && detail.component.kind === "agent") return "Tools";
-  if (tab === "surfaces" && detail.component.kind === "agent")
-    return "Surfaces";
-  if (tab === "source" && (rights.source_sync || rights.checkout))
-    return "Source";
-  if (tab === "test") return "Test";
-  if (tab === "versions") return "Versions";
-  if (tab === "access" && ["workflow", "route"].includes(detail.component.kind))
-    return "Access";
-  if (tab === "references") return "References";
-  return "Settings";
+  const requested = tab || (step ? "graph" : "settings");
+  // Keep direct Playground links on its access explanation when testing is unavailable.
+  return detailTabs(kind, {
+    instructions: !!prompt,
+    playground: true,
+    source: !!(rights.source_sync || rights.checkout),
+  }).find((name) => name.toLowerCase() === requested) ?? "Settings";
 }
 function useWorkspace() {
   const go = useNavigate();
@@ -162,6 +142,7 @@ function useWorkspace() {
     pathname.replace(/\/$/, ""),
   );
   const dashboard = pathname === "/";
+  const showEvals = pathname.replace(/\/$/, "") === "/evals";
   const showRuns = pathname === "/runs" || pathname.startsWith("/runs/");
   const traceTab =
     query.view === "operations"
@@ -195,11 +176,10 @@ function useWorkspace() {
   const [instructionsReview, setInstructionsReview] = useState<DraftReview>();
   const tab =
     detail && catalog
-      ? selected.startsWith("route/")
-        ? query.tab === "graph"
-          ? "Graph"
-          : "Settings"
-        : selectedTab(detail, catalog.rights, query.tab, query.step, prompt)
+      ? selectedTab(
+          selected.startsWith("route/") ? "route" : detail.component.kind,
+          catalog.rights, query.tab, query.step, prompt,
+        )
       : "Settings";
   const editingPrompt = tab === "Instructions" && !!prompt;
   const editor = editingPrompt
@@ -411,6 +391,7 @@ function useWorkspace() {
     if (!catalog || migrateBookmark(catalog)) return;
     const key =
       !dashboard &&
+      !showEvals &&
       !browser &&
       !showRuns &&
       catalog.components.find(
@@ -554,6 +535,9 @@ function useWorkspace() {
     else void go({ to: "/", search: {} });
   }
   const selectedGroup = groups[group];
+  const library = libraries.find(({ views }) =>
+    views.some((view) => view.path === sections[group]),
+  );
   const preference =
     "agent360.view." +
     JSON.stringify([
@@ -615,6 +599,8 @@ function useWorkspace() {
         },
         { label: traceTab },
       );
+  } else if (showEvals) {
+    path.push({ label: "Evals" });
   } else if (browser) {
     path.push({
       label: pathname.startsWith("/mcp-") ? "MCP Servers" : "Project Settings",
@@ -623,6 +609,14 @@ function useWorkspace() {
       path.push({ label: "Diagnostic catalog" });
     else if (query.tab === "apps") path.push({ label: "Connected Apps" });
   } else if (!dashboard) {
+    if (library && library.views[0].path !== sections[group]) {
+      const parent = sections.indexOf(library.views[0].path);
+      path.push({
+        label: groups[parent].title,
+        href: address(parent),
+        go: () => navigate(parent),
+      });
+    }
     path.push({
       label: selectedGroup.title,
       href: address(group, "", search),
@@ -634,9 +628,9 @@ function useWorkspace() {
         {
           label: displayName,
           href: address(group, selected, search),
-          go: () => visitTab(c.kind === "workflow" ? "Graph" : "Settings"),
+          go: () => visitTab("Settings"),
         },
-        { label: tab === "References" ? "Where used" : tab==="Surfaces"?"Channels":tab },
+        { label: tab === "References" ? "Where used" : tab },
       );
     }
   }
@@ -745,30 +739,33 @@ function useWorkspace() {
                 Runs &amp; traces
               </a>
             )}
-            {groups.map(
-              ({ title, icon: Icon }, i) =>
-                [0, 1, 5].includes(i) && (
-                  <a
-                    key={title}
-                    href={address(i)}
-                    className="nav"
-                    aria-current={
-                      !showRuns &&
-                      !dashboard &&
-                      !browser &&
-                      (i === group || (i === 1 && group >= 2 && group <= 4))
-                        ? "page"
-                        : undefined
-                    }
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate(i);
-                    }}
-                  >
-                    <Icon size={17} />
-                    {title}
-                  </a>
-                ),
+            {libraries.map((entry) => {
+              const i = sections.indexOf(entry.views[0].path);
+              const { title, icon: Icon } = groups[i];
+              return (
+                <a
+                  key={title}
+                  href={address(i)}
+                  className="nav"
+                  aria-current={
+                    !showRuns && !showEvals && !dashboard && !browser && library === entry
+                      ? "page"
+                      : undefined
+                  }
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate(i);
+                  }}
+                >
+                  <Icon size={17} />
+                  {title}
+                </a>
+              );
+            })}
+            {rights.execute && rights.viewer && (
+              <Link to="/evals" search={{}} className="nav">
+                <FlaskConical size={17} /> Evals
+              </Link>
             )}
             <Link to="/mcp-servers" search={{}} className="nav">
               <Cable size={17} /> MCP Servers
@@ -832,6 +829,7 @@ function useWorkspace() {
       builtin,
       items,
       navigate,
+      library,
       selectedGroup,
       preference,
       canEdit,

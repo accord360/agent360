@@ -60,11 +60,7 @@ export async function triggeredWorkflows(
       trigger: trigger.key,
       destination: workflow.key,
       name: title(trigger.id) + " → " + title(workflow.id),
-      caption: [
-        kind,
-        agent?.name ?? agent?.id,
-        title(trigger.id) + " → " + title(workflow.id),
-      ]
+      caption: [kind, agent?.name ?? agent?.id]
         .filter(Boolean)
         .join(" · "),
     };

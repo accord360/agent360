@@ -77,13 +77,40 @@ test("definition and binding views never leak sibling triggers", async () => {
   expect(graph.entries).toHaveLength(2);
 });
 
-import { workflowViews } from "../src/navigation";
+import { detailTabs, libraries, studioSearch, workflowViews } from "../src/navigation";
+
+test("detail pages start with Settings and group configuration before tests and history", () => {
+  const enabled = { instructions: true, playground: true, source: true };
+  const shared = ["Runs", "Tests", "Versions", "References", "Source"];
+  expect(detailTabs("agent", enabled)).toEqual([
+    "Settings", "Instructions", "Tools", "Surfaces", "Playground", ...shared,
+  ]);
+  expect(detailTabs("workflow", enabled)).toEqual(["Settings", "Graph", "Access", ...shared]);
+  expect(detailTabs("route", enabled)).toEqual(["Settings", "Graph", "Access", "Runs", "Tests"]);
+  expect(detailTabs("trigger", enabled)).toEqual(["Settings"]);
+  expect(detailTabs("agent")).toEqual([
+    "Settings", "Tools", "Surfaces", "Runs", "Tests", "Versions", "References",
+  ]);
+  for (const kind of ["route", "agent", "workflow"]) {
+    expect(detailTabs(kind)).not.toContain("Test");
+    expect(studioSearch({ component: kind + "/a", tab: "test" }).tab).toBe("tests");
+  }
+  expect(detailTabs("step")).toContain("Test");
+  expect(studioSearch({ component: "tool/a", tab: "test" }).tab).toBe("test");
+});
+
+test("the sidebar opens each library on its default tab", () => {
+  expect(libraries.map(({ views }) => views[0])).toEqual([
+    { path: "/agents", title: "Agents" },
+    { path: "/triggered-workflows", title: "Triggered Workflows" },
+  ]);
+});
 test("bindings keep their bookmark and are separate from definitions", async () => {
   expect(workflowViews.map((v) => v.path)).toEqual([
+    "/triggered-workflows",
     "/workflows",
     "/steps",
     "/triggers",
-    "/triggered-workflows",
   ]);
   expect(
     (await triggeredWorkflows(rows, 1, read)).filter(

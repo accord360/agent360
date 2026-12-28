@@ -87,7 +87,9 @@ pub use builder::{AgentBuilder, BuiltAgent, Model};
 pub use host::{
     ApplicationBuilder, BusyPolicy, Chat, Host, RunHandle, Session, WorkSignal, WorkflowBuilder,
 };
-pub use sequence::{Branch, Each, Indexed, ItemOutcome, Sequence, TypedStep, map};
+pub use sequence::{
+    Branch, ConditionalPaths, Each, Indexed, ItemOutcome, Sequence, StartedWorkflow, TypedStep, map,
+};
 #[doc(hidden)]
 pub use serde as __serde;
 
@@ -105,7 +107,7 @@ pub mod prelude {
         AgentBuilder, ApplicationBuilder, DiscoveryScope, ForEach, LongTermMemory, Model, Project,
         ProjectAgent, ProjectBindings, ProjectBuilder, ProjectResource, ProjectSource,
         ProjectTable, RegistryKind, Result, RuntimeWorkspace, Sandbox, VerifiedCaller,
-        WorkflowBuilder, project_source, step, tool, workflow,
+        WorkflowBoundaries, WorkflowBuilder, project_source, step, tool, workflow,
     };
     pub use crate::{
         BusyPolicy, ModelOperation, Session, TurnFinishReason, TurnInput, TurnLimits, TurnOutcome,

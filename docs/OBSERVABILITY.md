@@ -71,3 +71,13 @@ PostgreSQL remains authoritative for workflow state. Without retained spans Stud
 saved step attempts separately. A missing span cannot be reconstructed. Unavailable stores
 do not block workflow execution. During an outage Dashboard reports unavailable separately
 from an empty window. Restart with volumes intact. Avoid `down -v`.
+
+## Project telemetry skills
+
+Use the project skills under `.agents/skills` to inspect the running local Compose stack. The [shared read-only helper](../.agents/skills/_shared/victoria.py) uses Python 3.9 or later and Docker Compose. It uses the private harness connection and prints only selected telemetry fields.
+
+- [VictoriaTraces](../.agents/skills/victoria-traces/SKILL.md) finds the first failed operation and the surrounding spans. For a missing Slack run, start with `slack.accept`.
+- [VictoriaLogs](../.agents/skills/victoria-logs/SKILL.md) checks reason codes and event ordering against the same trace and span IDs.
+- [VictoriaMetrics](../.agents/skills/victoria-metrics/SKILL.md) compares aggregate counts and mean durations by operation and outcome.
+
+Use the same time window for all three. A Studio test nonce identifies the DM challenge. It is separate from the trace ID. Repeated Slack deliveries can generate several traces for one DM.

@@ -1,7 +1,6 @@
 import { BuiltinIcon, BuiltinBadge } from "./workflows/BuiltinSteps";
 import { NativeSelect, NativeSelectOption } from "@accord360/ui";
 import { RegistryButton } from "@accord360/ui";
-import { NewComponent } from "./NewComponent";
 import { useState } from "react";
 import { TextField } from "@accord360/ui";
 import {
@@ -83,8 +82,6 @@ export function friendlyName(id: string) {
 type Props = {
   catalog: Item[];
   playground?: (key: string) => void;
-  allowed: boolean;
-  createTrigger?: () => void;
   title: string;
   icon: LucideIcon;
   items: Item[];
@@ -96,9 +93,7 @@ type Props = {
 };
 export function Collection({
   catalog,
-  allowed,
   playground,
-  createTrigger,
   title,
   icon: Icon,
   items,
@@ -258,19 +253,6 @@ export function Collection({
             <LayoutGrid size={17} />
           </RegistryButton>
         </div>
-        {createTrigger && (
-          <RegistryButton onClick={createTrigger}>
-            Create new trigger
-          </RegistryButton>
-        )}
-        {allowed && (
-          <NewComponent
-            title={title}
-            items={catalog}
-            preference={preference}
-            query={search}
-          />
-        )}
       </div>
 
       <div className={grid ? "collection cards" : "collection rows"}>

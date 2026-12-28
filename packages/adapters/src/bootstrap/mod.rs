@@ -574,6 +574,28 @@ impl Launcher {
             }
             _ => {}
         }
+        #[cfg(unix)]
+        let surface_slots = if (self.definition.studio_socket.is_some() || link.is_some())
+            && self.definition.workspace == agent360_application::Workspace::default()
+            && let Some(dir) = environment
+                .get("AGENT360_STUDIO_SURFACE_DIR")
+                .filter(|v| !v.is_empty())
+        {
+            self.slack.studio_slots(
+                &self.definition.key,
+                dir.into(),
+                environment
+                    .get("AGENT360_STUDIO_SURFACE_KEY_DIR")
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| Error("Private surface keys directory required".into()))?
+                    .into(),
+                selected_slack.as_ref(),
+                link.as_ref().map(|(index, _)| *index),
+                &mut overrides,
+            )?
+        } else {
+            Default::default()
+        };
         self.definition
             .catalog
             .resolve_fields(&profile, environment, &overrides, &mut resolution);
@@ -582,7 +604,16 @@ impl Launcher {
                 resolution.finish()
             })?;
         let verified_api = match &command {
-            Command::Api(api) => Some(self.base_api(&settings, api)?),
+            Command::Api(api) => {
+                let config = self.base_api(&settings, api)?;
+                #[cfg(unix)]
+                let config = {
+                    let mut config = config;
+                    config.surface_slots = surface_slots;
+                    config
+                };
+                Some(config)
+            }
             _ => None,
         };
         let connections = selected_slack
@@ -728,6 +759,7 @@ impl Launcher {
                 caller,
                 loopback_token,
             } => {
+                let allow_studio_inference = self.definition.identity.demo_studio_inference;
                 let token = settings.get(&self.token).unwrap_or(loopback_token).clone();
                 let studio = settings.get(&self.studio).cloned();
                 if studio
@@ -740,6 +772,7 @@ impl Launcher {
                 let studio = if let Some(path) = &self.definition.studio_socket {
                     let verifier: Arc<dyn crate::incoming::api::http::IdentityVerifier> =
                         Arc::new(BearerIdentity {
+                            allow_studio_inference,
                             studio,
                             caller: caller.clone(),
                             token: token.clone(),
@@ -755,6 +788,7 @@ impl Launcher {
                     ));
                 }
                 Arc::new(BearerIdentity {
+                    allow_studio_inference,
                     studio,
                     caller: caller.clone(),
                     token,

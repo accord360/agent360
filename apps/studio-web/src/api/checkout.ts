@@ -20,6 +20,7 @@ export type Checkout = {
   }[];
   paths: Record<string, string[]>;
   writable: boolean;
+  createRust?: boolean;
   writers?: Record<string, Descriptor["writer"]>;
   blocked?: Record<string, string>;
 };

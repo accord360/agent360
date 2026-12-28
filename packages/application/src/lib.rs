@@ -37,8 +37,9 @@ pub use config::{AgentRegistration, ApplicationConfig, RuntimeSettings};
 pub mod tasks;
 pub use agent360_core::{Contract, GraphTask, Invocation, TypedTask};
 pub use agent360_runtime::graph::{
-    Decision, Effect, ForEach, Graph, GraphRun, Input, Items, Node, Transition, VersionedPlan,
-    control, control_definitions, controls,
+    BoundaryStep, Decision, END_ID, Effect, ForEach, Graph, GraphRun, Input, Items, Node, START_ID,
+    Transition, VersionedPlan, WorkflowBoundaries, boundary_definitions, control,
+    control_definitions, controls,
 };
 
 mod dispatch;

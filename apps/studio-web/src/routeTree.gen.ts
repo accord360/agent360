@@ -14,6 +14,7 @@ import { Route as ConnectProjectRouteImport } from './routes/connect-project'
 import { Route as StudioIndexRouteImport } from './routes/_studio.index'
 import { Route as StudioAgentsRouteImport } from './routes/_studio.agents'
 import { Route as StudioComponentsRouteImport } from './routes/_studio.components'
+import { Route as StudioEvalsRouteImport } from './routes/_studio.evals'
 import { Route as StudioMcpServersRouteImport } from './routes/_studio.mcp-servers'
 import { Route as StudioRunsRouteImport } from './routes/_studio.runs'
 import { Route as StudioSettingsRouteImport } from './routes/_studio.settings'
@@ -47,6 +48,11 @@ const StudioAgentsRoute = StudioAgentsRouteImport.update({
 const StudioComponentsRoute = StudioComponentsRouteImport.update({
   id: '/components',
   path: '/components',
+  getParentRoute: () => StudioRoute,
+} as any)
+const StudioEvalsRoute = StudioEvalsRouteImport.update({
+  id: '/evals',
+  path: '/evals',
   getParentRoute: () => StudioRoute,
 } as any)
 const StudioMcpServersRoute = StudioMcpServersRouteImport.update({
@@ -106,6 +112,7 @@ export interface FileRoutesByFullPath {
   '/connect-project': typeof ConnectProjectRoute
   '/agents': typeof StudioAgentsRoute
   '/components': typeof StudioComponentsRoute
+  '/evals': typeof StudioEvalsRoute
   '/mcp-servers': typeof StudioMcpServersRoute
   '/runs': typeof StudioRunsRouteWithChildren
   '/settings': typeof StudioSettingsRoute
@@ -121,6 +128,7 @@ export interface FileRoutesByTo {
   '/connect-project': typeof ConnectProjectRoute
   '/agents': typeof StudioAgentsRoute
   '/components': typeof StudioComponentsRoute
+  '/evals': typeof StudioEvalsRoute
   '/mcp-servers': typeof StudioMcpServersRoute
   '/runs': typeof StudioRunsRouteWithChildren
   '/settings': typeof StudioSettingsRoute
@@ -139,6 +147,7 @@ export interface FileRoutesById {
   '/connect-project': typeof ConnectProjectRoute
   '/_studio/agents': typeof StudioAgentsRoute
   '/_studio/components': typeof StudioComponentsRoute
+  '/_studio/evals': typeof StudioEvalsRoute
   '/_studio/mcp-servers': typeof StudioMcpServersRoute
   '/_studio/runs': typeof StudioRunsRouteWithChildren
   '/_studio/settings': typeof StudioSettingsRoute
@@ -158,6 +167,7 @@ export interface FileRouteTypes {
     | '/connect-project'
     | '/agents'
     | '/components'
+    | '/evals'
     | '/mcp-servers'
     | '/runs'
     | '/settings'
@@ -173,6 +183,7 @@ export interface FileRouteTypes {
     | '/connect-project'
     | '/agents'
     | '/components'
+    | '/evals'
     | '/mcp-servers'
     | '/runs'
     | '/settings'
@@ -190,6 +201,7 @@ export interface FileRouteTypes {
     | '/connect-project'
     | '/_studio/agents'
     | '/_studio/components'
+    | '/_studio/evals'
     | '/_studio/mcp-servers'
     | '/_studio/runs'
     | '/_studio/settings'
@@ -244,6 +256,13 @@ declare module '@tanstack/react-router' {
       path: '/components'
       fullPath: '/components'
       preLoaderRoute: typeof StudioComponentsRouteImport
+      parentRoute: typeof StudioRoute
+    }
+    '/_studio/evals': {
+      id: '/_studio/evals'
+      path: '/evals'
+      fullPath: '/evals'
+      preLoaderRoute: typeof StudioEvalsRouteImport
       parentRoute: typeof StudioRoute
     }
     '/_studio/mcp-servers': {
@@ -334,6 +353,7 @@ const StudioRunsRouteWithChildren = StudioRunsRoute._addFileChildren(
 interface StudioRouteChildren {
   StudioAgentsRoute: typeof StudioAgentsRoute
   StudioComponentsRoute: typeof StudioComponentsRoute
+  StudioEvalsRoute: typeof StudioEvalsRoute
   StudioMcpServersRoute: typeof StudioMcpServersRoute
   StudioRunsRoute: typeof StudioRunsRouteWithChildren
   StudioSettingsRoute: typeof StudioSettingsRoute
@@ -348,6 +368,7 @@ interface StudioRouteChildren {
 const StudioRouteChildren: StudioRouteChildren = {
   StudioAgentsRoute: StudioAgentsRoute,
   StudioComponentsRoute: StudioComponentsRoute,
+  StudioEvalsRoute: StudioEvalsRoute,
   StudioMcpServersRoute: StudioMcpServersRoute,
   StudioRunsRoute: StudioRunsRouteWithChildren,
   StudioSettingsRoute: StudioSettingsRoute,

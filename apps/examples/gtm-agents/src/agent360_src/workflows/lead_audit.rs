@@ -20,6 +20,7 @@ pub(crate) fn lead_audit() -> Workflow<Value, Value> {
         WorkflowBuilder::new(lead_audit::NAME)
             .version("2")
             .max_steps(66)
+            .start(agent360_sdk::builtins::START)
             .then(map("check-batch", |rows: Value| match rows {
                 Value::Array(rows) if (1..=64).contains(&rows.len()) => Ok(rows),
                 _ => Err(Error("Supply 1 to 64 leads".into())),
@@ -36,6 +37,6 @@ pub(crate) fn lead_audit() -> Workflow<Value, Value> {
                     Ok(json!({"invalid":invalid,"rows":rows}))
                 }),
             )?
-            .build()
+            .end(agent360_sdk::builtins::END)
     })
 }

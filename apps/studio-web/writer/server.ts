@@ -41,7 +41,7 @@ function bindings(): Binding[] {
         root,
     );
     ids.add(id);
-    check(["author", "prompt", "reviewer", "operator"].includes(role));
+    check(["author", "creator", "prompt", "reviewer", "operator"].includes(role));
     return {
       ...common,
       project: id,

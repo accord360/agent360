@@ -219,6 +219,58 @@ impl SlackSettings {
         selected
     }
 
+    #[cfg(unix)]
+    pub(crate) fn studio_slots(
+        &self,
+        application: &str,
+        directory: std::path::PathBuf,
+        keys: std::path::PathBuf,
+        selected: Option<&ApiSlack>,
+        link: Option<usize>,
+        overrides: &mut agent360_application::settings::SettingOverrides,
+    ) -> Result<crate::incoming::api::surface_store::Slots> {
+        use crate::incoming::api::surface_store::{Slot, Slots};
+        use agent360_application::settings::SecretString;
+        let mut slots = Slots::new();
+        for (index, entry) in self.connections.iter().enumerate() {
+            let mut slot = Slot::new(
+                directory.clone(),
+                keys.clone(),
+                application,
+                &entry.agent,
+                &entry.surface,
+            )?;
+            slot.host_mode = selected.and_then(|api| {
+                api.connections
+                    .iter()
+                    .find(|(i, _)| *i == index)
+                    .and_then(|(_, mode)| mode.live().then_some(mode.label()))
+            });
+            // Off, preview and fixture never activate saved credentials.
+            if (slot.host_mode.is_some() || link == Some(index))
+                && let Some(saved) = slot.read()?
+                && (slot.host_mode == Some(saved.mode.as_str()) || link == Some(index))
+            {
+                let fields = &entry.fields;
+                overrides.set(&fields.bot_token, SecretString::new(saved.bot_token));
+                if link.is_none() {
+                    let secret = SecretString::new(saved.secret);
+                    match saved.mode.as_str() {
+                        "http" => overrides.set(&fields.signing_secret, secret),
+                        "socket" => overrides.set(&fields.app_token, secret),
+                        _ => return Err(Error("Invalid saved Slack mode".into())),
+                    }
+                    if !saved.origin.is_empty() {
+                        overrides.set(&fields.public_origin, saved.origin);
+                    }
+                }
+                slot.active = Some(saved.revision);
+            }
+            slots.insert(entry.agent.clone(), slot);
+        }
+        Ok(slots)
+    }
+
     pub(crate) fn link_profile(&self, agent: Option<&str>, profile: &mut Profile) -> Result<usize> {
         let index = match (agent, self.connections.as_slice()) {
             (None, [_]) => Some(0),
@@ -379,6 +431,78 @@ mod tests {
     use super::*;
     use agent360_application::settings::SettingOverrides;
     use std::collections::BTreeMap;
+
+    #[cfg(unix)]
+    #[test]
+    fn studio_credentials_override_only_the_selected_live_transport() -> Result<()> {
+        use crate::incoming::api::surface_store::Bundle;
+        use std::{fs, os::unix::fs::DirBuilderExt};
+        let root = std::env::temp_dir().join(format!(
+            "agent360-startup-{}-{}",
+            std::process::id(),
+            agent360_core::unix_time_ms()
+        ));
+        let keys = root.join("keys");
+        for dir in [&root, &keys] {
+            fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        let slack = SlackSettings::new("demo", vec![SlackAgent::new("sales", "slack")])?;
+        let mut catalog = SettingsCatalog::default();
+        slack.declare(&mut catalog)?;
+        let connect = |mode: Option<Activation>, overrides: &mut SettingOverrides| {
+            let selected = ApiSlack {
+                fixture: false,
+                connections: mode.map(|v| (0, v)).into_iter().collect(),
+            };
+            slack.studio_slots(
+                "demo",
+                root.clone(),
+                keys.clone(),
+                Some(&selected),
+                None,
+                overrides,
+            )
+        };
+        let slots = connect(None, &mut SettingOverrides::default())?;
+        let revision = slots["sales"].save(
+            "",
+            Bundle {
+                revision: String::new(),
+                mode: "socket".into(),
+                origin: String::new(),
+                team: "T1".into(),
+                user: "U1".into(),
+                bot_token: "xoxb-saved".into(),
+                secret: "xapp-saved".into(),
+            },
+        )?;
+        for mode in [
+            None,
+            Some(Activation::Http),
+            Some(Activation::SocketPreview),
+        ] {
+            let next = connect(mode, &mut SettingOverrides::default())?;
+            assert!(next["sales"].active.is_none());
+        }
+        let mut overrides = SettingOverrides::default();
+        let active = connect(Some(Activation::Socket), &mut overrides)?;
+        assert_eq!(active["sales"].active.as_ref(), Some(&revision));
+        let mut profile = Profile::default();
+        let entry = &slack.connections[0];
+        profile.enable(entry.flag(Activation::Socket));
+        let env = BTreeMap::from([(
+            entry.fields.bot_token.name().to_owned(),
+            "xoxb-env".to_owned(),
+        )]);
+        let mut resolution = Resolution::default();
+        catalog.resolve_fields(&profile, &env, &overrides, &mut resolution);
+        let settings = resolution.finish()?;
+        assert!(settings.require(&entry.fields.bot_token)?.expose() == "xoxb-saved");
+        assert!(settings.require(&entry.fields.app_token)?.expose() == "xapp-saved");
+        assert!(settings.get(&entry.fields.signing_secret).is_none());
+        fs::remove_dir_all(root).unwrap();
+        Ok(())
+    }
 
     #[test]
     fn mode_requirements_and_credential_isolation_are_checked_without_network() {

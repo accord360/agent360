@@ -1,64 +1,81 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { NativeSelect, NativeSelectOption } from "@accord360/ui";
+import { Button, NativeSelect, NativeSelectOption } from "@accord360/ui";
 import { WorkflowInspector } from "./WorkflowInspector";
+import { BoundaryTime, VisitDetails } from "../runs/ExecutionInspector";
+import type { executionPath } from "../../execution";
 import type { Rights } from "../../api";
-import { Clock, Webhook, MessageSquare } from "lucide-react";
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import {
-  ReactFlow,
-  Controls,
-  Background,
-  Handle,
-  Position,
-  MarkerType,
-  type Node,
-  type Edge,
-  type NodeProps,
+  ReactFlow, Controls, Background, BaseEdge, Handle, Position, MarkerType,
+  type Node, type Edge, type NodeProps, type EdgeProps, type ReactFlowInstance,
 } from "@xyflow/react";
 import ELK from "elkjs/lib/elk-api";
 import workerUrl from "elkjs/lib/elk-worker.min.js?url";
 import {
-  Workflow,
-  Bot,
-  Wrench,
-  GitBranch,
-  Blocks,
-  Split,
-  Repeat2,
-  ExternalLink,
+  Workflow, Bot, Wrench, GitBranch, Blocks, Split, Repeat2, Clock,
+  Webhook, MessageSquare, ArrowRight, CornerDownLeft, CirclePlay, Flag,
 } from "lucide-react";
-import { Button } from "@accord360/ui";
 import type { Topology, Step } from "./WorkflowView";
+import { title } from "../../triggeredWorkflows";
+import {
+  branchLayout, dailySchedule, diagram, height, sequenceLayout, shortLabel, width,
+  type Layout, type Route,
+} from "./graphLayout";
 
 const icons = {
-  message: MessageSquare,
-  cron: Clock,
-  webhook: Webhook,
-  workflow: Workflow,
-  agent: Bot,
-  tool: Wrench,
-  route: GitBranch,
-  parallel: Split,
-  for_each: Repeat2,
-  step: Blocks,
+  start: CirclePlay, end: Flag,
+  message: MessageSquare, cron: Clock, webhook: Webhook, workflow: Workflow,
+  agent: Bot, tool: Wrench, route: GitBranch, parallel: Split, loop: Repeat2,
+  for_each: Repeat2, step: Blocks,
 };
+function stepName(step: Step) {
+  return step.boundary?.name ?? title(step.entry?.name ?? step.id);
+}
+function nodeKind(step: Step, loop: boolean): keyof typeof icons {
+  if (step.boundary) return step.boundary.position;
+  if (step.entry) return step.entry.kind;
+  if (loop) return "loop";
+  const target = step.targets[0]?.split("/")[0];
+  if (target === "agent" || target === "tool" || target === "workflow")
+    return target;
+  return step.mode === "next" || step.mode === "end" ? "step" : step.mode;
+}
 type CardNode = Node<
-  { step: Step; start: boolean; kind: keyof typeof icons },
+  { step: Step; start: boolean; legacy: boolean; kind: keyof typeof icons; state?: string; visits?: number },
   "step"
 >;
-import { title } from "../../triggeredWorkflows";
-function Card({ data: { step, start, kind } }: NodeProps<CardNode>) {
+function Card({ data: { step, start, legacy, kind, state, visits } }: NodeProps<CardNode>) {
   const Icon = icons[kind];
-  return (
-    <div className={"flow-card " + kind}>
+  if (step.boundary) return (
+    <div className={"flow-card boundary " + kind} data-visit={state}>
       <Handle type="target" position={Position.Top} />
-      <Icon size={19} />
+      <Icon size={23} />
+      <div>
+        <strong>{step.boundary.name}</strong>
+        <small>{state ?? (kind === "start" ? "Workflow input" : "Workflow output")}</small>
+      </div>
+      {kind === "start" && <Handle type="source" position={Position.Bottom} />}
+    </div>
+  );
+  const caption = kind === "cron"
+    ? dailySchedule(step.entry?.value) ?? "Schedule"
+    : kind === "loop" && step.repeat_limit
+      ? "Loop · up to " + step.repeat_limit
+      : title(kind);
+  return (
+    <div className={"flow-card " + kind} data-visit={state}>
+      <Handle type="target" position={Position.Top} />
+      <Icon size={20} />
       <div>
         <small>
-          {start ? "Start · " : ""}
-          {kind === "for_each" ? "For Each" : title(kind)}
-          {step.mode === "end" ? " · End" : ""}
-          {step.approval ? " · Review" : ""}
+          {state ? state + (visits && visits > 1 ? " · ×" + visits : "") : (
+            <>
+              {legacy && start ? "Start · " : ""}
+              {caption}
+              {legacy && step.mode === "end" ? " · End" : ""}
+              {step.approval ? " · Review" : ""}
+            </>
+          )}
         </small>
         <strong title={step.id}>
           {step.builtin && "Built-in · "}
@@ -69,139 +86,133 @@ function Card({ data: { step, start, kind } }: NodeProps<CardNode>) {
     </div>
   );
 }
+
+function RoutedEdge({ data, markerEnd, style, label }: EdgeProps<Edge<Route>>) {
+  if (!data) return null;
+  const path = data.points.map(({ x, y }, i) => (i ? "L" : "M") + x + " " + y).join(" ");
+  return (
+    <BaseEdge
+      path={path}
+      markerEnd={markerEnd}
+      style={style}
+      label={label}
+      labelX={data.label?.x}
+      labelY={data.label?.y}
+      labelStyle={{ fontSize: 13, fontWeight: 600, fill: "var(--a360-text)" }}
+      labelBgStyle={{ fill: "var(--a360-surface)", stroke: "var(--a360-border)" }}
+      labelBgPadding={[7, 4]}
+      labelBgBorderRadius={6}
+    />
+  );
+}
 const nodeTypes = { step: Card };
-const width = 218,
-  height = 70;
-type Layout = { nodes: CardNode[]; edges: Edge[] };
-export default function WorkflowCanvas({
-  graph: source,
-  rights,
-  refresh,
-  open,
-}: {
-  graph: Topology;
-  rights: Rights;
-  refresh: () => Promise<void>;
-  open: (key: string) => void;
-}) {
-  const graph = useMemo(() => {
-    const entries = source.entries ?? [];
-    const nodes = entries.map((entry): Step => {
-      const id = "trigger:" + entry.name;
-      return {
-        id,
-        key: id,
-        entry,
-        targets: [],
-        edges: source.start ? [{ to: source.start, label: "" }] : [],
-        mode: "next",
-        join: null,
-        approval: false,
-      };
-    });
-    return { ...source, nodes: [...nodes, ...source.nodes] };
-  }, [source]);
+const edgeTypes = { routed: RoutedEdge };
+const fitOptions = { padding: "8%" as const, maxZoom: 1.15 };
+
+type CanvasProps = { graph: Topology } & (
+  | { inspection?: undefined; rights: Rights; refresh: () => Promise<void>; open: (key: string) => void }
+  | { inspection: ReturnType<typeof executionPath>; test: boolean }
+);
+
+export default function WorkflowCanvas(props: CanvasProps) {
+  const { graph: source, inspection } = props;
+  const [focused, setFocused] = useState<string | null>(null);
+  const graph = useMemo(() => diagram(source), [source]);
+  const flow = useRef<ReactFlowInstance<CardNode> | null>(null);
   const query = useSearch({ from: "/_studio" });
   const navigate = useNavigate();
-  const active =
-    query.step ?? (source.entries?.length ? graph.nodes[0]?.id : source.start);
   function setActive(id: string | null) {
+    if (inspection) return setFocused(id);
     if (id)
       void navigate({ to: ".", search: { ...query, step: id }, replace: true });
   }
-  const selected = graph.nodes.find((s) => s.id === active) ?? source.nodes[0];
+  const active = inspection ? focused ?? source.boundaries?.start.id ?? source.start : query.step;
+  const name = (id: string) => {
+    const step = graph.byId.get(id);
+    return step ? stepName(step) : title(id);
+  };
+  const selected = graph.steps.find((step) => step.id === active) ?? graph.steps[0];
+  const rows = inspection?.visits.get(selected.id) ?? [];
+  const stateFor = (step: Step) => step.entry && props.inspection
+    ? props.test ? "trigger bypassed" : "triggered"
+    : inspection?.state(step.id);
+  const taken = (link: (typeof graph.links)[number]) =>
+    props.inspection && graph.steps.some(s => s.entry && s.id === link.source)
+      ? !props.test : inspection?.picked(link.source, link.target, link.label);
+  const next = graph.outgoing.get(selected.id) ?? [];
   const [layout, setLayout] = useState<Layout>();
   const [failed, setFailed] = useState(false);
-
+  function focusStep() {
+    const position = layout?.positions.get(selected.id);
+    const view = flow.current;
+    if (!position || !view) return;
+    void view.setCenter(position.x + width / 2, position.y + height / 2, {
+      zoom: Math.max(1, view.getZoom()),
+    });
+  }
   useEffect(() => {
-    let alive = true;
-    const engine = new ELK({ workerUrl });
-    const visible = new Set(graph.nodes.map((n) => n.id));
-    const edges: Edge[] = [];
-    const collectors = new Map(
-      graph.nodes
-        .filter((n) => n.iteration && n.join && n.edges.length === 1)
-        .map((n) => [n.edges[0].to, n.join]),
-    );
-    for (const n of graph.nodes) {
-      for (const { to, label } of n.edges) {
-        if (!visible.has(to)) continue;
-        edges.push({
-          id: "e" + edges.length,
-          source: n.id,
-          target: to,
-          type: "smoothstep",
-          label: label
-            ? title(label)
-            : collectors.get(n.id) === to
-              ? "Collect"
-              : undefined,
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            width: 18,
-            height: 18,
-            color: "var(--a360-muted)",
-          },
-          style: { stroke: "var(--a360-muted)", strokeWidth: 1.6 },
-          labelStyle: { fontSize: 12, fill: "var(--a360-text)" },
-          labelBgStyle: { fill: "var(--a360-surface)" },
-        });
-      }
-    }
-    setLayout(undefined);
+    const simple = sequenceLayout(graph);
+    setLayout(simple);
     setFailed(false);
-    engine
-      .layout({
-        id: "root",
-        layoutOptions: {
-          "elk.algorithm": "layered",
-          "elk.direction": "DOWN",
-          "elk.spacing.nodeNode": "48",
-          "elk.layered.spacing.nodeNodeBetweenLayers": "66",
-        },
-        children: graph.nodes.map(({ id }) => ({ id, width, height })),
-        edges: edges.map((e) => ({
-          id: e.id,
-          sources: [e.source],
-          targets: [e.target],
-        })),
-      })
-      .then((result) => {
-        if (!alive) return;
-        const positions = new Map(
-          result.children?.map((n) => [n.id, { x: n.x ?? 0, y: n.y ?? 0 }]),
-        );
-        const nodes = graph.nodes.map((step): CardNode => {
-          const target = step.targets[0]?.split("/")[0];
-          const kind = step.entry
-            ? step.entry.kind
-            : target === "agent" || target === "workflow" || target === "tool"
-              ? target
-              : step.mode === "for_each" ||
-                  step.mode === "route" ||
-                  step.mode === "parallel"
-                ? step.mode
-                : "step";
-          return {
-            id: step.id,
-            type: "step",
-            position: positions.get(step.id)!,
-            data: { step, start: graph.start === step.id, kind },
-            ariaLabel: step.id + " " + kind,
-            width,
-            height,
-          };
-        });
-        setLayout({ nodes, edges });
-      })
-      .catch(() => {
-        if (alive) setFailed(true);
-      });
+    if (simple) return;
+    const engine = new ELK({ workerUrl });
+    let alive = true;
+    branchLayout(graph, engine)
+      .then((result) => { if (alive) setLayout(result); })
+      .catch(() => { if (alive) setFailed(true); });
     return () => {
       alive = false;
       engine.terminateWorker();
     };
   }, [graph]);
+
+  const nodes = graph.steps.map((step): CardNode => {
+    const kind = nodeKind(step, graph.loops.has(step.id));
+    return {
+      id: step.id,
+      type: "step",
+      position: layout?.positions.get(step.id) ?? { x: 0, y: 0 },
+      selected: step.id === selected.id,
+      data: { step, start: source.start === step.id, legacy: !source.boundaries, kind,
+        state: stateFor(step), visits: inspection?.visits.get(step.id)?.length },
+      ariaLabel: [stepName(step), step.boundary ? "workflow boundary" : title(kind), stateFor(step)].filter(Boolean).join(" "),
+      width,
+      height,
+    };
+  });
+  const edges = graph.links.map((link): Edge => {
+    const route = layout?.routes.get(link.id);
+    const picked = taken(link);
+    const color = (inspection ? picked : link.returning) ? "var(--a360-accent)" : "var(--a360-muted)";
+    return {
+      id: link.id,
+      source: link.source,
+      target: link.target,
+      type: route ? "routed" : "smoothstep",
+      data: route,
+      label: shortLabel(link.label),
+      ariaLabel: [name(link.source), link.label, name(link.target)].filter(Boolean).join(" to "),
+      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color },
+      style: {
+        stroke: color, strokeWidth: picked ? 3 : 2, strokeLinejoin: "round",
+        opacity: picked === false ? 0.55 : 1,
+        strokeDasharray: (inspection ? !picked : link.returning) ? "6 4" : undefined,
+      },
+    };
+  });
+  const paths = (
+    <div className="flow-paths">
+      <h3>Next steps</h3>
+      {next.map(link => (
+        <Button variant="ghost" key={link.id} onClick={() => setActive(link.target)}>
+          {inspection && <span>{taken(link) ? "Taken" : "Not taken"}</span>}
+          {link.label && <span>{link.label}</span>}
+          {link.returning ? <CornerDownLeft size={15} /> : <ArrowRight size={15} />}
+          {name(link.target)}
+        </Button>
+      ))}
+    </div>
+  );
   return (
     <div className="flow">
       <div className="flow-toolbar">
@@ -211,16 +222,19 @@ export default function WorkflowCanvas({
             value={selected.id}
             onChange={(e) => setActive(e.target.value)}
           >
-            {graph.nodes.map((n) => (
+            {graph.steps.map((n) => (
               <NativeSelectOption key={n.key} value={n.id}>
-                {title(n.entry?.name ?? n.id)}
+                {stepName(n)}
               </NativeSelectOption>
             ))}
           </NativeSelect>
         </label>
+        <Button size="sm" variant="secondary" onClick={focusStep} disabled={!layout}>
+          Focus step
+        </Button>
         <small>
           {source.nodes.length} {source.nodes.length === 1 ? "step" : "steps"} ·{" "}
-          {source.entries?.length
+          {inspection ? "Recorded plan" : source.entries?.length
             ? "Registered binding"
             : "Workflow definition"}
         </small>
@@ -229,14 +243,13 @@ export default function WorkflowCanvas({
         <div className="flow-map">
           {layout ? (
             <ReactFlow<CardNode>
-              nodes={layout.nodes.map((n) => ({
-                ...n,
-                selected: n.id === selected.id,
-              }))}
-              edges={layout.edges}
+              onInit={(instance) => { flow.current = instance; }}
+              nodes={nodes}
+              edges={edges}
               nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
               fitView
-              fitViewOptions={{ padding: "6%", maxZoom: 1.15 }}
+              fitViewOptions={fitOptions}
               minZoom={0.08}
               nodesDraggable={false}
               nodesConnectable={false}
@@ -249,7 +262,7 @@ export default function WorkflowCanvas({
               }}
             >
               <Controls
-                fitViewOptions={{ padding: "6%", maxZoom: 1.15 }}
+                fitViewOptions={fitOptions}
                 showInteractive={false}
               />
               <Background gap={20} />
@@ -266,7 +279,62 @@ export default function WorkflowCanvas({
           className="node-inspector"
           key={selected.key}
         >
-          {selected.entry ? (
+          {selected.boundary ? (
+            <>
+              <h3>SDK built-in · {stateFor(selected) ?? "Workflow boundary"}</h3>
+              <h2>{selected.boundary.name}</h2>
+              {selected.boundary.position === "start" ? (
+                <>
+                  {inspection && (
+                    <BoundaryTime
+                      value={inspection.flow.started_ms}
+                      fallback={inspection.flow.status === "queued" ? "Queued" : "Time unavailable"}
+                    />
+                  )}
+                  <p>The first step receives the workflow input.</p>
+                  {next.length > 0 && paths}
+                </>
+              ) : (
+                <>
+                  {inspection && (
+                    <BoundaryTime
+                      value={inspection.flow.ended_ms}
+                      fallback={inspection.terminal ? "Time unavailable" : "Pending"}
+                    />
+                  )}
+                  <p>{inspection?.terminal && inspection.flow.status !== "succeeded"
+                    ? "The run stopped before a step returned the workflow result."
+                    : "The workflow returns the result of the selected terminal step."}</p>
+                  {!!source.boundaries?.exits.length && (
+                    <div className="flow-paths">
+                      <h3>Terminal steps</h3>
+                      {source.boundaries.exits.map(id => (
+                        <Button key={id} variant="ghost" onClick={() => setActive(id)}>
+                          {inspection && <span>{inspection.picked(id, selected.id) ? "Taken" : "Not taken"}</span>}
+                          {name(id)}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+              {!props.inspection && props.rights.full_catalog && (
+                <Button variant="secondary" onClick={() => props.open(selected.key)}>
+                  View built-in step
+                </Button>
+              )}
+            </>
+          ) : props.inspection ? (
+            <>
+              <h3>{stateFor(selected)}</h3>
+              <h2>{title(selected.entry?.name ?? selected.id)}</h2>
+              {selected.entry ? (
+                <p>{props.test ? "The test ran the workflow directly." : "This trigger started the run."}</p>
+              ) : rows.length ? <VisitDetails visits={rows} /> :
+                <p>No recorded visit to this step.</p>}
+              {next.length > 0 && paths}
+            </>
+          ) : selected.entry ? (
             <>
               <h3>{selected.entry.kind} · Registered</h3>
               <h2>{title(selected.entry.name)}</h2>
@@ -285,13 +353,16 @@ export default function WorkflowCanvas({
               )}
               {selected.entry.value && (
                 <>
-                  <p>Schedule · UTC</p>
-                  <pre>{selected.entry.value}</pre>
+                  <p>{dailySchedule(selected.entry.value) ?? "Schedule · UTC"}</p>
+                  <details>
+                    <summary>Cron expression</summary>
+                    <pre>{selected.entry.value}</pre>
+                  </details>
                 </>
               )}
               <Button
                 variant="secondary"
-                onClick={() => open("trigger/" + selected.entry?.name)}
+                onClick={() => props.open("trigger/" + selected.entry?.name)}
               >
                 Trigger settings
               </Button>
@@ -299,26 +370,16 @@ export default function WorkflowCanvas({
           ) : (
             <WorkflowInspector
               step={selected}
-              open={open}
-              rights={rights}
-              refresh={refresh}
-            />
+              loop={graph.loops.has(selected.id)}
+              open={props.open}
+              rights={props.rights}
+              refresh={props.refresh}
+            >
+              {next.length > 0 && paths}
+            </WorkflowInspector>
           )}
-          {!!selected.edges.length && (
-            <>
-              <h3>Next steps</h3>
-              {selected.edges.map(({ to, label }) => (
-                <Button
-                  variant="ghost"
-                  key={label + to}
-                  onClick={() => setActive(to)}
-                >
-                  {label && label !== to ? label : ""} → {title(to)}
-                </Button>
-              ))}
-            </>
-          )}
-          {selected.join && (
+          {!inspection && selected.entry && next.length > 0 && paths}
+          {selected.join && graph.outgoing.has(selected.join) && (
             <Button variant="ghost" onClick={() => setActive(selected.join)}>
               {selected.iteration ? "Collect" : "Join"} → {title(selected.join)}
             </Button>

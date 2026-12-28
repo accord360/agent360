@@ -1,0 +1,284 @@
+.a360-root.create-dialog.rust-create[data-slot="dialog-content"] {
+  width: min(56rem, calc(100vw - 2rem));
+  max-width: 56rem;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.rust-create h2 {
+  margin: 0;
+  padding: 19px 48px 17px 24px;
+  border-bottom: 1px solid var(--a360-border);
+}
+.rust-scroll {
+  min-height: 0;
+  overflow: auto;
+  padding: 22px 24px;
+}
+.rust-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(210px, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.rust-create fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.rust-fields {
+  display: grid;
+  gap: 18px;
+}
+.rust-create legend {
+  margin-bottom: 8px;
+  font-weight: 500;
+}
+.rust-create input,
+.rust-create [data-slot="native-select-wrapper"],
+.rust-create select {
+  min-width: 0;
+  width: 100%;
+}
+.rust-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: center;
+}
+.rust-create p,
+.rust-create small {
+  color: var(--a360-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.rust-create p {
+  margin: 10px 0;
+}
+.rust-pair code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.rust-create .rust-check,
+.rust-create .rust-tools label,
+.rust-receipt,
+.rust-footer,
+.rust-triggers,
+.rust-target {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.rust-create .rust-check,
+.rust-create .rust-tools label {
+  cursor: pointer;
+}
+.rust-tools label + label {
+  margin-top: 8px;
+}
+.rust-create aside {
+  padding: 18px;
+  background: var(--a360-canvas);
+  border: 1px solid var(--a360-border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  position: sticky;
+  top: 0;
+}
+.rust-create aside small {
+  display: block;
+  margin-top: 3px;
+}
+.rust-create aside ol {
+  margin: 20px 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.rust-create aside li {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--a360-border);
+  border-radius: 8px;
+  background: var(--a360-surface);
+  padding: 11px;
+  font-weight: 500;
+}
+.rust-create aside li + li::before {
+  content: "";
+  height: 12px;
+  position: absolute;
+  top: -13px;
+  left: 19px;
+  border-left: 1px solid var(--a360-control-border);
+}
+.rust-create aside svg {
+  width: 17px;
+  height: 17px;
+  color: var(--a360-accent);
+  flex: none;
+}
+.rust-create aside p:last-child {
+  margin-bottom: 0;
+}
+.rust-file {
+  border: 1px solid var(--a360-border);
+  border-radius: 9px;
+  margin-top: 14px;
+  overflow: hidden;
+}
+.rust-create pre {
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--a360-canvas);
+  padding: 14px;
+  font:
+    13px/1.6 ui-monospace,
+    monospace;
+}
+.rust-file summary {
+  padding: 12px 14px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.rust-file b,
+.rust-receipt {
+  color: var(--a360-accent);
+}
+.rust-file button {
+  margin: 4px;
+}
+.rust-create [role="alert"],
+.rust-receipt {
+  padding: 12px 24px;
+  overflow-wrap: anywhere;
+}
+.rust-target {
+  overflow-wrap: anywhere;
+}
+.rust-footer {
+  padding: 15px 24px;
+  border-top: 1px solid var(--a360-border);
+  justify-content: flex-end;
+}
+.rust-footer button:first-child {
+  margin-right: auto;
+}
+@media (max-width: 720px) {
+  .rust-layout,
+  .rust-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rust-scroll,
+  .rust-footer {
+    padding: 16px;
+  }
+  .rust-create aside {
+    position: static;
+  }
+  .rust-triggers {
+    gap: 6px;
+  }
+}
+
+.rust-create .rust-triggers button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--a360-accent);
+  color: var(--a360-accent);
+  background-color: var(--a360-accent-soft);
+}
+.rust-create pre.rust-insertions {
+  background-color: var(--a360-accent-soft);
+}
+.rust-create [role="alert"] {
+  color: var(--a360-danger);
+}
+.rust-route-mode,
+.rust-step-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rust-route-mode {
+  flex-wrap: wrap;
+}
+.rust-route-mode button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--a360-accent);
+  color: var(--a360-accent);
+  background: var(--a360-accent-soft);
+}
+.rust-sequence,
+.rust-step {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.rust-sequence {
+  padding-top: 16px;
+  border-top: 1px solid var(--a360-border);
+}
+.rust-sequence > small {
+  margin-top: -6px;
+}
+.rust-step {
+  padding: 14px;
+  border: 1px solid var(--a360-border);
+  border-radius: 10px;
+}
+.rust-step-head strong {
+  margin-right: auto;
+}
+.rust-step-head button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+.rust-step-head > svg {
+  color: var(--a360-accent);
+  flex-shrink: 0;
+}
+.rust-step label small {
+  display: block;
+  margin-top: 6px;
+}
+.rust-step-menu[data-slot="dropdown-menu-content"] {
+  z-index: 1000;
+  min-width: 14rem;
+}
+.rust-create aside ol {
+  max-height: 48vh;
+  overflow: auto;
+}
+.rust-create aside li span {
+  min-width: 0;
+}
+.rust-create .rust-step-head button:disabled {
+  opacity: 0.32;
+}
+.rust-step-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: sticky;
+  z-index: 2;
+  top: -22px;
+  padding: 8px 0;
+  background: var(--a360-surface);
+}
+.rust-step {
+  scroll-margin-top: 60px;
+}
+@media (max-width: 720px) {
+  .rust-step-bar {
+    top: -16px;
+  }
+}

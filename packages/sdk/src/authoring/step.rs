@@ -59,7 +59,11 @@ impl<
         if self.approval {
             body = body.require_approval();
         }
-        builder.select_step_body(body.registration(), source)
+        builder.select_step_body(
+            body.registration(),
+            source,
+            std::any::TypeId::of::<(I, O)>() == std::any::TypeId::of::<(String, String)>(),
+        )
     }
     /// Build the node at its consumer. Only a pure placement permits an isolated test.
     pub fn placement(self, effect: Effect) -> TypedStep<I, O> {

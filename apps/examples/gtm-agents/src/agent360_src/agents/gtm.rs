@@ -1,6 +1,7 @@
 use crate::agent360_src::integrations::drafts::count_draft;
 use crate::agent360_src::memory::gtm_memory::gtm_memory;
 use crate::agent360_src::processors::{lead_qualification::lead_qualification, verified_follow_up};
+use crate::agent360_src::tools::plan_agent360_pilot::plan_agent360_pilot;
 use crate::agent360_src::tools::qualify_lead::{LeadInput, Qualification, qualify_lead};
 use crate::agent360_src::workspaces::draft_files::{COUNT, DRAFT_FILES, DRAFT_MOUNT};
 use crate::{agent360_src::settings::agents::defaults, agent360_src::settings::constants::*};
@@ -18,8 +19,13 @@ pub(crate) fn gtm() -> Result<LlmAgent> {
         .test_model()
         .bind_memory(gtm_memory::definition()?)
         .channels([WEB, SLACK])
-        .description("Qualifies leads and recommends a sales follow-up.")
-        .tools([qualify_lead::attachment()])
+        .description(
+            "Helps engineering teams evaluate Agent360, plan a pilot and draft follow-ups.",
+        )
+        .tools([
+            plan_agent360_pilot::attachment(),
+            qualify_lead::attachment(),
+        ])
         .processors([lead_qualification::attachment()?])
         .continuation(
             "verified-follow-up",

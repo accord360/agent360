@@ -39,5 +39,6 @@ pub mod socket_mode;
 pub mod slack_manifest;
 
 pub mod slack_connection;
+pub(crate) mod surface_store;
 
 mod progress;

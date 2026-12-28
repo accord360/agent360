@@ -1,21 +1,13 @@
-// Run with an authenticated Playwright Page in the disposable GTM fixture.
-// Keep the browser, credentials and Compose lifecycle outside the test module.
+// Run with an authenticated page on a disposable Studio instance and synthetic data.
+// The caller must opt into a provider request. The test never publishes or sends to Slack.
 import assert from "node:assert/strict";
 
-export async function checkPlayground(page) {
+export async function checkPlayground(page, { allowInference = false } = {}) {
   assert.equal(new URL(page.url()).hostname, "127.0.0.1");
-  assert(
-    !["3000", "3612"].includes(new URL(page.url()).port),
-    "Use a disposable fixture port",
-  );
   const button = (name) =>
     page.getByRole("button", { name, exact: true }).first();
-  const click = async (name) => button(name).click();
-  const articles = page.locator(".pg-log article");
-  const composer = page.getByLabel("Test message", { exact: true });
-  const completed = (i) =>
-    articles.nth(i).getByText("completed", { exact: true }).last().waitFor();
-  const side = () => page.locator(".pg-replies section[aria-current=true]");
+  const chat = page.locator(".pg");
+  const composer = chat.getByRole("textbox", { name: "Message", exact: true });
   const blocked = [];
   const guard = async (route) => {
     const req = route.request();
@@ -36,60 +28,17 @@ export async function checkPlayground(page) {
       .getByRole("link", { name: "Agents", exact: true })
       .first()
       .click();
-    await click("Open playground for GTM Bot");
+    await button("Open playground for GTM Bot").click();
     await composer.waitFor();
-    const initial = await page.locator("body").innerText();
-    assert(
-      !/Continuation 1|Memory policies 2|Model definitions|agent360_src|Project components/.test(
-        initial,
-      ),
+    assert.equal(await chat.locator("textarea").count(), 1);
+    assert.equal(
+      await chat.locator("select, .pg-inspector, .pg-modes, .pg-bar").count(),
+      0,
     );
-    assert.match(initial, /Offline fixture/);
-    assert.equal(await articles.count(), 0);
-    await click("Try the qualification example");
-    await composer.evaluate((e) =>
-      e.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Enter",
-          isComposing: true,
-          bubbles: true,
-        }),
-      ),
+    assert.doesNotMatch(
+      await chat.innerText(),
+      /Instructions & model|Edit a draft|Isolated test|Try the qualification example/,
     );
-    await composer.press("Shift+Enter");
-    assert.match(await composer.inputValue(), /\n/);
-    await composer.press("Enter");
-    await completed(0);
-    assert.match(await side().innerText(), /1 mocked/);
-    await click("What is the next step?");
-    await click("Send test message");
-    await completed(1);
-    assert.match(
-      await side().innerText(),
-      /previous result available but ignored/,
-    );
-    await page.reload();
-    await completed(1);
-    assert.equal(await articles.count(), 2);
-    await page.getByText("Test memory", { exact: true }).click();
-    assert.match(await page.locator(".pg-evidence").innerText(), /"seats": 12/);
-    await click("What is the next step?");
-    await click("Compare");
-    await click("+ Reuse the verified seat count");
-    await page.getByText("Review differences", { exact: true }).click();
-    await click("Send test message");
-    await completed(2);
-    assert.equal(await articles.nth(2).locator("section").count(), 2);
-    assert.match(await side().innerText(), /verified 12 seats/);
-    await page.getByText("View run details", { exact: false }).click();
-    await page.locator(".pg-report .pg-evidence").waitFor();
-    assert.match(
-      await page.locator(".pg-report").innerText(),
-      /Assemble context/,
-    );
-    await page.getByText("Return to reply", { exact: false }).click();
-    await completed(2);
-    assert.match(await side().innerText(), /verified 12 seats/);
     for (const [width, height] of [
       [1440, 940],
       [1024, 800],
@@ -104,11 +53,7 @@ export async function checkPlayground(page) {
             () => document.documentElement.scrollWidth <= innerWidth,
           ),
         );
-        for (const control of [
-          composer,
-          button("Send test message"),
-          button("Compare"),
-        ]) {
+        for (const control of [composer, button("Send message")]) {
           const box = await control.boundingBox();
           assert(
             box &&
@@ -120,50 +65,44 @@ export async function checkPlayground(page) {
         }
       }
     }
-    await page.locator(".pg-sides button").first().press("Enter");
-    await side().filter({ hasText: "How many seats" }).waitFor();
-    const details = button("Test details");
-    await details.press("Enter");
-    const drawer = page.getByRole("dialog");
-    await drawer.waitFor();
-    const colors = new Set();
-    for (const colorScheme of ["light", "dark"]) {
-      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
-      const result = await drawer.evaluate((e) => {
-        const style = getComputedStyle(e);
-        return [
-          style.backgroundColor,
-          style.color,
-          e.scrollWidth <= e.clientWidth,
-        ];
-      });
-      assert.notEqual(result[0], "rgba(0, 0, 0, 0)");
-      assert.notEqual(result[0], result[1]);
-      assert(result[2]);
-      colors.add(result[0]);
-    }
-    assert.equal(colors.size, 2);
+    await button("Show threads").click();
+    await page.getByRole("dialog").waitFor();
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden" });
-    await page.locator(".pg-mobile-details:focus").waitFor();
-    assert(await details.evaluate((e) => document.activeElement === e));
-    await composer.fill("Long synthetic question " + "x".repeat(600));
-    await composer.press("Enter");
-    await button("Stop").press("Enter");
-    await articles.nth(3).getByText("stopped", { exact: true }).waitFor();
-    await click("Retry with current settings");
-    await completed(4);
-    assert.equal(await articles.count(), 5);
-    assert(
-      await page
-        .locator(".pg-log")
-        .evaluate((e) => e.scrollWidth <= e.clientWidth),
-    );
     await page.setViewportSize({ width: 1440, height: 940 });
+    if (await composer.isDisabled()) {
+      assert.match(await chat.innerText(), /Model access is unavailable/);
+      assert(!allowInference, "Expected an authorized provider");
+      return;
+    }
+    const prompt = "Briefly describe what Agent360 does for Rust engineers.";
+    await composer.fill(prompt);
+    await composer.press("Shift+Enter");
+    assert.match(await composer.inputValue(), /\n/);
+    const dismissed = page.waitForEvent("dialog");
+    const enter = composer.press("Enter");
+    const dialog = await dismissed;
+    assert.match(dialog.message(), /instructions.*charges.*simulated/i);
+    await dialog.dismiss();
+    await enter;
+    assert.equal(await chat.locator("article").count(), 0);
+    assert.equal((await composer.inputValue()).trim(), prompt);
+    if (!allowInference) return;
     page.once("dialog", (d) => d.accept());
-    await click("Delete thread");
-    await button("Try the qualification example").waitFor();
-    assert.equal(await articles.count(), 0);
+    await button("Send message").click();
+    const reply = chat.locator("section[data-status=completed]");
+    await reply.waitFor({ timeout: 60000 });
+    assert.doesNotMatch(await reply.innerText(), /Offline instruction probe/);
+    await page.reload();
+    await reply.waitFor();
+    assert.equal(await chat.locator("article").count(), 1);
+    await reply.getByText("View run", { exact: true }).click();
+    await page.locator(".pg-report .pg-evidence").waitFor();
+    await page.getByText("Return to reply", { exact: false }).click();
+    await chat.locator("section[aria-current=true]").waitFor();
+    await button("New thread").click();
+    await chat.locator(".pg-empty").waitFor();
+    assert.equal(await composer.inputValue(), "");
   } finally {
     await page.unroute("**/*", guard);
     assert.deepEqual(blocked, []);

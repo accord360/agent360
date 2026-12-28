@@ -329,6 +329,28 @@ fn call_agent_has_a_scoped_target_and_never_infers_reply() -> Result<()> {
     for id in ["absent", "fixture"] {
         assert!(flow(id).select_workflow(selected()?)?.build().is_err());
     }
+    let pair = |second: &'static str| {
+        Named::new(
+            "pair",
+            FILE,
+            Workflow::<String, String>::deferred(move |b| {
+                WorkflowBuilder::new("pair")
+                    .then(b.call_agent::<String, String>("one")?)
+                    .then(b.call_agent_at::<String, String>("second-call", second)?)
+                    .build()
+            }),
+        )
+    };
+    assert!(
+        pair("absent")
+            .select_workflow(selected()?)?
+            .build()
+            .is_err()
+    );
+    let paired = pair("one").select_workflow(selected()?)?.build()?;
+    let nodes = &paired.workflow("pair")?.nodes;
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes["second-call"].effect, Effect::Reconcile);
     let p = flow("one").select_workflow(selected()?)?.build()?;
     let graph = p.workflow("ask")?;
     assert_eq!(graph.nodes.len(), 1);

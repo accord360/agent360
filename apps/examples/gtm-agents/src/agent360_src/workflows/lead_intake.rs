@@ -32,12 +32,14 @@ pub(crate) fn lead_intake() -> Workflow<LeadInput, String> {
         WorkflowBuilder::new(lead_intake::NAME)
             .version("3")
             .max_steps(8)
+            .start(agent360_sdk::builtins::START)
             .then(assessment)
-            .conditional(
+            .conditional_paths(
                 ctx,
                 |q| q.qualified,
                 Branch::from(brief).then(review).then(plan),
                 Branch::from(nurture).then(internal_draft::definition().placement(Effect::Pure)),
-            )
+            )?
+            .end(agent360_sdk::builtins::END)
     })
 }

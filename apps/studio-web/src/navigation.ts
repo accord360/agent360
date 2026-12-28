@@ -42,14 +42,56 @@ export function studioSearch(input: Record<string, unknown>): StudioSearch {
     const value = input[key];
     if (typeof value === "string" && value) out[key] = value;
   }
+  if (out.tab === "chat" && out.component?.startsWith("agent/")) {
+    out.tab = "playground";
+    delete out.thread;
+    delete out.turn;
+    delete out.side;
+  }
+  if (out.tab === "test" && /^(agent|workflow|route)\//.test(out.component ?? ""))
+    out.tab = "tests";
   if (input.view === "events" || input.view === "operations")
     out.view = input.view;
   return out;
 }
 
+export function detailTabs(
+  kind: string,
+  options: { instructions?: boolean; playground?: boolean; source?: boolean } = {},
+) {
+  const tabs = ["Settings"];
+  if (kind === "trigger") return tabs;
+  if (kind === "route" || kind === "workflow") tabs.push("Graph", "Access");
+
+  if (kind === "agent") {
+    if (options.instructions) tabs.push("Instructions");
+    tabs.push("Tools", "Surfaces");
+    if (options.playground) tabs.push("Playground");
+  }
+  if (["agent", "workflow", "route"].includes(kind)) tabs.push("Runs", "Tests");
+  else tabs.push("Test");
+  if (kind === "route") return tabs;
+  tabs.push("Versions", "References");
+  if (options.source) tabs.push("Source");
+  return tabs;
+}
+
+// The first view in each library is its sidebar destination. Keep sections
+// in catalog group order so direct links still resolve to their own records.
 export const workflowViews = [
+  { path: "/triggered-workflows", title: "Triggered Workflows" },
   { path: "/workflows", title: "Definitions" },
   { path: "/steps", title: "Steps" },
   { path: "/triggers", title: "Triggers" },
-  { path: "/triggered-workflows", title: "Triggered Workflows" },
+] as const;
+
+export const libraries = [
+  {
+    label: "Agent library",
+    views: [
+      { path: "/agents", title: "Agents" },
+      { path: "/tools", title: "Tools" },
+    ],
+  },
+  { label: "Workflow library", views: workflowViews },
 ] as const;

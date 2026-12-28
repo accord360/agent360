@@ -246,3 +246,155 @@ impl SourceHost {
         Ok(plan)
     }
 }
+
+pub(super) struct Additions {
+    pub modules: BTreeMap<String, String>,
+    pub imports: Vec<String>,
+    pub declarations: Vec<String>,
+}
+impl Additions {
+    // The writer can add new Rust modules, never replace existing module
+    // bodies or change existing routes. Only accept SDK inventory syntax.
+    fn insert(&self, before: &str) -> Reply<String> {
+        let re = |pattern| regex::Regex::new(pattern).map_err(|_| Failure::Invalid);
+        let first = re(r"(?m)^use super::[^;]+;[ \t]*\r?$")?
+            .find(before)
+            .ok_or(Failure::Unsupported)?;
+        let declaration = re(
+            r#"(?m)^([ \t]*)[^\n]*\bagent360_sdk::project!\s*\{\s*(?:"[^"\n]+"|\w+);[ \t]*\r?$"#,
+        )?;
+        let mut locations = declaration.captures_iter(before);
+        let start = locations.next().ok_or(Failure::Unsupported)?;
+        check(locations.next().is_none() && first.end() < start.get(0).unwrap().start())?;
+        let import = re(
+            r"^use super::(agents|workflows|triggers)::([a-z][a-z_0-9]{0,62})::([a-z][a-z_0-9]{0,62});$",
+        )?;
+        let route = re(r"^triggered_workflow\(([a-z][a-z_0-9]*) => ([a-z][a-z_0-9]*)\);$")?;
+        let mut expected = BTreeSet::new();
+        let mut files = BTreeSet::new();
+        for line in &self.imports {
+            let m = import.captures(line).ok_or(Failure::Invalid)?;
+            let name = &m[2];
+            check(name == &m[3])?;
+            let kind = m[1].trim_end_matches('s');
+            check(expected.insert(format!("{kind}({name});")))?;
+            files.insert(format!("src/agent360_src/{kind}s/{name}.rs"));
+            if kind == "agent" {
+                files.insert(format!("src/agent360_src/agents/prompts/{name}.md"));
+            }
+        }
+        check(
+            files == self.modules.keys().cloned().collect()
+                && !files.is_empty()
+                && files.len() <= 4,
+        )?;
+        let eol = if before.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut additions = String::new();
+        for line in &self.declarations {
+            if let Some(m) = route.captures(line) {
+                check(self.declarations.contains(&format!("trigger({});", &m[1])))?;
+                let target = format!("workflow({});", &m[2]);
+                check(self.declarations.contains(&target) || before.contains(&target))?;
+            } else if matches!(
+                line.as_str(),
+                "step(agent360_sdk::builtins::START);"
+                    | "step(agent360_sdk::builtins::END);"
+                    | "step(agent360_sdk::builtins::CALL_AGENT);"
+                    | "step(agent360_sdk::builtins::REPLY);"
+            ) {
+                if before.contains(line) || before.contains(&line.replace("agent360_sdk::", "")) {
+                    continue;
+                }
+            } else {
+                check(expected.remove(line) && !before.contains(line))?;
+            }
+            additions.push_str(eol);
+            additions.push_str(&start[1]);
+            additions.push_str("    ");
+            additions.push_str(line);
+        }
+        check(expected.is_empty())?;
+        let mut result = before.to_owned();
+        let header = start.get(0).unwrap();
+        result.insert_str(
+            header.start() + header.as_str().trim_end().len(),
+            &additions,
+        );
+        result.insert_str(
+            first.start() + first.as_str().trim_end().len(),
+            &format!("{eol}{}", self.imports.join(eol)),
+        );
+        Ok(result)
+    }
+}
+impl SourceHost {
+    pub(super) fn creation(
+        &self,
+        v: &SourceView,
+        p: &ReviewPolicy,
+        change: Additions,
+        c: &ExecutionControl,
+    ) -> Reply<Plan> {
+        const ENTRY: &str = "src/agent360_src/project.rs";
+        let b = &v.binding;
+        let root = &b.identity.project;
+        // Explicit full-project, additive code-author grant. No existing
+        // prompt, per-file, or discovery grant confers this authority.
+        if !p.owners.contains("studio/create")
+            || !self.policy[&b.identity.instance].iter().any(|a| {
+                a.project == *root && a.repository == b.identity.repository && a.paths.is_empty()
+            })
+        {
+            return Err(Failure::Denied);
+        }
+        let access = self.access(&b.identity.instance, c)?;
+        let tree = access.tree(&p.scope.repository, &b.revision.commit, c)?;
+        let read = |file: &str| {
+            String::from_utf8(tree.read(&path(root, file), c)?).map_err(|_| Failure::Invalid)
+        };
+        let raw = read("studio.bindings.json")?;
+        let before = read(ENTRY)?;
+        check(Some(digest(&raw)) == b.index_digest && Some(digest(&before)) == b.entry_digest)?;
+        let map: ProjectSources = serde_json::from_str(&raw).map_err(|_| Failure::Invalid)?;
+        let mut affected: BTreeSet<_> = map.components.keys().cloned().collect();
+        affected.insert("studio/create".into());
+        if !affected.is_subset(&p.owners) {
+            return Err(Failure::Denied);
+        }
+        safe(&before)?;
+        let after = change.insert(&before)?;
+        safe(&after)?;
+        let mut files = vec![Change {
+            path: ENTRY.into(),
+            before,
+            after,
+        }];
+        for (file, content) in change.modules {
+            let full = path(root, &file);
+            check(
+                crate::valid_source_path(&file) && safe_path(&full) && !content.trim().is_empty(),
+            )?;
+            check(!tree.paths().any(|f| f.eq_ignore_ascii_case(&full)))?;
+            safe(&content)?;
+            files.push(Change {
+                path: file,
+                before: String::new(),
+                after: content,
+            });
+        }
+        let plan=Plan{owners:[format!("application/{}",root.application),"studio/create".into()].into(),affected,
+            impacts:["Review new Rust code and regenerate and verify studio.bindings.json in a trusted checkout before merging."].into(),files};
+        if serde_json::to_vec(&plan)
+            .map_err(|_| Failure::Invalid)?
+            .len()
+            > 950_000
+        {
+            return Err(Failure::Limit);
+        }
+        Ok(plan)
+    }
+}

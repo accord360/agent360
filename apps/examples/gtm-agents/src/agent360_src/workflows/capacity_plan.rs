@@ -23,6 +23,7 @@ pub(crate) fn capacity_plan() -> Workflow<Value, Value> {
         WorkflowBuilder::new(capacity_plan::NAME)
             .version("2")
             .max_steps(66)
+            .start(agent360_sdk::builtins::START)
             .then(window)
             .iterate(
                 ctx,
@@ -32,6 +33,6 @@ pub(crate) fn capacity_plan() -> Workflow<Value, Value> {
                 estimate,
                 total,
             )?
-            .build()
+            .end(agent360_sdk::builtins::END)
     })
 }

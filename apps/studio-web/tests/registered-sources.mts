@@ -587,3 +587,208 @@ suite("inline routes change exactly one compiled destination with an explicit pe
   assert.equal(git("diff","--name-only").trim(),"demo/src/agent360_src/project.rs");
   assert.ok(request(key).context.blocked[key]);
 });
+
+suite(
+  "agent and triggered workflow creation reviews exactly one unstaged change",
+  (t) => {
+    const { actor, base, request, git } = project(t);
+    const key = "studio/create";
+    const status = request(key, "status");
+    assert.equal(status.createRust, true);
+    const config = {
+      base: status.identity,
+      creation: {
+        kind: "route",
+        trigger: "schedule",
+        time: "07:30",
+        id: "daily",
+        workflow: "pipeline",
+        destination: "steps",
+        steps: [
+          {kind:"format",template:"Summarize {{input}}"},
+          {kind:"new-agent"},
+          {kind:"project",id:"internal-draft"},
+          {kind:"approval",reviewer:"demo-owner"},
+        ],
+        agent: {
+          id: "reporter",
+          name: "Reporter",
+          instructions: "Summarize the event",
+          tools: ["qualify_lead"],
+          model: "flash-lite",
+        },
+      },
+    };
+    const review = request(key, "review", config);
+    assert.equal(review.diff.length, 5);
+    const workflow = review.diff.find((file) => file.path.endsWith("/pipeline.rs"));
+    assert.match(workflow.next, /format-1[\s\S]*reporter[\s\S]*internal-draft[\s\S]*demo-owner/);
+    assert.equal(git("status", "--porcelain"), "");
+    assert.throws(() => request(key, "apply", config));
+    assert.throws(() =>
+      request(
+        key,
+        "apply",
+        { ...config, creation: { ...config.creation, time: "08:15" } },
+        review.ticket,
+      ),
+    );
+    const { ticket } = request(key, "review", config);
+    request(key, "apply", config, ticket);
+    assert.equal(git("diff", "--cached"), "");
+    for (const f of review.diff)
+      assert.equal(readFileSync(base + f.path.slice(5), "utf8"), f.next);
+    assert.match(git("diff"), /triggered_workflow\(daily => pipeline\)/);
+    assert.throws(() => request(key, "apply", config, ticket));
+    assert.equal(actor.generation, 1);
+  },
+);
+
+suite(
+  "source creation rejects role, missing owners, secret, stale project and collision",
+  (t) => {
+    const { actor, base, request, writer } = project(t);
+    const key = "studio/create";
+    const config = {
+      base: request(key, "status").identity,
+      creation: {
+        kind: "agent",
+        agent: {
+          id: "writer",
+          name: "Writer",
+          instructions: "Write a summary",
+          model: "flash-lite",
+          tools: [],
+        },
+      },
+    };
+    const review = () => request(key, "review", config);
+    const { ticket } = review();
+    writer.bindings[0].role = "prompt";
+    assert.throws(review);
+    writer.bindings[0].role = "author";
+    const keys = actor.keys;
+    actor.keys = keys.filter((k) => k !== "agent/hr");
+    assert.throws(review);
+    actor.keys = keys;
+    config.creation.agent.model = "flash";
+    assert.throws(review);
+    config.creation.agent.model = "flash-lite";
+    config.creation.agent.instructions = "password=abc";
+    assert.throws(review);
+    config.creation.agent.instructions = "Write a summary";
+    const path = base + "src/agent360_src/agents/writer.rs";
+    writeFileSync(path, "from another editor");
+    assert.throws(() => request(key, "apply", config, ticket));
+    assert.equal(readFileSync(path, "utf8"), "from another editor");
+    rmSync(path);
+    const file = base + "src/agent360_src/project.rs";
+    writeFileSync(file, readFileSync(file, "utf8") + "\n// concurrent edit\n");
+    assert.throws(() => request(key, "apply", config, ticket));
+  },
+);
+
+generated("first trigger creates its directory only on apply", (t) => {
+  const { base, request } = project(t);
+  const key = "studio/create";
+  const config = {
+    base: request(key, "status").identity,
+    creation: {
+      kind: "route",
+      trigger: "webhook",
+      id: "new-request",
+      workflow: "answer-request",
+      destination: "call",
+      agentId: "reader",
+    },
+  };
+  const { ticket } = request(key, "review", config);
+  const path = base + "src/agent360_src/triggers/new_request.rs";
+  assert.throws(() => readFileSync(path));
+  request(key, "apply", config, ticket);
+  assert.match(readFileSync(path, "utf8"), /WebhookAccess::VerifiedCaller/);
+});
+
+suite("creator review pins every selected message surface and preserves other agents", (t) => {
+  const { base, git, request } = project(t, false, undefined, "creator");
+  const key = "studio/create";
+  const config = {
+    base: request(key, "status").identity,
+    creation: {
+      kind: "route",
+      trigger: "message",
+      channel: ["web", "slack"],
+      workflow: "reporter-inbox",
+      destination: "steps",
+      steps: [
+        { kind: "new-agent" },
+        { kind: "format", template: "Report · {{input}}" },
+      ],
+      agent: {
+        id: "reporter",
+        name: "Reporter",
+        instructions: "Summarize the request",
+        model: "flash-lite",
+        tools: [],
+      },
+    },
+  };
+  const changes = (channel) => ({
+    ...config,
+    creation: { ...config.creation, channel },
+  });
+  assert.throws(() => request(key, "review", changes(["web", "absent"])));
+  const { ticket, diff } = request(key, "review", config);
+  assert.equal(diff.length, 4);
+  const agent = diff.find((file) => file.path.endsWith("/agents/reporter.rs"));
+  assert.ok(agent.next.includes('.channels(["web", "slack"])'));
+  assert.ok(agent.next.includes('.on_message("reporter-inbox")'));
+  assert.throws(() => request(key, "apply", changes(["web"]), ticket));
+  assert.equal(git("status", "--porcelain"), "");
+  request(key, "apply", config, request(key, "review", config).ticket);
+  assert.equal(readFileSync(base + "src/agent360_src/agents/reporter.rs", "utf8"), agent.next);
+  assert.equal(git("diff", "--name-only").trim(), "demo/src/agent360_src/project.rs");
+  assert.equal(git("diff", "--cached"), "");
+});
+
+suite("creator can add an agent only on the selected branch and cannot edit existing code", (t) => {
+  const { actor, request, git } = project(t, false, undefined, "creator");
+  const key = "studio/create";
+  const status = request(key, "status");
+  assert.equal(status.createRust, true);
+  assert.ok(request("prompt/gtm").files.length);
+  assert.ok(Object.keys(status.paths).every((name) => name.startsWith("prompt/")));
+  for (const name of ["agent/gtm", "application/" + actor.application, 'route/["daily-capacity",null]']) {
+    assert.throws(() => request(name));
+    assert.throws(() => request(name, "save", { base: status.identity, edits: [] }));
+  }
+  const config = {
+    base: status.identity,
+    creation: {
+      kind: "agent",
+      agent: {
+        id: "reporter",
+        name: "Reporter",
+        instructions: "Summarize the event",
+        tools: [],
+        model: "flash-lite",
+      },
+    },
+  };
+  const preview = () => request(key, "review", config);
+  assert.throws(() => request(key, "review", { ...config, edits: [] }));
+  const { ticket, diff } = preview();
+  assert.equal(diff.length, 3);
+  assert.equal(git("status", "--porcelain"), "");
+  git("switch", "-qc", "elsewhere");
+  assert.equal(request(key, "status").createRust, false);
+  assert.throws(() => request(key, "apply", config, ticket));
+  assert.equal(git("status", "--porcelain"), "");
+  git("switch", "-q", "feature");
+  actor.author = false;
+  assert.throws(preview);
+  actor.author = true;
+  request(key, "apply", config, preview().ticket);
+  assert.match(git("diff"), /reporter/);
+  assert.equal(git("diff", "--cached"), "");
+});

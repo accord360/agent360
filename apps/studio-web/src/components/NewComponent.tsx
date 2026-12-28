@@ -8,7 +8,7 @@ import {
 import { NativeSelect, NativeSelectOption, Textarea } from "@accord360/ui";
 import { useState } from "react";
 import { Button, TextField } from "@accord360/ui";
-import { Plus } from "lucide-react";
+import { FilePenLine } from "lucide-react";
 import type { Item } from "../api";
 import { TriggerEditor, readDrafts, draftScope, type Draft } from "./workflows/Triggers";
 import { stepLibrary } from "../stepLibrary";
@@ -235,9 +235,9 @@ export function NewComponent({
           ));
   return (
     <>
-      <Button onClick={() => open()}>
-        <Plus size={16} />
-        Create new
+      <Button variant="secondary" onClick={() => open()}>
+        <FilePenLine size={16} />
+        New local draft
       </Button>
       {!visible && error && <p role="alert">{error}</p>}
       {existing.length > 0 && (
@@ -259,9 +259,8 @@ export function NewComponent({
           aria-describedby={undefined}
         >
           <DialogTitle>
-            {" "}
-            {plan.id || trigger.id ? "Edit" : "Create new"}{" "}
-            {kind === "route" ? "triggered workflow" : kind}
+            {plan.id || trigger.id ? "Edit" : "New"}{" "}
+            {kind === "route" ? "triggered workflow" : kind} draft
           </DialogTitle>
           {kind === "trigger" ? (
             <>

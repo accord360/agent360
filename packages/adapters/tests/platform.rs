@@ -2,6 +2,7 @@ use agent360_adapters::incoming::api::{
     http,
     slack::{SlackAdapter, SlackDelivery, SlackMessage},
 };
+use agent360_adapters::slack::SlackAdmission;
 use agent360_application::{
     Agent, AgentPolicy, AgentRegistration, AgentStrategy, Application, ApplicationConfig,
     ChatSurface, Effect, Graph, IncomingEvent, Input, LongTermMemory, Node, RuntimeSettings,
@@ -140,13 +141,68 @@ fn signals() -> Arc<Signals> {
         .clone()
 }
 #[derive(Default)]
-struct Delivery(Mutex<BTreeSet<String>>);
+struct Delivery(Mutex<BTreeSet<String>>, Mutex<Vec<SlackAdmission>>);
 impl SlackDelivery for Delivery {
+    fn observe_admission(&self, _: &SlackMessage, stage: SlackAdmission) {
+        self.1.lock().unwrap().push(stage);
+    }
     fn deliver(&self, _: &str, _: &str, _: &Value, key: &str) -> Result<()> {
         self.0.lock().unwrap().insert(key.into());
         Ok(())
     }
 }
+#[test]
+fn studio_run_pages_filter_binding_before_paging_and_inspect_the_model_loop() {
+    let app = Application::from_config(config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    ))
+    .unwrap();
+    let caller = VerifiedCaller::new("studio-viewer").unwrap();
+    let mut sales = BTreeSet::new();
+    for (agent, id) in [("sales", "a"), ("hr", "b"), ("sales", "c")] {
+        let run = app
+            .dispatch(event(agent, "web", id, id), &caller, None)
+            .unwrap()
+            .run;
+        if agent == "sales" {
+            sales.insert(run.id);
+        }
+    }
+    let binding = json!(["user-message", "sales"]).to_string();
+    for offset in 0..2 {
+        let (rows, more) = app
+            .studio_run_page(&caller, offset, 1, Some(&binding), |r| {
+                r["status"] == "succeeded"
+            })
+            .unwrap();
+        assert_eq!(more, offset == 0);
+        assert_eq!(rows.len(), 1);
+        let id = rows[0]["id"].as_str().unwrap();
+        assert!(sales.remove(id));
+        assert_eq!(rows[0]["agents"], json!(["sales"]));
+        let (_, detail) = app.studio_trace(&caller, id).unwrap();
+        let flow = &detail["flow"];
+        assert_eq!(flow["graph"]["start"], "answer");
+        let record = &flow["visits"][0]["attempts"][0]["loops"][0];
+        assert_eq!(record["agent"], "sales");
+        assert_eq!(record["iterations"][0]["attempts"], 1);
+        assert_eq!(record["finish"], "completed");
+        assert!(!flow.to_string().contains("private customer question"));
+    }
+    assert!(sales.is_empty());
+    let outsider = VerifiedCaller::new("unrelated").unwrap();
+    let (rows, more) = app
+        .studio_run_page(&outsider, 0, 1, Some(&binding), |_| true)
+        .unwrap();
+    assert!(rows.is_empty() && !more);
+    let missing = json!(["another-trigger", "sales"]).to_string();
+    let (rows, _) = app
+        .studio_run_page(&caller, 0, 1, Some(&missing), |_| true)
+        .unwrap();
+    assert!(rows.is_empty());
+}
+
 #[test]
 fn shared_trigger_surfaces_dedup_scope_memory_and_trace_are_real_paths() {
     let signals = signals();
@@ -1322,13 +1378,14 @@ async fn signed_slack_http_challenge_ingress_and_transport_selection() {
         )
         .unwrap();
     }
+    let delivery = Arc::new(Delivery::default());
     let settings = http::HttpSettings {
         slack: Some(
             http::SlackIngressSettings::http_events(
                 "slack",
                 "sales",
                 "fixture-signing-secret",
-                Arc::new(Delivery::default()),
+                delivery.clone(),
             )
             .unwrap(),
         ),
@@ -1397,6 +1454,28 @@ async fn signed_slack_http_challenge_ingress_and_transport_selection() {
             .status(),
         404
     );
+    let unlinked = json!({
+        "type": "event_callback", "team_id": "team", "event_id": "unlinked-event",
+        "event": {"type":"message","user":"unknown","channel":"D123","ts":"0.9","text":"probe"}
+    });
+    for valid in [false, true] {
+        let response = router
+            .clone()
+            .oneshot(request(route, &unlinked, valid))
+            .await
+            .unwrap();
+        assert!(!response.status().is_success());
+        let stages = std::mem::take(&mut *delivery.1.lock().unwrap());
+        if valid {
+            assert_eq!(
+                stages,
+                vec![SlackAdmission::VerifyingMember, SlackAdmission::Unlinked]
+            );
+        } else {
+            assert!(stages.is_empty());
+        }
+    }
+    assert!(provider.seen.lock().unwrap().is_empty());
     let message = json!({"type":"event_callback","team_id":"team","event_id":"signed-event","event":{"type":"message","user":"user","channel":"channel","ts":"1.0","text":"signed fixture"}});
     let response = router
         .clone()
@@ -1408,6 +1487,10 @@ async fn signed_slack_http_challenge_ingress_and_transport_selection() {
         serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
     let run_id = response["run_id"].as_str().unwrap();
     assert_eq!(response["status"], "queued");
+    assert_eq!(
+        *delivery.1.lock().unwrap(),
+        vec![SlackAdmission::VerifyingMember, SlackAdmission::Accepted]
+    );
     for _ in 0..100 {
         if app.graph_run(run_id).unwrap().status == RunStatus::WaitingForApproval {
             break;
@@ -2927,7 +3010,7 @@ async fn sdk_discovery_stream_and_inert_preview() {
                 .unwrap();
         assert_eq!(
             data["builtins"].as_array().unwrap().len(),
-            if limited { 0 } else { 7 }
+            if limited { 0 } else { 9 }
         );
         if !limited {
             assert_eq!(
@@ -2944,7 +3027,9 @@ async fn sdk_discovery_stream_and_inert_preview() {
                     "sdk.conditional",
                     "sdk.switch",
                     "sdk.iterator",
-                    "sdk.collect"
+                    "sdk.collect",
+                    "sdk.start",
+                    "sdk.end",
                 ]
             );
         }

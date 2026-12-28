@@ -31,6 +31,7 @@ type Request = {
     revision?: string;
     edits?: Patch[];
     operation?: TriggerPlan;
+    creation?: import("../src/api/creation.ts").Creation;
   };
 };
 const operations = [
@@ -101,6 +102,19 @@ export class Writer {
     this.db = db;
     this.bindings = bindings;
   }
+  private issue(signature: string) {
+    for (const [id, p] of this.tickets)
+      if (p.until < Date.now()) this.tickets.delete(id);
+    check(this.tickets.size < 512, 429);
+    const id = crypto.randomUUID();
+    this.tickets.set(id, { signature, until: Date.now() + 120000 });
+    return id;
+  }
+  private consume(ticket: string | undefined, signature: string) {
+    const plan = this.tickets.get(ticket ?? "");
+    this.tickets.delete(ticket ?? "");
+    check(plan?.signature === signature && plan.until >= Date.now(), 409);
+  }
   execute(c: Caller, request: Request) {
     const { action, key, ticket, config } = request;
     const db = this.db;
@@ -129,6 +143,42 @@ export class Writer {
       const { context } = source;
       object = context.commit;
       if (action === "git-status") return context;
+      if (key === "studio/create") {
+        check(
+          (action === "git-review" || action === "git-apply") &&
+            config?.creation &&
+            !config.edits &&
+            !config.operation,
+        );
+        check(context.identity === config.base, 409);
+        const { targets, edits } = source.creation(config.creation);
+        const diff = compare(targets, edits);
+        const signature = hash([
+          scope,
+          actor,
+          c.session,
+          key,
+          source.stamp,
+          config.creation,
+          diff,
+        ]);
+        if (action === "git-review") {
+          const id = this.issue(signature);
+          audit("reviewed");
+          return {
+            context,
+            base: context.identity,
+            files: targets,
+            diff,
+            ticket: id,
+          };
+        }
+        this.consume(ticket, signature);
+        audit("applying");
+        replaceFiles(db, basePath, scope, source.prefix, diff);
+        audit("applied");
+        return { saved: true };
+      }
       check(typeof key === "string" && Object.hasOwn(context.paths, key));
       const files = source.files(key);
       const base = hash([source.stamp, files]);
@@ -249,18 +299,12 @@ export class Writer {
         );
       const diff = compare(files, draft.edits);
       const signature = hash([actor, scope, c.session, base, draft, diff]);
-      for (const [id, p] of this.tickets)
-        if (p.until < Date.now()) this.tickets.delete(id);
       if (action === "git-review") {
-        check(this.tickets.size < 512, 429);
-        const id = crypto.randomUUID();
-        this.tickets.set(id, { signature, until: Date.now() + 120000 });
+        const id = this.issue(signature);
         update("reviewed", draft);
         return { ...result, diff, ticket: id };
       }
-      const plan = this.tickets.get(ticket ?? "");
-      this.tickets.delete(ticket ?? "");
-      check(plan?.signature === signature, 409);
+      this.consume(ticket, signature);
       update("applying", draft);
       replaceFiles(db, basePath, scope, source.prefix, diff);
       update("applied");

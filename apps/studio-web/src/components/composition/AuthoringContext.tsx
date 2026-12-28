@@ -42,12 +42,9 @@ export function AuthoringContext({
     const profile = dependency("model/" + detail.component.id, "model-choice");
     const channels = detail.destinations?.filter((d) => d.attached);
     if (tab === "Surfaces")
-      return (
+      return rights.checkout?.paths[selected]?.length ? (
         <section className="owner-context">
-          <h3>Channel settings</h3>
-          <p>
-            The agent selects channels. Each channel controls its transport.
-          </p>
+          <h3>Source review</h3>
           {source(selected, "Review agent choices")}
           {channels?.map((c) => (
             <span key={c.key}>
@@ -58,7 +55,7 @@ export function AuthoringContext({
             </span>
           ))}
         </section>
-      );
+      ) : null;
     if (tab !== "Settings" && tab !== "Tools") return null;
     if (tab === "Tools" && !facts) return null;
     return (
@@ -77,7 +74,7 @@ export function AuthoringContext({
               )}
               {channels && (
                 <div>
-                  <dt>Channels</dt>
+                  <dt>Surfaces</dt>
                   <dd>
                     {channels
                       .map(

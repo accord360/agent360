@@ -10,6 +10,7 @@ pub struct IdentityPolicy {
     pub(crate) local: Option<VerifiedCaller>,
     pub(crate) api: Option<ApiIdentity>,
     pub(crate) link: Option<LinkPolicy>,
+    pub(crate) demo_studio_inference: bool,
 }
 
 pub(crate) enum ApiIdentity {
@@ -48,6 +49,13 @@ impl IdentityPolicy {
         self
     }
 
+    /// Allow the demo Studio operator to confirm individual private model tests.
+    /// Custom API verifiers still own their own inference grants.
+    pub fn with_demo_studio_inference(mut self) -> Self {
+        self.demo_studio_inference = true;
+        self
+    }
+
     /// The host authorizes the operator and vetted external member for the named agent.
     pub fn with_slack_link_policy(
         mut self,
@@ -62,11 +70,15 @@ pub(crate) struct BearerIdentity {
     pub(crate) caller: VerifiedCaller,
     pub(crate) token: SecretString,
     pub(crate) studio: Option<SecretString>,
+    pub(crate) allow_studio_inference: bool,
 }
 
 impl IdentityVerifier for BearerIdentity {
     fn webhook_auth_method(&self) -> Option<&'static str> {
         Some("Bearer token")
+    }
+    fn external_test_inference(&self, headers: &HeaderMap) -> bool {
+        self.allow_studio_inference && self.studio_access(headers).is_some()
     }
     fn studio_access(
         &self,
@@ -115,16 +127,23 @@ mod tests {
             caller: VerifiedCaller::new("local")?,
             token: SecretString::new("chat"),
             studio: None,
+            allow_studio_inference: IdentityPolicy::new().demo_studio_inference,
         };
         let mut headers = HeaderMap::new();
         headers.insert("authorization", "Bearer studio".parse().unwrap());
         assert!(verifier.studio_access(&headers).is_none());
         verifier.studio = Some(SecretString::new("studio"));
         assert!(verifier.studio_access(&headers).is_some());
+        assert!(!verifier.external_test_inference(&headers));
+        verifier.allow_studio_inference = IdentityPolicy::new()
+            .with_demo_studio_inference()
+            .demo_studio_inference;
+        assert!(verifier.external_test_inference(&headers));
         assert!(verifier.verify(&headers).is_err());
         headers.insert("authorization", "Bearer chat".parse().unwrap());
         assert!(verifier.studio_access(&headers).is_none());
         assert!(verifier.verify(&headers).is_ok());
+        assert!(!verifier.external_test_inference(&headers));
         Ok(())
     }
 }

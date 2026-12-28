@@ -1,5 +1,6 @@
 use super::*;
 mod playground;
+mod surfaces;
 use axum::{http::header, routing::get};
 pub(super) use playground::Tests;
 
@@ -108,6 +109,10 @@ pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
         .route(
             "/v1/admin/components/{kind}/{id}/versions",
             get(history::<S>),
+        )
+        .route(
+            "/v1/admin/agents/{id}/surfaces/{surface}",
+            post(surfaces::handle::<S>),
         )
         .route("/v1/admin/agents/{id}/versions", get(agent_versions::<S>))
         .route("/v1/admin/agents/{id}/restore", post(restore_agent::<S>))
@@ -348,7 +353,7 @@ async fn list<S: RunStore + 'static>(
             .skip(page.offset.unwrap_or(0))
             .take(page.limit.unwrap_or(100).clamp(1, 200))
             .collect::<Vec<_>>();
-        Ok(json!({"generation":s.generation,"total":total,"components":components,"builtins":if a.components.is_none(){state.app.messaging_definitions().into_iter().chain(agent360_application::control_definitions()).collect::<Vec<_>>()}else{vec![]}}))
+        Ok(json!({"generation":s.generation,"total":total,"components":components,"builtins":if a.components.is_none(){state.app.messaging_definitions().into_iter().chain(agent360_application::control_definitions()).chain(agent360_application::boundary_definitions()).collect::<Vec<_>>()}else{vec![]}}))
     })
     .await
 }
@@ -442,18 +447,18 @@ async fn test_component<S: RunStore + 'static>(
         if test.input.to_string().len() > 16384 {
             return Err(Error("component test failed".into()));
         }
-        let output = state
+        let report = state
             .app
-            .studio_test(&test.key, test.input, test.base)
+            .studio_test_report(&test.key, test.input, test.base)
             .map_err(|e| match e.0.as_str() {
                 "catalog generation conflict" => e,
                 msg if msg.starts_with("Step schema ") || msg.starts_with("Agent schema ") => e,
                 _ => Error("component test failed".into()),
             })?;
-        if output.to_string().len() > 65536 {
+        if report["output"].to_string().len() > 65536 || report.to_string().len() > 1_048_576 {
             return Err(Error("component test failed".into()));
         }
-        Ok(json!({"output":output}))
+        Ok(report)
     })
     .await
 }
@@ -562,7 +567,10 @@ async fn detail<S: RunStore + 'static>(
                         .map(|(to,label)| json!({"to":to,"label":label})).collect()
                 } else { edges };
                 let iteration=if let agent360_application::Transition::ForEach(plan)=&node.next{Some(json!({"items":plan.items,"concurrency":plan.concurrency,"collect_errors":plan.collect_errors}))}else{None};
-                nodes.push(json!({"builtin":agent360_application::messaging::builtin(node).is_some()||agent360_application::control(node).is_some(),"effect":node.effect,"reply":agent360_application::messaging::builtin(node).is_some_and(|t|t.kind.reply()),"iteration":iteration,"id":node.id,"key":step,"targets":targets,"mode":mode,"edges":edges,"join":merge,"approval":node.reviewer.is_some()}));
+                let repeat_limit = node.task.repeat_limit()
+                    .filter(|(body, _)| edges.len() == 2 && visible(body))
+                    .map(|(_, limit)| limit);
+                nodes.push(json!({"repeat_limit":repeat_limit,"builtin":agent360_application::messaging::builtin(node).is_some()||agent360_application::control(node).is_some(),"effect":node.effect,"reply":agent360_application::messaging::builtin(node).is_some_and(|t|t.kind.reply()),"iteration":iteration,"id":node.id,"key":step,"targets":targets,"mode":mode,"edges":edges,"join":merge,"approval":node.reviewer.is_some()}));
             }
             let mut entries=vec![];
             for (key,route) in &s.components{
@@ -576,7 +584,13 @@ async fn detail<S: RunStore + 'static>(
                     }
                 }
             }
-            Some(json!({"start":visible(&workflow.start).then_some(&workflow.start),"nodes":nodes,"entries":entries}))
+            let boundaries = workflow.boundaries().visible(|id| {
+                visible(id) && s.components.contains_key(&format!("step/{}", json!([d.id, id])))
+            });
+            Some(json!({
+                "start":boundaries.entry, "boundaries":boundaries,
+                "nodes":nodes, "entries":entries
+            }))
         } else {None};
         let step_schema=if d.kind=="step"&&d.config.get("control").is_none(){
  state.app.step_schema_key(&d.id).filter(|k|a.allows_config(&state.app,k)).and_then(|k|s.components.get(&k))
@@ -765,6 +779,7 @@ struct RunSearch {
     limit: Option<usize>,
     agent: Option<String>,
     workflow: Option<String>,
+    route: Option<String>,
     status: Option<String>,
     id: Option<String>,
     trace_id: Option<String>,
@@ -773,8 +788,15 @@ struct RunSearch {
 }
 impl RunSearch {
     fn matches(&self, run: &Value) -> bool {
+        if let Some(agent) = &self.agent
+            && run["agent"] != agent.as_str()
+            && !run["agents"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == agent.as_str()))
+        {
+            return false;
+        }
         [
-            ("agent", &self.agent),
             ("workflow", &self.workflow),
             ("status", &self.status),
             ("id", &self.id),
@@ -815,11 +837,14 @@ async fn runs<S: RunStore + 'static>(
     let Json(mut data) = query(move || {
         let offset = page.offset.unwrap_or(0);
         let limit = page.limit.unwrap_or(100).clamp(1, 200);
-        let mut runs = state
-            .app
-            .search_studio_runs(&a.caller, offset, limit, |r| page.matches(r))?;
+        let (mut runs, more) =
+            state
+                .app
+                .studio_run_page(&a.caller, offset, limit, page.route.as_deref(), |r| {
+                    page.matches(r)
+                })?;
         crate::observability::diagnostics(&mut runs);
-        Ok(json!({"next":(runs.len()==limit).then(||offset.saturating_add(limit)),"runs":runs}))
+        Ok(json!({"next":more.then(||offset.saturating_add(limit)),"runs":runs}))
     })
     .await?;
     crate::observability::victoria::page(&mut data).await;

@@ -76,6 +76,13 @@ impl SlackManifestConfig {
         &self.agent
     }
 
+    pub(crate) fn origin(&self) -> Option<&str> {
+        match &self.mode {
+            Mode::Http(url) | Mode::Socket(Some(url)) => Some(url.as_str().trim_end_matches('/')),
+            Mode::Socket(None) => None,
+        }
+    }
+
     pub(crate) fn is_socket(&self) -> bool {
         matches!(self.mode, Mode::Socket(_))
     }

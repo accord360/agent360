@@ -17,10 +17,11 @@ pub(crate) fn hr_flow() -> agent360_sdk::Workflow<String, agent360_sdk::messagin
     agent360_sdk::Workflow::deferred(|b| {
         WorkflowBuilder::new(HR_FLOW)
             .version("4")
+            .start(agent360_sdk::builtins::START)
             .then(validate_message::step(Effect::Pure))
             .then(b.call_agent::<String, String>(crate::agent360_src::settings::constants::HR)?)
             .then(b.reply()?.text("reply"))
             .max_steps(8)
-            .build()
+            .end(agent360_sdk::builtins::END)
     })
 }

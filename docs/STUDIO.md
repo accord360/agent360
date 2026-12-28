@@ -24,7 +24,7 @@ After review and merge in the Git service, switch a clean local checkout to the 
 
 ## Reuse an agent, tool or workflow
 
-Open **Workflows → Qualify Lead → Where used**. Follow the GTM tool or the
+Open **Agents → Tools → Qualify Lead → Where used**. Follow the GTM tool or the
 Lead Intake step. The same workflow can have different mappings and review
 rules in each place. From the caller choose a tool or step, search by purpose,
 then choose a new or existing placement. Preview the input mapping, alias and
@@ -32,9 +32,9 @@ result. Confirm which caller would change before opening the source.
 The preview is temporary. It does not generate Rust or change deployment.
 Apply the intended edits in the caller's source through the usual Git review.
 To change the definition itself, first review all its consumers. Recheck
-mappings after a revision change. Playground tests supported drafts only.
+mappings after a revision change. Playground uses the configured agent profile.
 
-Open **Workflows → Access** for execution policy and **MCP Servers** for
+Open **Triggered Workflows → Definitions**, select a workflow and choose **Access** for execution policy and **MCP Servers** for
 server operations. **Project Settings → Connected Apps** separates app setup
 from grant readiness. Verify the affected operation and resource before
 reviewing account changes. A User binding can only use approved operation
@@ -152,7 +152,7 @@ component keys, and authorize editing, preview, publication, execution and
 tracing independently. Chat authorization alone grants no Studio access.
 
 The dashboard uses the authorized catalog for component counts and shortcuts.
-Open a workflow or tool to inspect its configuration. Live chat requires execute access. The agent Playground also requires preview and full catalog access. With trace access you can open a recent
+Open a workflow or tool to inspect its configuration. The agent Playground requires execute, preview and full catalog access. With trace access you can open a recent
 run directly in the waterfall. Status totals cover up to 200 visible executions.
 Recent runs shows the five newest timestamped executions. Older checkpoints
 without a creation time remain available in Runs & traces.
@@ -165,31 +165,116 @@ category's view for your account and workspace. Select a component for its
 own detail page. Back restores the collection and search. The category,
 component and search text appear in the URL, so keep secrets out of search.
 
-For direct chat, open **Agents**, select an agent and choose **Live chat**. This tab
-requires execute access. The selected agent receives web messages on a single
-thread until you start a new conversation or leave the detail page. The visible
-transcript lives in the current page. Starting over does not erase stored runs.
-Retry reuses the original event ID. Messages use the published configuration
-and can invoke real tools. Studio does not mirror them to Slack.
+Agent and workflow pages open on **Settings**. On an agent, use the shortcuts
+to review **Instructions**, assigned **Tools** and **Surfaces**. General
+settings include the model, call limit and exposure when the project allows
+editing. **Runs** and **Tests** follow configuration on agents, workflow
+definitions and triggered workflows. Old singular Test links for these
+components open Tests. Steps, tools and models retain their one-off tests.
+
+## Inspect runs and automate checks
+
+**Runs** shows the newest authorized executions first, 15 at a time. Filter
+by status, time range or exact run ID. Select a row to inspect it, then use
+**Back to runs** to keep your filters or **Open trace** for the full trace.
+Agent history includes addressed runs and recorded invocations by key.
+Workflow definitions include all authorized calls to that workflow. A
+triggered workflow includes only root runs from its binding and destination.
+
+**Steps** lists the SDK's read-only **START** and **END** steps. Studio
+includes both in generated workflows. On the graph, the trigger leads to
+**START**, followed by the executable steps. Each outer exit leads to the
+same **END**. Select either boundary to inspect its connections.
+
+In **Runs** and **Tests**, **START** shows when execution began, excluding
+queue time. Resuming a paused run preserves that time. **END** stays pending
+until the run succeeds, fails or is cancelled. Only a successful return
+highlights a path into **END**. Older runs may lack these timestamps.
+
+For workflows, solid lines show recorded choices and dashed lines show
+alternatives. Select a step for its visits, decisions, approvals, attempts
+and timing. For agents, expand the run to see each model iteration, retry
+count, tool outcomes and finish status. Older runs may lack a saved plan
+or loop history. Studio does not guess the path from today's configuration.
+
+1. In **Evals**, create a named check for text, JSON, a workflow step ID,
+   a successful tool call or an iteration limit.
+2. Open **Tests** on the component. Use the registered example or save a
+   case with a synthetic input and a reusable eval. Definitions are local
+   to this browser, viewer and project. Avoid secrets and real user data.
+3. Choose **Run** or **Run all**. Studio checks outputs automatically and
+   keeps results in memory. **Inspect** shows the execution with each result.
+   A failed assertion is distinct from an execution error.
+
+The harness must approve the target and grant execution. Workflow tests
+exercise pure workflows directly and bypass triggers. Published default-loop
+agent tests require confirmation and can use real providers and tools.
+Stopping a suite lets the current case finish. Use Playground for isolated
+conversation testing.
+
+Open **Agents → Playground** to test a conversation. The same Playground
+opens from agent details and older Live chat bookmarks. It uses private
+test state and simulated tools. Real user messages arrive through the
+surfaces configured for the agent.
 
 **Appearance** offers a dark mode switch and shared palettes including Accord360.
 The browser remembers both choices. Choose **Use system setting** to follow OS changes.
 
+## Set up and test Slack from an agent
+
+Open **Agents → GTM → Surfaces → Configure Slack**. The GTM demo declares a Slack installation for `gtm`. A new Rust agent with a Slack binding still needs its own host-declared Slack connection, unique surface and Slack app before it can receive live messages.
+
+### First setup
+
+1. Use the [linked local Compose setup](#git-backed-studio-in-local-compose). Rebuild the harness and Studio web together. Keep your Compose project, repository, branch and network override. If you have no Slack credentials yet, start these services with `AGENT360_GTM_AGENTS_SLACK_MODE=off`. Leave the manifest preview environment variable empty. Existing live installations can keep their current transport.
+2. In **Configure Slack**, choose **HTTP Events** and supply the public HTTPS origin with no path, or choose **Socket Mode**. Socket Mode can receive events without a public origin. Use **Preview manifest → Copy manifest**. Create an app from the manifest at [Slack apps](https://api.slack.com/apps) or review the change in an existing app's **App Manifest**. Install or reinstall it in your workspace. Studio does not change the Slack app or require an app configuration token.
+3. Enter the installed bot token (`xoxb-`) and the HTTP signing secret from **Basic Information**, or the Socket Mode app-level token (`xapp-`) with `connections:write`. Select **Verify bot**. Review the workspace and bot user IDs before selecting **Save credentials**. [Slack auth.test](https://docs.slack.dev/reference/methods/auth.test/) verifies the bot token. The second field gets a format check. A live DM tests the full path.
+4. If the transport already matches, restart only the harness. If you started with Slack off or changed mode, set `AGENT360_GTM_AGENTS_SLACK_MODE` to `http` or `socket` in the Compose environment and recreate the harness. Use the same Compose files. In HTTP mode, route the origin to the harness and verify the Events URL in Slack. The bundled tunnel still reads its public URL from the Compose environment. Keep it aligned with the manifest.
+5. Reopen the panel. **Test connection** checks the running bot. It does not use a staged replacement, send messages, or run a model.
+
+### Test the agent through a real DM
+
+Choose **Test agent in Slack → Copy test message → Open DM**. Send the exact message once from a linked Slack member within five minutes. The DM runs the published workflow with its normal model, tools, approvals and costs. Starting a check in Studio sends nothing. The [Slack DM link](https://docs.slack.dev/interactivity/deep-linking/) uses the desktop client. You can also open the bot's Messages tab manually.
+
+Studio matches the full prompt line as plain text or Slack code, then tracks the verified event through member lookup, workflow admission and reply delivery. Read the reply in its Slack thread. Use a fresh check if the previous one expired or the harness restarted.
+
+- **Waiting for a matching, verified DM** means no matching message has passed transport and installation verification. For HTTP, compare the active callback shown in Studio with Slack's Events request URL and verify the tunnel. If using the bundled tunnel, check it with `studio_compose ps ngrok` using the [linked Compose setup](#git-backed-studio-in-local-compose). Starting only the harness and Studio leaves a stopped tunnel down. For Socket Mode, check the connection and which client receives the event.
+- **Member isn’t linked** means the verified DM reached this installation. Check the sender's member link against the same application database. Changing a bot token cannot grant a sender access.
+- **Workflow or queue failure** means the harness received the event. Inspect the failure before retrying. A request rejected during identity lookup can appear in VictoriaTraces without creating a run. See [telemetry skills](OBSERVABILITY.md#project-telemetry-skills).
+
+If the run pauses or fails, inspect **Runs & traces**. If delivery is uncertain, inspect the thread before retrying. Closing the panel ends polling and leaves the real run alone. The short-lived check stores no conversation transcript. Normal application retention still applies to the DM and run.
+
+The [GTM example's member link](../apps/examples/gtm-agents/README.md#slack-starts-but-does-not-answer) grants demo-owner access. A trusted operator must verify the member ID and link it on the same harness and database. Studio never grants this permission as part of a test.
+
+### Credential storage and rotation
+
+The linked local override enables private storage on the harness. Only full operators with edit, preview, publish and execute rights can save. The gateway forwards credentials over the private Studio connection. They stay out of generated Rust, Git, catalog drafts, browser storage and API responses.
+
+- The harness writes an encrypted bundle per application, agent and surface to `gtm-studio-state` at `/studio-state/slack-<id>.enc`. The bundle includes the transport, origin, installation IDs, bot token and signing secret or app-level token.
+- The harness generates a separate AES-256-GCM key in `gtm-studio-keys` at `/studio-keys/slack-<id>.key`. Directories use mode `0700` and files use `0600`. Only the harness mounts both volumes. Anyone with access to both volumes can decrypt the credentials. Protect and back up both separately. A missing key or corrupt bundle blocks activation.
+- The next matching live startup uses the saved credentials ahead of environment values. Existing environment values are left in place. Off, fixture and preview modes never activate the saved bot. **Replace credentials** rotates credentials for the same workspace and bot. A failed startup with invalid credentials can be recovered by recreating with Slack off and replacing the credentials in Studio. Keep the volumes when rebuilding.
+- Other hosts can continue managing secrets through their existing runtime settings. The Web panel shows its chat endpoints and checks the published route with the host's existing identity policy.
+
 ## Explore workflows
 
-**Triggered Workflows** lists authorized registrations. Each row shows a
+Select **Triggered Workflows** in the sidebar to open the registered bindings at `/triggered-workflows`. Each row shows a
 trigger, its destination workflow and the addressed agent for a user message.
 Open a row for binding Settings, then Graph to see exactly that trigger and the destination workflow. Use Open workflow for the definition. In the demo, the GTM user
 message and GTM webhook both open GTM Flow. The HR message opens HR Flow,
 and Notification Test opens Notification Batch. This view shows registration,
 not current surface availability. Local trigger drafts are excluded. Use
-**Workflows** to see all definitions, including nested workflows.
+**Definitions** to see all definitions at `/workflows`, including nested workflows. Choose **Runtime schedules** in either heading to view schedules, their history and permitted controls.
 
-Open **Workflows**, select a definition and choose **Graph** for Start through End without triggers. React Flow provides pan, zoom and fit
-controls. ELK arranges the registered transitions in a browser worker. Select
-a node or use **Inspect step** to see destinations and open the linked agent,
+Open **Definitions**, select a workflow and choose **Graph** for Start through End without triggers. React Flow provides pan, zoom and fit
+controls. Follow the main sequence downward. A loop body sits beside its decision
+with separate **Repeat** and **Recheck** arrows. **Done** continues to the
+next step. For example, Daily Capacity checks Days Remaining after each
+Estimate Day and exits to Total Capacity. The graph shows a limit when the
+server supplies one. Branches use the paths and label positions computed by ELK.
+Select
+a node or use **Inspect step** to see destinations. **Focus step** centers the selected card at a readable zoom. Open the linked agent,
 tool or workflow. **Step details** shows the registered configuration.
-Open **Steps** in the main sidebar to search definitions by name or workflow.
+Open **Triggered Workflows → Steps** to search definitions by name or workflow.
 **Where used** links each authorized registration to its graph. Declare the same
 stable ID with `TypedStep::definition` or `StepDefinition::new` for implementations
 that belong together. Each definition version appears once. Unnamed registrations
@@ -198,15 +283,25 @@ Studio has no executable step creation API.
 
 ## Add a surface
 
-Select **Agents**, open the agent and choose **Surfaces**. Shared transports
-remain in the server catalog. Choose Enable or Disable on the connection,
-review the change and publish it. Other agents using the same channel keep
-their current settings.
+Select **Agents**, open the agent and choose **Surfaces**. On a writable
+catalog, each eligible connection offers **Add**, **Enable** or **Disable**.
+Review the change and publish it. Each change affects only this agent.
+GTM starts with Web and Slack attached. HR starts with Web only and has
+no catalog permission to attach Slack.
 
-On agent detail, the **Surfaces** tab lists existing attachments separately
-from destinations available to add. GTM starts with Web and Slack attached.
-HR starts with Web only and has no permission to attach Slack. Both examples
-therefore show an unavailable Add surface action by default.
+In a linked SDK project, select the proposed surfaces under **Rust configuration**
+to preview the agent's `.channels(...)` call. This preview is local to the
+page. Edit the existing agent through an authorized source review, preserve
+its message handler and rebuild. The creator role can generate new agents
+but cannot overwrite an existing Rust definition.
+
+Selecting Slack requires a registered surface and a separately installed
+app with an agent-specific server connection. Each live connection needs its
+own registered Slack surface ID. The GTM bot's connection stays with GTM.
+Keep credentials on the server.
+A [Slack configuration token](https://docs.slack.dev/authentication/tokens/)
+manages app manifests. Delivery uses a bot token. Incoming HTTP requests
+use the signing secret and Socket Mode uses an app-level token.
 
 In a custom application, explicitly authorize a currently unattached transport
 when composing a message agent. For example, with an installed Slack adapter
@@ -223,7 +318,7 @@ The host still owns connections and credentials. An eligible transport alone
 accepts no messages for this agent. On a PostgreSQL-backed server the Studio
 flow requires edit, preview and publish access. A component allowlist must
 include the agent, destination surface and prospective binding key, such as
-`binding/["sales","sales-slack"]`. Select **Add surface**, choose a destination,
+`binding/["sales","sales-slack"]`. Choose **Add** on the available surface,
 review and publish. Cancel leaves routing unchanged. A conflicting generation
 requires a reload. Each accepted addition is versioned as a surface option
 that produces a binding in the published snapshot. The attachment survives
@@ -279,7 +374,7 @@ project's explicit source map.
 Open [Project Settings → Diagnostic catalog](http://127.0.0.1:3000/components) in GTM
 Studio. Search by name, file, workflow or attached agent. Select a group
 to see all entries and bookmark the filtered URL. Open agents, workflows,
-steps and tools in their editors. Open an attached agent’s Channels tab to review its choices. **Review source** opens an authorized checkout or
+steps and tools in their editors. Open an attached agent’s Surfaces tab to review its choices. **Review source** opens an authorized checkout or
 explains why writing is unavailable.
 
 Both GTM Compose profiles mount only the project's binding map read-only
@@ -354,14 +449,14 @@ A changed registration needs a new build. Existing version 1 projects can
 still use their original map.
 
 With the **author** role, use **Project Settings → Diagnostic catalog → Review source** for code and
-portable JSON. **Agents → Tools**, **Channels**, **Settings** and **Versions**
+portable JSON. **Agents → Tools**, **Surfaces**, **Settings** and **Versions**
 link to the same review process. A version restore prepares settings and
 instructions for a previous compatible generation. Unsupported changes,
 including a memory implementation change, require a code review. Changes to
 store roles need separate migration review. Raw deletion of mapped definitions
 is disabled. A prompt-only role retains only its Markdown access.
 
-For GTM, open Workflows and select the trigger or its destination workflow.
+For GTM, open Triggered Workflows and select the trigger or its destination workflow.
 Follow **Review destination** to the same pair in the project declaration.
 The trigger settings and workflow logic have their own owner links.
 Only the destination token is editable in that review. See
@@ -401,14 +496,16 @@ Compose project name and any existing network override for all commands.
 ```sh
 export AGENT360_LOCAL_REPOSITORY=local/agent360
 export AGENT360_LOCAL_BRANCH="$(git branch --show-current)"
-export AGENT360_LOCAL_ROLE=prompt
+export AGENT360_LOCAL_ROLE=creator
 studio_compose() {
   docker compose -f docker-compose.yaml -f docker-compose.studio-local.yaml --profile gtm-agents "$@"
 }
 studio_compose up -d --build --wait example-gtm-agents-studio-web
 ```
 
-The override also enables [Connect project](SOURCE_PROVIDERS.md#local-gtm-connector-in-compose) with one-time host approval. To enable discovery alone, use the read-only `docker-compose.studio-source.yaml` override.
+Set the branch in the shell, as above. Compose reads command substitutions in `.env` as literal text. If you use `docker-compose.override.yaml`, include `-f docker-compose.override.yaml` between the two files. Rerun the same linked command after rebuilding so the stack keeps this configuration. The writer checks the current branch on every request. To switch branches, explicitly select the new branch and recreate the writer.
+
+The override also enables [Connect project](SOURCE_PROVIDERS.md#local-gtm-connector-in-compose) with one-time host approval. When moving to a different checkout, set `AGENT360_LOCAL_SOURCE_VOLUME` to a fresh volume name for that checkout and repeat approval. Keep the original volume for its original checkout. Leave the variable unchanged when rebuilding the same checkout. To enable discovery alone, use the read-only `docker-compose.studio-source.yaml` override.
 
 This uses the existing GTM stack and its environment (including Slack HTTP
 configuration). The same override works with `--profile full`. Starting the
@@ -463,6 +560,7 @@ Writes additionally require the harness author grant and the selected branch.
 | Role | Inspect | Local apply | Submit branch / approve review / deploy |
 |---|---|---|---|
 | `prompt` (default) | Mapped prompt Markdown | Prompt only | None |
+| `creator` | Mapped prompts and generated registration diff | Prompts, new modules and their generated registrations | None |
 | `author` | Authorized mapped files and all owners | Markdown, Rust, JSON | None |
 | `reviewer` | Authorized sources | None | None |
 | `operator` | Registered catalog | None | None |
@@ -628,7 +726,7 @@ whose handlers and dependencies are safe for development inputs.
 
 **Triggers** shows registered triggers individually. User Message is
 system-managed. Select a webhook or a schedule to see the registered settings
-and linked workflows. With edit access choose **Create local draft**. Saving
+and linked workflows. With edit access choose **New local draft**. Saving
 or deleting a draft affects this browser only. Drafts do not change runtime
 registration, dispatch, authentication, listeners or schedules.
 
@@ -637,7 +735,7 @@ and local drafts. Keep the current authentication or plan bearer, HMAC or
 API key header authentication. Use only an environment variable reference
 such as `env:WEBHOOK_SECRET`. Studio never resolves this reference.
 
-The GTM demo registers Daily Capacity at 09:00 UTC. Choose **Triggers → Create new → Schedule** to try daily, weekly or monthly wall-clock times with an
+The GTM demo registers Daily Capacity at 09:00 UTC. Choose **Triggers → New local draft → Schedule** to try daily, weekly or monthly wall-clock times with an
 IANA time zone, fixed intervals starting immediately, after one interval or
 at a chosen date and time, or a delay after completion. Only registered UTC
 cron schedules run on the server. The advanced draft editor accepts six
@@ -648,6 +746,23 @@ concurrency bound and the item error policy. **Plan review** links to the
 child definition. The collection receives ordered results. See
 [For Each](AUTHORING.md#for-each) for the SDK and recovery behavior.
 
+## Create Rust source in Studio
+
+Use **Agents → New agent** or **Triggered Workflows → New triggered workflow**. The workflow action is also on **Definitions**. These actions require an editor or source author with full catalog access and a typed version 2 project. **New local draft** remains a separate browser-only planning option on unlinked projects.
+
+1. For an agent, enter a name, check the suggested ID, select a primary model profile and write instructions. Select tools with matching SDK module names as needed. Provider-only alternate profiles are excluded because offline source builds cannot bind them. Choose Web, Slack or both when registered. Studio generates one message workflow with one reply for all selected surfaces. Leave the selection empty to keep the agent internal.
+2. Choose a daily UTC schedule, a verified webhook or a user message. Select **Add step** to extract an event field, format text, call an agent, reuse a compatible project step or request approval. Move steps with the arrow controls. Each result feeds the next step. A field extraction always comes first. A message workflow requires at least one surface, includes the receiving agent and ends with a reply to the originating conversation. Schedules and webhooks can also reuse a complete registered workflow.
+3. Choose **Review Rust**. Check the generated modules under `src/agent360_src/`, prompt Markdown, imports and selections in `project.rs`. Never put credentials or real runtime data in instructions. Back to editor keeps your input. Closing the editor retains the form only while the collection remains mounted.
+4. For **Apply locally**, use the [development writer](#git-backed-studio-in-local-compose) with `AGENT360_LOCAL_ROLE=creator` or `author` and a matching branch and build. Changes are unstaged. Refresh and review again on conflicts. For **Open pull request**, use a [review-enabled provider](SOURCE_PROVIDERS.md) with explicit creation access. The ordinary GitHub discovery connection is read-only. Manual review lets you copy the files and insert the displayed lines yourself.
+5. In the trusted project directory, inspect the source before executing it. Run the following commands with the same features as the deployment. Review and include the generated `studio.bindings.json` with the new files and project declaration. On a remote review, add it to the review branch before merging.
+
+```sh
+cargo run --locked -- generate-sources
+cargo run --locked -- check-sources
+```
+
+These checks run project code outside Studio. Rebuild the host and refresh Studio before creating another change against the updated registration. Verify input contracts, channel configuration, scheduler ticks and execution permissions separately. Applying source never publishes, starts listeners or runs an agent. The templates target the explicit SDK project declaration used by the starter and GTM. Custom module aliases or unsupported layouts can require manual wiring.
+
 ## Component collections and settings
 
 Search, filter, sort or switch layouts in each collection. Settings opens first.
@@ -657,7 +772,7 @@ For code-owned workflow limits, tool input contracts and binding destinations,
 edits are inactive local proposals. Registration in application code is required.
 System-managed user messages remain read-only.
 
-Editors can use Create new on all six collections. Browser drafts are scoped by
+Editors can save inactive drafts in all six collections. Browser drafts are scoped by
 viewer, workspace, application and collection. Use synthetic inputs without
 secrets. Drafts do not change the active counts, install code, dispatch traffic,
 or appear as executable graph nodes. A binding draft can select a draft webhook
@@ -672,7 +787,7 @@ older local drafts created in workflow views.
 | Lead Import → Lead Audit | Bounded parallel validation, ordered errors and a summary. An empty batch fails. |
 | Discount Request → Discount Review | Percentages up to ten use policy. Higher values wait for demo owner approval. |
 | User Message → GTM Flow or HR Flow | Separate agent destinations. GTM Webhook also targets GTM Flow. |
-| Workflows → Lead Intake | Qualification tool, routing, GTM agent, child workflow and nurture branch. |
+| Triggered Workflows → Definitions → Lead Intake | Qualification tool, routing, GTM agent, child workflow and nurture branch. |
 | Demo Follow Up and Batch Follow Up | Named parallel join and bounded iteration over a child workflow. |
 | Notification Test → Notification Batch | Fan-out to Notification Delivery. Inspect only unless using an isolated transport. |
 | Runs & traces | Inspect recorded outcomes and operations on the connected server. |
@@ -740,35 +855,27 @@ Use **Edit settings**, review the draft and publish with the appropriate grants.
 
 ### Agent tools
 
-Open an agent’s Tools tab to see its registered assignments. Choose Enable
+Open **Agents → Tools** to search the shared tool library and inspect where a tool is used. Existing `/tools` links open the same library. Select the **Agents** tab to return to the agent list.
+
+On the **Agents** tab, select an agent and choose **Tools** to see its registered assignments. Choose Enable
 or Disable, review the agent and environment, then publish. Only new runs
 use the change. See [operator commands and scope](mastra/operators.md).
 
 ## Finding a task
 
-Dashboard opens the application overview. Open Agents for instructions, model, memory, tools and surfaces. Open Workflows for Definitions, Steps, Triggers or Triggered Workflows. A binding opens its own trigger on the same graph. The original /steps, /triggers and /triggered-workflows bookmarks remain valid. Tools lists reusable tools. Runs & traces opens recorded executions when authorized.
+Dashboard opens the application overview. Open Agents for instructions, model, memory, tools and surfaces. Open **Triggered Workflows** for registered bindings, then switch to **Definitions**, **Steps** or **Triggers**. A binding opens its own trigger on the same graph. The original /steps, /triggers and /triggered-workflows bookmarks remain valid. Open **Agents → Tools** for reusable tools. Runs & traces opens recorded executions when authorized.
 
 For technical definitions, scoped paths, source review and release controls use Project Settings → Diagnostic catalog (/components). The overview omits internal inventory categories. Source access still requires an authorized mapping and a separate review.
 
-## Try a draft safely
+## Chat in Playground
 
-For a repeatable walkthrough use a disposable GTM stack with live Gemini, synthetic prompts, Slack disabled and a fresh database. Use an authorized Studio identity. Supply the Gemini key only to the server. Model calls may incur charges.
+Open **Agents → GTM Bot → Playground** or use the shortcut in Agents. Edit the model in Settings and the prompt in Instructions. A new or retried message always uses the configured profile. Start a new thread after the configuration changes.
 
-1. Open **Agents → GTM Bot → Playground**. The Playground button in the Agents collection opens the same view. Check the agent, environment, Published selection, **Offline fixture** and **Mock tools**. On a narrow screen, open **Test details** for version and instructions.
-2. Choose **Try the qualification example** and send it. Northwind Demo has 12 seats and a USD 600 monthly budget. Inspect the reply for one mocked qualification. No lead is created.
-3. Send **What is the next step?**. The scripted Published reply asks for the seat count again. Open **Inspect**, then **Request context** and **Test memory**. The earlier exchange and verified count are present. The test completed, and its diagnostic explains why the simulated answer was unhelpful.
-4. Choose the same suggestion, switch to **Compare**, add **Reuse the verified seat count** and expand **Review differences**. Send once. Both branches start with the same limited history and private facts. Published repeats the question and Draft uses the 12 seats. A failed branch keeps the other result available. Choose **Continue from** a completed side to create a new thread using that answer.
-5. Select **View run details** and **Return to reply**. Reload to check the selected side. The inspector always describes the selected reply. The mode controls describe the next send. Use **Load tested draft** to restore a previous edit. Unsent edits live only in this page.
-6. **Open in editor** hands edits to the existing review flow. On linked projects review the mapped file with **Use tested instructions** when authorized. Check the Git diff before any write. Existing draft protections, model permissions and release checks still apply. Changing the active version makes older threads read-only for further execution. Start a new thread against the new baseline.
-7. Use **New thread** for an independent conversation or **Delete thread** to remove an idle test. Enter sends, Shift+Enter inserts a line, and Escape dismisses the history or details sheet. **Stop** requests cancellation. An already accepted provider call might still finish and incur charges. Reconnect resumes observation. Retry starts a new attempt with the current settings.
-
-This is an instruction-sensitive synthetic regression, independent of the actual GTM workflow. The ordinary offline probe displays an excerpt of the effective instructions and echoes the test input. It does not predict a live model's response. The test executor has no production tool handlers, action tokens, delivery callbacks or access to live conversation memory. It supports a bounded conversation prefix and declared synthetic facts. It cannot simulate arbitrary custom processors or reproduce a live Slack incident.
-
-The isolated run link opens a private record under Runs & traces. Its measured spans, stage events, effective settings, history and any available usage belong to the test. Live workflow runs and aggregate metrics remain separate. A stream sends committed snapshots with a sequence per turn. A gap replaces the previous snapshot. Individual partial chunks are transient. A schema-constrained answer stays buffered through validation. Expired or deleted data cannot be restored from this link.
-
-Enable the SDK model test registration (`.test_model()`), a default-loop agent with a permitted web binding, the host's test provider mapping and a StateStore. Optionally declare a trusted scenario in `RuntimeSettings.test_scenarios`. Treat fixture inputs and results as operator-visible synthetic data. Only approved model choices and instructions can be overlaid. External inference is a separate host opt-in. It sends the effective instructions, retained prefix and current input to the registered provider once per side with up to 1,024 output tokens per request. Provider charges and nondeterminism apply. A test turn has a 60-second deadline. An uncertain attempt becomes interrupted on access after the deadline. Never automatically retry a paid call.
-
-See the [browser walkthrough and evidence](STUDIO_PLAYGROUND_ACCEPTANCE.md) for the verified fixture, safeguards and comparison limits.
+1. Type a synthetic question, such as “What does Agent360 do for Rust engineers?” Use Shift+Enter for a new line. Press Enter or use the send icon.
+2. Review the provider, context window and possible charges. Cancelling the confirmation keeps the message in the composer. Each confirmed send uses a proof for that request. The GTM example grants this option to its authenticated Studio operator with `with_demo_studio_inference()`. Hosts without inference permission or a compatible model show an unavailable message.
+3. Follow up in the same private thread. The model sees the agent instructions, this message and a bounded number of prior exchanges. The test cannot call live tools, update production conversations or deliver Slack messages. Tool effects are simulated or blocked. Use the [GTM live check](../apps/examples/gtm-agents/README.md#verify-the-live-sales-conversation) to verify an actual tool execution.
+4. Use **View run** beside a reply to inspect its permitted evidence, then **Return to reply**. Use **Stop** to request cancellation. **Retry** starts a new confirmed attempt.
+5. Use **Threads** on small screens. New threads have independent history. Delete an idle thread to clear its private data. Opening older comparisons never loads their settings into the composer.
 
 ### Agent test API
 
@@ -782,14 +889,12 @@ Live clients must request `op=live` with kind `playground`, `message-action` or 
 
 ### Selecting a model profile
 
-Open an agent's Settings or the Playground instructions panel. Compare profile
+Open an agent's Settings. Compare profile
 names even when provider IDs match. Check token and call bounds, thinking,
 and whether evidence covers offline or live use. Standard checks imply no
 live verification. Expand **Unavailable profiles** for a reason. If choices
 are empty, ask the project owner to review adapter support, grants, evidence
-and limits. Reload and start a new thread after a profile revision. Preserve
-your draft instructions, select a current profile and compare again before
-reviewing. An isolated comparison never publishes. Git-linked settings follow
+and limits. Reload and start a new thread after a profile revision. Git-linked settings follow
 source review and deployment. Unlinked installations require edit, preview
 and publish rights for a separate model change.
 
@@ -799,12 +904,12 @@ and fresh temporary Postgres. After authenticating, pass the page to
 `tests/profile-publication-browser.mjs` in Studio Web. It changes only the test
 GTM selection from the default to 3.6 Flash, reloads both agents and checks
 HR retained its selection. No model call is needed. Run the isolated Playground
-browser suite in a separate fixture-mode project. Never run publication
+browser suite in a separate test project. Pass `allowInference: true` only for a confirmed provider check. Never run publication
 tests against a developer database.
 
 ## Workspace access
 
-Open an agent’s Settings, a workflow’s Graph or a step and choose **Workspace access**. The panel reads the running source manifest. A deployment without a selected workspace shows an empty state. Follow the revision links to the protected owner and review all affected consumers. Git owns mount paths, tool choices, limits and provider requirements. Operators supply actual private roots, executable pins and grants. Access for a particular user or run can be narrower. A missing grant, provider or source prevents use.
+Open an agent’s Settings, a workflow’s Graph or a step and choose **Workspace access**. The panel reads the running source manifest. Agent Settings and workflow Graph omit empty workspace notices. Follow the revision links to the protected owner and review all affected consumers. Git owns mount paths, tool choices, limits and provider requirements. Operators supply actual private roots, executable pins and grants. Access for a particular user or run can be narrower. A missing grant, provider or source prevents use.
 
 Check the staged inputs or verified shared view separately from the file tools. LocalSandbox runs with host authority. Neither opening the panel nor comparing drafts grants live access. Changes require source review, rebuild and deployment. A new revision, caller, operation or input needs fresh confirmation.
 

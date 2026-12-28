@@ -1,7 +1,7 @@
 //! Typed sequential composition over the existing durable graph.
 use crate::*;
 mod controls;
-pub use controls::{Branch, Each, Indexed, ItemOutcome, map};
+pub use controls::{Branch, ConditionalPaths, Each, Indexed, ItemOutcome, map};
 use serde::de::DeserializeOwned;
 use std::{marker::PhantomData, sync::Arc};
 
@@ -100,7 +100,21 @@ pub struct Sequence<I, O> {
     last: Node,
     signature: PhantomData<fn(I) -> O>,
 }
+/// After START, the next placement must be an executable typed step.
+pub struct StartedWorkflow(WorkflowBuilder);
+
+impl StartedWorkflow {
+    pub fn then<I, O>(self, step: TypedStep<I, O>) -> Sequence<I, O> {
+        self.0.then(step)
+    }
+}
+
 impl WorkflowBuilder {
+    /// Place the SDK START step before the typed workflow input.
+    pub fn start(self, _: builtins::Start) -> StartedWorkflow {
+        StartedWorkflow(self)
+    }
+
     /// Start a typed chain. The first step consumes the root input.
     pub fn then<I, O>(self, step: TypedStep<I, O>) -> Sequence<I, O> {
         Sequence {
@@ -129,6 +143,11 @@ impl<I, O> Sequence<I, O> {
     }
 }
 impl<I: DeserializeOwned, O: DeserializeOwned> Sequence<I, O> {
+    /// Place the SDK END step after the final typed output and build the graph.
+    pub fn end(self, _: builtins::End) -> Result<Graph> {
+        self.build()
+    }
+
     pub fn build(self) -> Result<Graph> {
         if self.builder.has_explicit_graph() {
             return Err(Error(

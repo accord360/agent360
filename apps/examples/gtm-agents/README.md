@@ -1,5 +1,25 @@
 # GTM agents
 
+GTM Bot helps engineering teams evaluate **Agent360**. Start in Studio’s GTM Bot Playground, web chat or a linked Slack thread. Ask about the problem first, then try a follow-up in the same thread.
+
+> We run Rust services. When an import fails halfway through, we repeat work. How would we pilot Agent360?
+>
+> Draft a follow-up for our engineering lead with a go/no-go criterion.
+
+The [sales brief](src/agent360_src/agents/prompts/gtm.md) grounds answers in the Rust SDK, runtime and Studio. The [pilot planner](src/agent360_src/tools/plan_agent360_pilot.rs) pairs the problem with an experiment and a measurable outcome. It checks Rust readiness and covers recovery, approval gates, debugging and Slack intake. Plans are proposals. The bot can draft an email but cannot send it or book a meeting. There is no approved Agent360 price list in this project.
+
+## Verify the live sales conversation
+
+With Gemini, PostgreSQL and VictoriaTraces configured in the local full Compose profile, run this opt-in check from the repository root.
+
+```sh
+python3 apps/examples/gtm-agents/tests/live_gtm.py --live --show-replies
+```
+
+It sends four synthetic web turns to the local GTM harness. These create stored runs and can incur Gemini charges. The check uses unique threads, reads each run's trace mapping from local PostgreSQL and uses the repository VictoriaTraces helper to verify provider requests and responses. It checks the pilot tool result, a follow-up that retains the workflow name, and a separate team that cannot use Rust. Review the printed replies for accuracy and tone. The check sends no Slack messages. Omit `--show-replies` to print only status and identifiers.
+
+## Run without Docker
+
 [GTM Agents](src/agent360_src/project.rs) uses the typed SDK project builder. Run `cargo test --locked -p agent360-gtm-agents` for deterministic tests without credentials. For live HTTP and CLI chat, export `GEMINI_API_KEY` in your shell. Requests go to Gemini and may incur charges. To exercise both paths, use a
 clean shell without Slack or PostgreSQL settings. Run from the repository root.
 
@@ -19,11 +39,11 @@ After startup, in the same shell run
 url=http://127.0.0.1:3611/v1/agents/gtm/chat
 auth="Authorization: Bearer $AGENT360_EXAMPLE_TOKEN"
 curl -fsS "$url" -H "$auth" -H 'Content-Type: application/json' \
-  -d '{"content":"Qualify Acme: 12 seats and USD 600 monthly budget."}' > "$demo_dir/chat.json"
+  -d '{"content":"We use Rust. How can we pilot Agent360 to resume interrupted imports?"}' > "$demo_dir/chat.json"
 cat "$demo_dir/chat.json"
 run_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["run_id"])' < "$demo_dir/chat.json")
 target/debug/gtm-agents start-cli runs inspect "$run_id" --json
-target/debug/gtm-agents start-cli agents chat gtm "Qualify Acme: 12 seats and USD 600 monthly budget." --event evt-1 --thread sales --json
+target/debug/gtm-agents start-cli agents chat gtm "How can we pilot Agent360 for approval gates in our Rust service?" --event evt-1 --thread sales --json
 ```
 
 The first response has this shape with generated identifiers and abbreviated content.
@@ -32,7 +52,7 @@ The first response has this shape with generated identifiers and abbreviated con
 {"event_id":"…","thread":"…","conversation":"…","run_id":"…","status":"succeeded","content":{"text":"…","a2ui":[{"createSurface":"…"}]}}
 ```
 
-Expect USD 300 per month. Repeat the last command to replay the same run.
+Look for a pilot experiment with an observable pass condition. Repeat the last command to replay the same run.
 Use a fresh event ID with the same thread for a follow-up. HTTP accepts the
 same explicit event_id, thread and content fields for retries and returns the
 full dispatch record. Stop the API and clean up in the same shell.
@@ -55,8 +75,7 @@ For a direct loopback API, set `AGENT360_EXAMPLE_STUDIO_TOKEN` in the ignored
 repository-root `.env`, restart the API and copy the value into Studio.
 An exported token takes precedence. No other credentials are automatically
 imported from this file. See [Studio setup](../../../docs/STUDIO.md).
-Cargo and Compose both use live Gemini for GTM and HR. The typed
-`qualify_lead` tool checks prices locally. The demo performs no outreach.
+Cargo and Compose use live Gemini for GTM and HR. The demo performs no outreach.
 
 Run from the repository root:
 
@@ -64,8 +83,8 @@ Run from the repository root:
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli help
 cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents list
-cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents prompt gtm 'Qualify Acme'
-cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents chat gtm 'Qualify Acme' --event cli-1 --thread thread-1
+cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents prompt gtm 'What does Agent360 do?'
+cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli agents chat gtm 'Can Agent360 help us debug intermittent failures?' --event cli-1 --thread thread-1
 ```
 
 Running without arguments exercises direct invocation, the optional independent gtm-note executor, GTM
@@ -76,7 +95,7 @@ registration and shared runtime/store; authentication stays at the trusted adapt
 To inspect across terminal processes, enable the supplied SQLite store:
 
 ```sh
-AGENT360_EXAMPLE_DB=/tmp/gtm-agents.sqlite cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli workflows run gtm-flow quote-1 '"Qualify Acme"'
+AGENT360_EXAMPLE_DB=/tmp/gtm-agents.sqlite cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli workflows run gtm-flow quote-1 '"What is Agent360?"'
 AGENT360_EXAMPLE_DB=/tmp/gtm-agents.sqlite cargo run -p agent360-gtm-agents --bin gtm-agents --locked -- start-cli runs inspect quote-1
 ```
 
@@ -94,7 +113,7 @@ Cargo invocation, select Gemini explicitly:
 ```sh
 export AGENT360_EXAMPLE_MODEL_PROVIDER=gemini
 # Set GEMINI_API_KEY privately to your Gemini Developer API key.
-cargo run -p agent360-gtm-agents --locked -- start-cli agents prompt gtm 'Qualify Acme: 30 seats and USD 1200 monthly budget.'
+cargo run -p agent360-gtm-agents --locked -- start-cli agents prompt gtm 'How can Agent360 help us trace skipped workflow steps?'
 ```
 
 `AGENT360_EXAMPLE_MODEL` overrides the Gemini model ID. The default Flash-Lite
@@ -107,12 +126,11 @@ budget or guarantee of total token spend.
 Remove old `AGENT360_EXAMPLE_MODEL_PROVIDER=fixture` settings. Normal startup
 rejects fixture selection or a missing or blank key. Source inspection and
 tests need no credentials. The root .env fallback only loads the Studio token.
-Only explicit qualification requests and factual replies to incomplete
-intake use the lead tool. Switching topics ends pending intake.
+The sales model cannot call the seat calculator. A company name, team size and budget are context for discovery.
 
-## Typed qualification and optional batches
+## Separate SDK demo of typed qualification and optional batches
 
-Send GTM a complete lead to receive the validated qualification as JSON.
+Use the explicit direct command below to exercise a local example calculator. Its output has no bearing on Agent360 pricing or fit.
 
 ```text
 /qualify-json {"company":"Example","seats":12,"monthly_budget_usd":400}
@@ -151,7 +169,7 @@ The four inline pairs are the only workflow destinations in the inventory.
 
 Each non-prompt file in [agents](src/agent360_src/agents/) exports an agent.
 [GTM](src/agent360_src/agents/gtm.rs) selects Web and Slack, thread-scoped
-history, qualification and the verified follow-up handler.
+history, pilot planning and the separate calculator demo.
 [HR](src/agent360_src/agents/hr.rs) selects Web alone and has no lead tool.
 Each agent attaches its own policy with `.bind_memory(...)`. The SDK includes
 the policy when the project selects the agent.
@@ -165,8 +183,8 @@ Neither policy opts into persistent writes, working facts or embeddings.
 | Source | Responsibility |
 | --- | --- |
 | [model profiles](src/agent360_src/model_profiles/defaults.rs) | Provider profiles, model options and allowed alternatives |
-| [processors](src/agent360_src/processors/) | Qualification guard and read-only continuation of verified assessments |
-| [tools](src/agent360_src/tools/) | Pure lead qualification and schemas |
+| [processors](src/agent360_src/processors/) | Live sales policy and read-only continuation of verified demo assessments |
+| [tools](src/agent360_src/tools/) | Technical pilot planning and the separate lead calculator |
 | [channels](src/agent360_src/channels/) | Web, Slack and the private reply rule |
 | [steps](src/agent360_src/steps/) | Typed internal draft reused by intake and follow-up |
 | [triggers](src/agent360_src/triggers/) | Configured webhook and UTC schedule definitions |
@@ -252,6 +270,12 @@ The in-process formatter is used only in the workflow's test fixtures.
 
 ### Migration and verification
 
+Every workflow, including the optional qualification report, opens with
+`.start(agent360_sdk::builtins::START)` and closes with
+`.end(agent360_sdk::builtins::END)`. Lead Intake and Discount Review use
+`.conditional_paths(…)?` so either branch can return directly to the same
+**END**. These boundaries preserve step IDs, step limits and approval paths.
+
 Each workflow has a dedicated module. The module split preserves the
 following external IDs.
 
@@ -324,9 +348,7 @@ mode uses `gtm-agents-gemini-v5` / `gtm-agents-gemini-approval-v5`. Its Slack se
 `AGENT360_GTM_AGENTS_*`, and approval uses `AGENT360_EXAMPLE_REQUIRE_GTM_APPROVAL`.
 Existing Sales and singular GTM application state, saved runs, identity links and credentials are
 not migrated or aliased. Use a fresh example database (or an explicit migration)
-and configure the new environment names. The lead-qualification behavior and HR
-companion remain unchanged. Compose retains its existing database volume and
-project; this rename does not delete stored data or migrate old run IDs.
+and configure the new environment names. Compose retains its existing database volume and project. The rename preserves stored data without migrating old run IDs.
 
 ## Start the API
 
@@ -343,16 +365,16 @@ supply their own authentication and verified identity binding.
 ```sh
 curl http://127.0.0.1:3600/health
 curl -H 'Authorization: Bearer agent360-local-demo' -H 'Content-Type: application/json' \
-  -d '{"event_id":"web-1","thread":"browser-1","content":"Qualify Acme"}' \
+  -d '{"event_id":"web-1","thread":"browser-1","content":"What does Agent360 do?"}' \
   http://127.0.0.1:3600/v1/agents/gtm/chat
 curl -N -H 'Authorization: Bearer agent360-local-demo' -H 'Content-Type: application/json' \
-  -d '{"event_id":"stream-1","thread":"browser-1","content":"Qualify Acme"}' \
+  -d '{"event_id":"stream-1","thread":"browser-1","content":"What does Agent360 do?"}' \
   http://127.0.0.1:3600/v1/agents/gtm/chat/stream
 curl -H 'Authorization: Bearer agent360-local-demo' -H 'Content-Type: application/json' \
-  -d '{"event_id":"hook-1","payload":"Qualify Acme"}' \
+  -d '{"event_id":"hook-1","payload":"What does Agent360 do?"}' \
   http://127.0.0.1:3600/v1/webhooks/gtm-webhook
 curl -H 'Authorization: Bearer agent360-local-demo' -H 'Content-Type: application/json' \
-  -d '{"type":"event_callback","team_id":"demo-team","event_id":"slack-1","event":{"type":"message","user":"demo-user","channel":"demo-channel","ts":"1.0","text":"Qualify Acme"}}' \
+  -d '{"type":"event_callback","team_id":"demo-team","event_id":"slack-1","event":{"type":"message","user":"demo-user","channel":"demo-channel","ts":"1.0","text":"What does Agent360 do?"}}' \
   http://127.0.0.1:3600/v1/slack/slack/agents/gtm/events
 ```
 
@@ -477,28 +499,9 @@ and payloads belong in authorized storage; default telemetry excludes them.
 
 The GTM agent is displayed as **GTM Bot**. Its registry key and API route remain `gtm`.
 
-## Lead details before qualification
+## Separate demo data from sales conversations
 
-GTM Bot asks for a company, a confirmed positive seat count and a monthly budget
-in USD before it qualifies a lead or estimates example pricing. “Qualify Acme”
-now asks for seats and budget; it no longer implies sample values. Reply with
-explicit details, for example `50 seats` and `USD 5,000 monthly budget`. The same
-thread's user messages can fill missing fields; a different thread or explicitly
-different company cannot borrow the previous lead's quantities.
-
-For a complete request use `Qualify Acme: 30 seats and USD 1200 monthly budget.`
-or a JSON string containing `{"company":"Acme","seats":30,"monthly_budget_usd":1200}`.
-Zero budget is explicit and valid; zero seats, ranges, uncertainty, other currencies,
-annual amounts, per-seat prices as total budgets, shorthand such as `5k`, bare numbers and unsupported phrasing
-trigger clarification. English text extraction is intentionally conservative;
-JSON fields are useful for company names or wording it cannot recognize.
-
-The app checks proposed tool arguments against these user-provided facts before
-tool execution. Previous assistant claims, tool results and recalled memory do
-not count as user confirmation. Missing input is answered locally, without a paid
-model request. General model answers remain instruction-guided; this is not a
-general fact-verification or CRM integration. Both fixture and Gemini paths use
-the check. Example qualification pricing remains USD 25/seat/month, not a quote.
+The offline test fixture and lead-intake workflow retain the example seat arithmetic for SDK tests. They use synthetic company, seat and monthly budget fields. Ordinary GTM chat forwards these details to the configured model as context and withholds both calculator tools. Example assessments and Studio comparison fixtures are unsuitable for quoting Agent360.
 
 ## Stop and run deadlines
 
@@ -553,34 +556,9 @@ original DM**. Check for a reply/thread badge rather than only new top-level
 messages. A healthy API or successful direct Gemini call alone does not prove
 Slack event receipt, sender authorization or reply delivery.
 
-## Qualification in a thread
+## Sales conversations in a thread
 
-After the bot asks for the company, seat count and monthly USD budget,
-a reply can contain one field per line.
-
-```text
-Northwind Labs
-Seats - 100
-Budget - 5000 USD
-```
-
-With no preceding monthly USD question, use `Monthly budget - 5000 USD`.
-Conflicting figures, non-USD amounts and other billing periods need clarification.
-A complete form proposes a single typed `qualify_lead` call through the configured
-tool registry. The tool supplies the decision and illustrative price. If Gemini
-reports a malformed function call, the agent discards its arguments. It may
-propose a fresh call only on a user turn with confirmed facts and permission.
-It never retries after a tool result.
-
-In a private conversation a short acceptance such as “Yes, please” can
-continue a verified assessment. Qualified leads get an internal demo agenda.
-Other leads get a review plan. A recap quotes only the saved assessment.
-This path makes no provider or tool calls and sends no invitations.
-The short-term window holds eight history entries including tool exchanges.
-A changed request, unrelated topic, missing result or different user or
-thread ends reuse. To update a lead, confirm the company, seat count
-and monthly USD budget together. Inspect [run diagnostics](../../../docs/OBSERVABILITY.md)
-for provider and policy outcomes.
+Use a fresh thread for each buyer. The short-term window holds eight entries including tool exchanges. In a follow-up, ask the agent to restate the proposed test, address an objection or draft a next step. To change assumptions, correct them in the same thread. Inspect [run diagnostics](../../../docs/OBSERVABILITY.md) for model and tool activity.
 
 ## Compose
 
@@ -729,8 +707,8 @@ assembly. The Slack Message event is wired only to GTM. HR remains web-only.
 Common budgets come from project settings with the host ceiling applied.
 The HR model uses the normal loop. GTM retains its verified follow-up handler.
 
-GTM attaches `.tools([qualify_lead::attachment()])` and `.processors([lead_qualification::attachment()?])` directly. Selecting GTM includes both definitions. HR has neither permission.
-Lead intake uses the same tool directly in the `qualify-lead` step. Sales review receives the
+GTM attaches `plan_agent360_pilot`, `qualify_lead` and the sales processor. HR has neither tool. The processor keeps the example calculator out of model-driven sales turns.
+Lead intake calls `qualify_lead` directly in the `qualify-lead` step. Sales review receives the
 result with the qualification tool disabled. Try twelve seats at a monthly USD budget
 of 300 and 299 in the offline fixture. The first produces a demo plan and the second
 a budget review. Inspect the intake step's single assessment attempt.

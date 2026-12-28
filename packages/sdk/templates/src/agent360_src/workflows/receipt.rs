@@ -5,8 +5,9 @@ use agent360_sdk::prelude::*;
 pub fn receipt() -> Workflow<u64, String> {
     Workflow::deferred(|_| {
         WorkflowBuilder::new("receipt")
+            .start(builtins::START)
             .then(format_total::definition().placement(Effect::Pure))
-            .build()
+            .end(builtins::END)
     })
 }
 

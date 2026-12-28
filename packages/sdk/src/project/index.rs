@@ -230,8 +230,20 @@ impl Project {
                     continue;
                 }
                 Definition::Workflow(graph) => {
-                    if let Some(resources) = self.workflow_resources.get(key) {
-                        index.references.insert(key.clone(), resources.clone());
+                    let mut resources = self
+                        .workflow_resources
+                        .get(key)
+                        .cloned()
+                        .unwrap_or_default();
+                    for id in [START_ID, END_ID] {
+                        if let Some(definition) = self.step_keys.get(id)
+                            && !resources.contains(definition)
+                        {
+                            resources.push(definition.clone());
+                        }
+                    }
+                    if !resources.is_empty() {
+                        index.references.insert(key.clone(), resources);
                     }
                     owner(&mut index, key, d.source, Some(SourceWriter::Rust));
                     for node in graph.nodes.values() {
@@ -376,12 +388,26 @@ impl Project {
                         .references
                         .push(format!("storage/{}", memory.storage));
                 }
+                Definition::Step(_, false)
+                    if key
+                        .strip_prefix("step-definition/")
+                        .is_some_and(|id| self.extensions.text_steps.contains(id)) =>
+                {
+                    resource.schema["x-agent360-pure-text-step"] = json!(true);
+                }
+                Definition::Step(id, true) if matches!(id.as_str(), START_ID | END_ID) => {
+                    resource.writer = None;
+                    resource.read_only = Some("The SDK supplies this workflow boundary.".into());
+                }
                 Definition::Step(_, true) if key == "step-definition/generate-response" => {
                     resource.writer = None;
                     resource.read_only =
                         Some("SDK Call Agent. Edit the placement in its workflow.".into());
                 }
                 Definition::Model(_) | Definition::InactiveProfile => {
+                    if self.alternate_profiles.contains(key) {
+                        resource.schema["x-agent360-alternate-only"] = json!(true);
+                    }
                     if let Some(sources) = self.profile_inputs.get(key) {
                         resource.references.clone_from(sources);
                     }
