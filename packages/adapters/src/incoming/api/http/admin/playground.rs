@@ -52,29 +52,38 @@ impl Tests {
             })
     }
 }
-fn live_binding<S: RunStore>(
+async fn live_binding<S: RunStore + 'static>(
     s: &HttpState<S>,
     a: &StudioAccess,
     kind: &str,
     body: &Value,
 ) -> Result<Value> {
-    let snapshot = s.app.snapshot(None)?;
-    let profiles: Vec<_> = snapshot
-        .components
-        .values()
-        .filter(|d| d.kind == "model")
-        .map(|d| json!([d.id, d.config, s.app.model_profiles(&d.id)]))
-        .collect();
-    Ok(json!([
-        a.caller.id(),
-        kind,
-        body,
-        snapshot.release,
-        snapshot.generation,
-        profiles
-    ]))
+    // Both issuing and checking a proof read the synchronous catalog.
+    let app = s.app.clone();
+    let caller = a.caller.id().to_string();
+    let kind = kind.to_owned();
+    let body = body.clone();
+    crate::observability::spawn_blocking(move || {
+        let snapshot = app.snapshot(None)?;
+        let profiles: Vec<_> = snapshot
+            .components
+            .values()
+            .filter(|d| d.kind == "model")
+            .map(|d| json!([d.id, d.config, app.model_profiles(&d.id)]))
+            .collect();
+        Ok(json!([
+            caller,
+            kind,
+            body,
+            snapshot.release,
+            snapshot.generation,
+            profiles
+        ]))
+    })
+    .await
+    .map_err(|_| Error("Studio worker failed".into()))?
 }
-pub(super) fn verify_live<S: RunStore>(
+pub(super) async fn verify_live<S: RunStore + 'static>(
     s: &HttpState<S>,
     headers: &HeaderMap,
     a: &StudioAccess,
@@ -85,7 +94,10 @@ pub(super) fn verify_live<S: RunStore>(
         .get("x-studio-confirmation")
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    if !s.playground.take(proof, live_binding(s, a, kind, &body)?) {
+    if !s
+        .playground
+        .take(proof, live_binding(s, a, kind, &body).await?)
+    {
         return Err(ApiError(
             StatusCode::PRECONDITION_REQUIRED,
             Error("Confirm published execution".into()),
@@ -181,7 +193,7 @@ pub(super) async fn handle<S: RunStore + 'static>(
                 return Err(forbidden());
             }
             return Ok(Json(
-                json!({"proof":s.playground.issue(live_binding(&s,&a,kind,body)?)?}),
+                json!({"proof":s.playground.issue(live_binding(&s,&a,kind,body).await?)?}),
             ));
         }
         Command::List { agent, .. }

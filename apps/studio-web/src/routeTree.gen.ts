@@ -23,6 +23,7 @@ import { Route as StudioTriggeredWorkflowsRouteImport } from './routes/_studio.t
 import { Route as StudioTriggersRouteImport } from './routes/_studio.triggers'
 import { Route as StudioWorkflowsRouteImport } from './routes/_studio.workflows'
 import { Route as StudioRunsRunIdRouteImport } from './routes/_studio.runs.$runId'
+import { Route as AuthGithubCallbackRouteImport } from './routes/auth.github.callback'
 
 const StudioRoute = StudioRouteImport.update({
   id: '/_studio',
@@ -94,6 +95,11 @@ const StudioRunsRunIdRoute = StudioRunsRunIdRouteImport.update({
   path: '/$runId',
   getParentRoute: () => StudioRunsRoute,
 } as any)
+const AuthGithubCallbackRoute = AuthGithubCallbackRouteImport.update({
+  id: '/auth/github/callback',
+  path: '/auth/github/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof StudioIndexRoute
@@ -109,6 +115,7 @@ export interface FileRoutesByFullPath {
   '/triggers': typeof StudioTriggersRoute
   '/workflows': typeof StudioWorkflowsRoute
   '/runs/$runId': typeof StudioRunsRunIdRoute
+  '/auth/github/callback': typeof AuthGithubCallbackRoute
 }
 export interface FileRoutesByTo {
   '/connect-project': typeof ConnectProjectRoute
@@ -124,6 +131,7 @@ export interface FileRoutesByTo {
   '/workflows': typeof StudioWorkflowsRoute
   '/': typeof StudioIndexRoute
   '/runs/$runId': typeof StudioRunsRunIdRoute
+  '/auth/github/callback': typeof AuthGithubCallbackRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -141,6 +149,7 @@ export interface FileRoutesById {
   '/_studio/workflows': typeof StudioWorkflowsRoute
   '/_studio/': typeof StudioIndexRoute
   '/_studio/runs/$runId': typeof StudioRunsRunIdRoute
+  '/auth/github/callback': typeof AuthGithubCallbackRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -158,6 +167,7 @@ export interface FileRouteTypes {
     | '/triggers'
     | '/workflows'
     | '/runs/$runId'
+    | '/auth/github/callback'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/connect-project'
@@ -173,6 +183,7 @@ export interface FileRouteTypes {
     | '/workflows'
     | '/'
     | '/runs/$runId'
+    | '/auth/github/callback'
   id:
     | '__root__'
     | '/_studio'
@@ -189,11 +200,13 @@ export interface FileRouteTypes {
     | '/_studio/workflows'
     | '/_studio/'
     | '/_studio/runs/$runId'
+    | '/auth/github/callback'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   StudioRoute: typeof StudioRouteWithChildren
   ConnectProjectRoute: typeof ConnectProjectRoute
+  AuthGithubCallbackRoute: typeof AuthGithubCallbackRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -296,6 +309,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StudioRunsRunIdRouteImport
       parentRoute: typeof StudioRunsRoute
     }
+    '/auth/github/callback': {
+      id: '/auth/github/callback'
+      path: '/auth/github/callback'
+      fullPath: '/auth/github/callback'
+      preLoaderRoute: typeof AuthGithubCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -345,6 +365,7 @@ const StudioRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   StudioRoute: StudioRouteWithChildren,
   ConnectProjectRoute: ConnectProjectRoute,
+  AuthGithubCallbackRoute: AuthGithubCallbackRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

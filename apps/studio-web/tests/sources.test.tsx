@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SourceInventory } from "../src/components/project/SourceInventory";
-import { invoke } from "../src/api/sources.server";
+import { establish, invoke, sourceAction } from "../src/api/sources.server";
 
 test("a missing resolver never accepts a browser path", async () => {
   const original = process.env.AGENT360_SOURCE_HOST;
@@ -78,10 +78,14 @@ test.skipIf(!cli || !fixture)(
             env: { ...process.env },
           }),
         );
-      expect(
-        (await invoke({ action: "login", access: "x".repeat(36) })).data.error,
-      ).toBe("denied");
-      const login = await invoke({ action: "login", access });
+      expect((await establish("x".repeat(36))).data.error).toBe("denied");
+      const login = await establish(
+        access,
+        undefined,
+        undefined,
+        undefined,
+        "external",
+      );
       const id = login.session;
       expect(id).toBeTruthy();
       expect(login.data.installations).toEqual(run("list").installations);
@@ -181,7 +185,20 @@ test.skipIf(!cli || !fixture)(
       );
       process.env.AGENT360_SOURCE_CONFIG = config;
       process.env.AGENT360_SOURCE_HOST = cli;
-      const real = await invoke({ action: "login", access });
+      process.env.AGENT360_SOURCE_APPROVAL_DIR = root;
+      expect(git("remote")).toBe("");
+      const start = await sourceAction({ action: "local" });
+      expect(start.data.approval).toBeTruthy();
+      writeFileSync(join(root, start.data.approval!), "", { flag: "wx" });
+      const real = await sourceAction(
+        { action: "approve" },
+        undefined,
+        start.attempt,
+      );
+      expect(
+        (await sourceAction({ action: "approve" }, undefined, start.attempt))
+          .data.error,
+      ).toBe("approval_expired");
       expect(real.session).toBeTruthy();
       const local = {
         instance: "dev",
@@ -280,7 +297,9 @@ test.skipIf(!fixture)(
         AGENT360_SOURCE_PROVIDER_PIN: commit,
         AGENT360_SOURCE_PROVIDER_REVIEW_FIXTURE: "yes",
       });
-      const session = (await invoke({ action: "login", access })).session;
+      const session = (
+        await establish(access, undefined, undefined, undefined, "external")
+      ).session;
       const { data } = await invoke(
         {
           action: "open",

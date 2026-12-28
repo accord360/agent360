@@ -1,11 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import {
-  getCookie,
-  setCookie,
-  deleteCookie,
-  getRequestHeader,
-  setResponseHeader,
-} from "@tanstack/react-start/server";
+import { setResponseHeader } from "@tanstack/react-start/server";
 
 export type Target = {
   instance: string;
@@ -53,7 +47,7 @@ export type ReviewResult = {
 };
 export type SourceCommand =
   | { action: "review"; ticket: string; operation: ReviewOperation }
-  | { action: "login"; access: string }
+  | { action: "options" | "local" | "github" | "approve" | "cancel" }
   | { action: "status" | "refresh" | "disconnect" | "list" }
   | { action: "repositories"; instance: string }
   | { action: "refs"; instance: string; locator: string }
@@ -61,7 +55,7 @@ export type SourceCommand =
   | { action: "open"; target: Target; project: string };
 export type Project = { id: string; application: string; root: string };
 export type Installation = {
-  provider: { label: string; version: number; local: boolean };
+  provider: { key: string; label: string; version: number; local: boolean };
   instance: string;
   installation: string;
   local_apply: boolean;
@@ -71,6 +65,7 @@ export type Revision = { name: string; commit: string; detached: boolean };
 export type View = {
   binding: {
     identity: {
+      tenant: string;
       project: Project;
       instance: string;
       installation: string;
@@ -90,6 +85,10 @@ export type View = {
   components: { key: string; class: string; files: string[] }[];
 };
 export type SourceResult = {
+  methods?: { local: boolean; github: boolean; compose: boolean };
+  approval?: string;
+  deadline?: number;
+  authorize?: string;
   review?: ReviewResult;
   reviewTicket?: string;
   installations?: Installation[];
@@ -104,21 +103,6 @@ export const sourceRequest = createServerFn({ method: "POST" })
   .validator((data: SourceCommand) => data)
   .handler(async ({ data }) => {
     setResponseHeader("Cache-Control", "no-store");
-    const origin = process.env.STUDIO_ORIGIN || "http://127.0.0.1:3612";
-    if (getRequestHeader("origin") !== origin) return { error: "denied" };
-    const { invoke } = await import("./sources.server");
-    const key = "agent360-source";
-    const session = getCookie(key);
-    const result = await invoke(data, session);
-    if (result.session)
-      setCookie(key, result.session, {
-        path: "/",
-        httpOnly: true,
-        sameSite: "strict",
-        secure: origin.startsWith("https:"),
-        maxAge: 900,
-      });
-    else if (data.action === "disconnect" || result.data.error === "expired")
-      deleteCookie(key, { path: "/" });
-    return result.data;
+    const { handleSource } = await import("./sourceHandlers.server");
+    return handleSource(data);
   });

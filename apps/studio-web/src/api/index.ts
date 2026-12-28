@@ -126,6 +126,7 @@ export type Rights = {
   source_author?: boolean;
   full_catalog?: boolean;
   managed?: boolean;
+  checkoutExpires?: number;
   checkout?: import("./checkout").Checkout;
   viewer?: string;
   traces: boolean;

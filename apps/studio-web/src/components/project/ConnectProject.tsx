@@ -1,12 +1,9 @@
+import { GitHubProjectForm } from "./GitHubProjectForm";
+import { githubInstallations } from "./githubLocation";
 import { SourceInventory } from "./SourceInventory";
-import {
-  Button,
-  NativeSelect,
-  NativeSelectOption,
-  TextField,
-} from "@accord360/ui";
+import { Button, NativeSelect, NativeSelectOption } from "@accord360/ui";
 import { Link } from "@tanstack/react-router";
-import { FolderGit2, RefreshCw, Server, ArrowLeft } from "lucide-react";
+import { FolderGit2, RefreshCw, GitBranch, ArrowLeft } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   sourceRequest,
@@ -19,8 +16,19 @@ import {
 } from "../../api/sources";
 import "./ConnectProject.css";
 const reasons: Record<string, string> = {
-  disabled:
-    "No source connector is configured. Ask the Studio host to enable one. Harness access still works.",
+  disabled: "Ask the Studio host to enable this connection.",
+  waiting:
+    "Approval pending. Run the command on the trusted host, then continue.",
+  approval_expired:
+    "The local request expired. Choose Open local repository again.",
+  cancelled: "GitHub authorization was cancelled. You can try again.",
+  invalid_callback:
+    "This GitHub sign-in expired or was already used. Start again from Studio.",
+  github_failed: "GitHub sign-in failed. Try connecting again.",
+  no_github:
+    "No authorized GitHub repositories. Ask the owner to check the GitHub App installation and project grants.",
+  no_local:
+    "No approved checkout is available. Ask the host to check its local repository settings.",
   denied: "Access denied. Check your source grant.",
   expired: "Your source session ended. Connect again.",
   stale:
@@ -44,6 +52,8 @@ export function ConnectProject() {
     ),
     [refs, setRefs] = useState<Revision[]>([]),
     [projects, setProjects] = useState<Project[]>([]);
+  const [methods, setMethods] = useState<SourceResult["methods"]>();
+  const [approval, setApproval] = useState<string>();
   const [ticket, setTicket] = useState<string>();
   function selected(s: SourceResult) {
     setTicket(s.reviewTicket);
@@ -55,6 +65,7 @@ export function ConnectProject() {
     [expires, expire] = useState(0);
   const seq = useRef(0);
   function clear() {
+    setTicket(undefined);
     setInstance("");
     setRepo("");
     setBranch("");
@@ -64,34 +75,45 @@ export function ConnectProject() {
     show(undefined);
   }
   function reset() {
+    setApproval(undefined);
     clear();
     providers(undefined);
     expire(0);
   }
-  async function run(
-    command: SourceCommand,
-    accept: (data: SourceResult) => void,
+  async function perform(
+    operation: (
+      read: (cmd: SourceCommand) => Promise<SourceResult>,
+    ) => Promise<void>,
   ) {
     const current = ++seq.current;
     setBusy(true);
     setError("");
-    const data: SourceResult = await sourceRequest({ data: command }).catch(
-      () => ({ error: "unavailable" }),
-    );
-    if (current !== seq.current) return;
-    setBusy(false);
-    if (data.error) {
-      show(undefined);
-      if (data.error === "expired" || data.error === "denied") reset();
-      if (data.error !== "expired" || command.action !== "list")
+    try {
+      await operation(async (command) => {
+        const data: SourceResult = await sourceRequest({ data: command });
+        if (current !== seq.current) throw new Error("stale");
+        if (data.error) {
+          if (command.action === "refresh") clear();
+          if (data.error === "expired" || data.error === "denied") reset();
+          if (data.error === "approval_expired") setApproval(undefined);
+          throw new Error(data.error);
+        }
+        if (data.expires) expire(data.expires);
+        return data;
+      });
+    } catch (e) {
+      if (current === seq.current) {
         setError(
-          reasons[data.error] ??
+          (e instanceof Error && reasons[e.message]) ||
             "Source unavailable. Check the connection and try again.",
         );
-      return;
+      }
+    } finally {
+      if (current === seq.current) setBusy(false);
     }
-    if (data.expires) expire(data.expires);
-    accept(data);
+  }
+  function run(command: SourceCommand, accept: (data: SourceResult) => void) {
+    return perform(async (read) => accept(await read(command)));
   }
   function ready(data: SourceResult) {
     providers(data.installations);
@@ -100,9 +122,19 @@ export function ConnectProject() {
     );
   }
   useEffect(() => {
-    void run({ action: "list" }, (d) => {
-      ready(d);
-      void run({ action: "status" }, selected);
+    const url = new URL(window.location.href);
+    const message = url.searchParams.get("connection");
+    if (message)
+      window.history.replaceState(window.history.state, "", url.pathname);
+    void perform(async (read) => {
+      const options = await read({ action: "options" });
+      setMethods(options.methods);
+      if (options.installations) {
+        ready(options);
+        selected(await read({ action: "status" }));
+      }
+      if (message && Object.hasOwn(reasons, message))
+        setError(reasons[message]);
     });
     return () => {
       seq.current++;
@@ -123,6 +155,7 @@ export function ConnectProject() {
   }, [expires]);
   const choices =
     all?.filter((x) => x.provider.local === (mode === "local")) ?? [];
+  const github = githubInstallations(choices);
   const revision = refs.find((r) => r.name === branch);
   const target = {
     instance,
@@ -139,36 +172,87 @@ export function ConnectProject() {
         <h1>Connect project</h1>
         <p>Inspect a Git revision independently of your running harness.</p>
         <section className="panel">
-          {!all ? (
-            <form
-              method="post"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const token = String(
-                  new FormData(e.currentTarget).get("access") ?? "",
-                );
-                e.currentTarget.reset();
-                void run({ action: "login", access: token }, ready);
-              }}
-            >
-              <label>
-                Source access token
-                <TextField
-                  type="password"
-                  name="access"
-                  autoComplete="off"
-                  required
-                />
-              </label>
-              <p>
-                Use the access token from your trusted connector. Keep provider
-                credentials on the host.
-              </p>
-              <Button disabled={busy} type="submit">
-                Connect to source host
-              </Button>
-            </form>
-          ) : (
+          {(!all || !view) && (
+            <>
+              <div className="source-modes">
+                <Button
+                  disabled={busy || !methods?.local}
+                  variant="secondary"
+                  onClick={() =>
+                    void run({ action: "local" }, (data) =>
+                      setApproval(data.approval),
+                    )
+                  }
+                >
+                  <FolderGit2 size={16} />
+                  Open local repository
+                </Button>
+                <Button
+                  disabled={busy || !methods?.github}
+                  onClick={() =>
+                    void run({ action: "github" }, (data) => {
+                      if (data.authorize)
+                        window.location.assign(data.authorize);
+                    })
+                  }
+                >
+                  <GitBranch size={16} />
+                  Connect with GitHub
+                </Button>
+              </div>
+              {methods && !methods.local && (
+                <p>
+                  Local access needs a trusted host with an approved checkout.
+                  Enable the local source connector to continue.
+                </p>
+              )}
+              {methods && !methods.github && (
+                <p>
+                  Ask the Studio host to configure a GitHub App to connect
+                  hosted repositories.
+                </p>
+              )}
+              {approval && (
+                <div className="github-preview">
+                  <strong>Approve this browser on the local host</strong>
+                  <p>
+                    Run this one-time command for your own request within five
+                    minutes. Then choose Continue.
+                  </p>
+                  <code>
+                    {methods?.compose
+                      ? "docker compose exec -T example-gtm-agents-studio-web node /studio/approve-source.mjs"
+                      : "node apps/studio-web/approve-source.mjs"}{" "}
+                    {approval}
+                  </code>
+                  <div className="source-heading">
+                    <Button
+                      disabled={busy}
+                      onClick={() =>
+                        void run({ action: "approve" }, (data) => {
+                          clear();
+                          setApproval(undefined);
+                          ready(data);
+                        })
+                      }
+                    >
+                      Continue
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        setApproval(undefined);
+                        void run({ action: "cancel" }, () => {});
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+          {all && !approval && (
             <>
               <div className="source-heading">
                 <strong>Project source</strong>
@@ -211,32 +295,28 @@ export function ConnectProject() {
                 </>
               ) : (
                 <fieldset disabled={busy}>
-                  <div className="source-modes">
-                    {(["local", "hosted"] as const).map((m) => (
+                  {all.some((i) => i.provider.local) &&
+                    all.some((i) => !i.provider.local) && (
                       <Button
-                        key={m}
-                        variant={mode === m ? "primary" : "secondary"}
-                        aria-pressed={mode === m}
+                        variant="secondary"
                         onClick={() => {
                           clear();
-                          choose(m);
-                          setError("");
+                          choose(mode === "local" ? "hosted" : "local");
                         }}
                       >
-                        {m === "local" ? (
-                          <>
-                            <FolderGit2 size={16} />
-                            Local folder
-                          </>
-                        ) : (
-                          <>
-                            <Server size={16} />
-                            Hosted Git
-                          </>
-                        )}
+                        {mode === "local"
+                          ? "Other approved providers"
+                          : "Local repositories"}
                       </Button>
-                    ))}
-                  </div>
+                    )}
+                  {mode === "hosted" && github.length > 0 && (
+                    <GitHubProjectForm
+                      installations={github}
+                      perform={perform}
+                      open={selected}
+                      clearError={() => setError("")}
+                    />
+                  )}
                   {!choices.length ? (
                     <p>
                       {mode === "local"

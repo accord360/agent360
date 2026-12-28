@@ -1,3 +1,4 @@
+import { SourceHeader } from "./project/SourceHeader";
 import { Button, ConsoleShell, TextField } from "@accord360/ui";
 import {
   Link,
@@ -649,6 +650,12 @@ function useWorkspace() {
             <span className="environment" title={app.application}>
               {app.workspace.environment}
             </span>
+            <SourceHeader
+              key={JSON.stringify([app.server, app.workspace, app.application, rights.viewer, refreshId])}
+              app={app}
+              checkout={rights.checkout}
+              checkoutExpires={rights.checkoutExpires}
+            />
           </div>
         }
         headerActions={

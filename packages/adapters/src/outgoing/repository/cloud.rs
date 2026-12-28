@@ -77,6 +77,8 @@ impl Rest {
     }
 }
 pub struct Hosted {
+    // A single source RPC owns this snapshot of the GitHub App user's inventory.
+    user_repositories: Option<Vec<Repository>>,
     api: Cloud,
     installation: String,
     pub(super) http: Box<dyn Transport>,
@@ -111,8 +113,36 @@ impl Hosted {
         Self {
             api,
             installation,
+            user_repositories: None,
             http: Box::new(http),
         }
+    }
+    /// Restrict this request to exact repository pairs visible through both
+    /// the signed-in user and this installation. The host grant is an upper bound.
+    pub fn restrict_github_user(&mut self, grant: &mut Grant, c: &ExecutionControl) -> Reply<()> {
+        check(
+            self.api == GitHub
+                && !self.installation.is_empty()
+                && self.installation.bytes().all(|b| b.is_ascii_digit()),
+        )?;
+        self.authorize(grant, c)?;
+        let url = format!(
+            "https://api.github.com/user/installations/{}/repositories",
+            self.installation
+        );
+        let items = self.pages(c, &url, "repositories")?;
+        grant.repositories.retain(|repo| {
+            items.iter().any(|item| {
+                item["id"]
+                    .as_u64()
+                    .is_some_and(|n| n.to_string() == repo.id)
+                    && item["full_name"] == repo.locator
+            })
+        });
+        grant.review = false;
+        grant.local_apply = false;
+        self.user_repositories = Some(grant.repositories.clone());
+        Ok(())
     }
     pub(super) fn base(&self, g: &Grant, r: &Repository, c: &ExecutionControl) -> Reply<String> {
         self.authorize(g, c)?;
@@ -218,6 +248,9 @@ impl Provider for Hosted {
     }
     fn lookup(&self, g: &Grant, r: &Repository, c: &ExecutionControl) -> Reply<Repository> {
         let base = self.base(g, r, c)?;
+        if let Some(repos) = &self.user_repositories {
+            return repos.contains(r).then(|| r.clone()).ok_or(Failure::Denied);
+        }
         let same = match self.api {
             GitHub => self
                 .pages(

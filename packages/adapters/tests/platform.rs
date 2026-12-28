@@ -3828,3 +3828,46 @@ fn playground_refuses_stale_pins_code_invalid_output_and_expired_work() {
 
 #[path = "platform/project_server.rs"]
 mod project_server;
+
+#[test]
+#[ignore = "requires AGENT360_TEST_POSTGRES pointing to a disposable test database"]
+fn postgres_studio_confirmation_keeps_catalog_readable() {
+    // Construct and drop the synchronous client outside the HTTP runtime.
+    let store = Arc::new(
+        agent360_storage::PostgresStore::connect_local(
+            &std::env::var("AGENT360_TEST_POSTGRES").unwrap(),
+        )
+        .unwrap(),
+    );
+    let mut c = config(store, Arc::new(Provider::default()));
+    c.runtime.application = format!("proof-{}", telemetry::TraceContext::fresh().trace_id);
+    let app = Arc::new(Application::from_config(c).unwrap());
+    let router = http::router(
+        app.clone(),
+        Arc::new(TestOperator),
+        http::HttpSettings::default(),
+    )
+    .unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut turn = json!({"agent":"sales","thread":"demo","event":"first","text":"hello"});
+            let issue = lab_request(
+                json!({"op":"live","kind":"playground","body":turn}),
+                "Bearer fixture",
+            );
+            let ticket = lab(&router, issue, 200).await;
+            let proof = ticket["proof"].as_str().unwrap();
+            for event in ["changed", "first"] {
+                turn["event"] = json!(event);
+                let mut req = lab_request(turn.clone(), "Bearer fixture");
+                *req.uri_mut() = "/v1/admin/playground".parse().unwrap();
+                req.headers_mut()
+                    .insert("x-studio-confirmation", proof.parse().unwrap());
+                lab(&router, req, 428).await;
+            }
+        });
+    app.snapshot(None).unwrap();
+}

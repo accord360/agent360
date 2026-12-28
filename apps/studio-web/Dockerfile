@@ -10,8 +10,8 @@ FROM node:24-slim
 WORKDIR /studio
 COPY --from=builder /build/apps/studio-web/.output/server ./server
 COPY --from=builder /build/apps/studio-web/.output/public ./public
-COPY apps/studio-web/compose.mjs .
+COPY apps/studio-web/compose.mjs apps/studio-web/approve-source.mjs ./
 COPY --chmod=0555 apps/studio-web/source-proxy.mjs /usr/local/bin/source-proxy
-RUN install -d -m 0700 -o 65532 -g 65532 /studio-ipc
+RUN install -d -m 0700 -o 65532 -g 65532 /studio-ipc /studio/source-approvals
 USER 65532:65532
 CMD ["node", "compose.mjs"]

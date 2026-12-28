@@ -112,3 +112,10 @@ Studio SHALL preserve conversation, focus and accessible operation in both theme
 #### Scenario: Receive updates while reading
 - **WHEN** a user scrolls to an earlier reply while a new response arrives
 - **THEN** the reading position stays stable, progress is announced without reading every token, and a visible action returns to the latest reply
+
+### Requirement: Live confirmations tolerate synchronous storage
+The harness SHALL isolate synchronous catalog reads from asynchronous HTTP workers during proof issuance and verification.
+
+#### Scenario: A PostgreSQL-backed confirmation is checked
+- **WHEN** Studio requests a live confirmation and submits a mismatched request
+- **THEN** the harness rejects execution and subsequent catalog reads succeed

@@ -184,6 +184,16 @@ fn durable_revalidation_switch_and_disconnect() -> Reply<()> {
     drop(h);
     let h = host(&"a".repeat(40))?;
     assert_eq!(h.execute("one", Request::Status, &c)?["ticket"], first);
+    let mut stale = target();
+    stale.commit = ObjectId("b".repeat(40));
+    let attempt = Request::Open {
+        target: stale,
+        project: "coding".into(),
+    };
+    assert_eq!(h.execute("one", attempt, &c), Err(Failure::Stale));
+    let recovered = h.execute("one", Request::Status, &c)?;
+    assert_eq!(recovered["view"], opened["view"]);
+    assert_ne!(recovered["ticket"], first);
     let other = h.execute("one", open("coding"), &c)?;
     let second = other["ticket"].as_str().unwrap();
     assert!(h.recheck("one", first, &c).is_err());
@@ -513,5 +523,53 @@ fn interrupted_refresh_keeps_only_a_revalidatable_pin() -> Reply<()> {
         Err(Failure::Stale)
     );
     std::fs::remove_dir_all(dir).unwrap();
+    Ok(())
+}
+
+#[test]
+fn github_user_inventory_intersects_installation_and_host_grant() -> Reply<()> {
+    struct User;
+    impl Transport for User {
+        fn get(&self, url: &str, _: bool) -> Reply<Response> {
+            assert_eq!(
+                url,
+                "https://api.github.com/user/installations/123/repositories?per_page=100&page=1"
+            );
+            Ok(Response {
+                body: json!({"repositories":[
+                    {"id":42,"full_name":"engineering/mono"},
+                    {"id":43,"full_name":"engineering/renamed"},
+                    {"id":44,"full_name":"engineering/outside"}
+                ]})
+                .to_string()
+                .into_bytes(),
+                continuation: None,
+            })
+        }
+    }
+    let mut g = grant();
+    g.installation = "123".into();
+    g.review = true;
+    g.repositories = vec![
+        Repository {
+            id: "42".into(),
+            locator: "engineering/mono".into(),
+        },
+        Repository {
+            id: "43".into(),
+            locator: "engineering/old".into(),
+        },
+        Repository {
+            id: "45".into(),
+            locator: "engineering/hidden".into(),
+        },
+    ];
+    let c = ExecutionControl::default();
+    let mut p = Hosted::with_transport(Cloud::GitHub, g.installation.clone(), User);
+    p.restrict_github_user(&mut g, &c)?;
+    assert_eq!(g.repositories.len(), 1);
+    assert_eq!(g.repositories[0].id, "42");
+    assert!(!g.review && !g.local_apply);
+    assert_eq!(p.lookup(&g, &g.repositories[0], &c)?, g.repositories[0]);
     Ok(())
 }

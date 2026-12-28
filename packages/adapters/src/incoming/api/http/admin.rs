@@ -436,7 +436,7 @@ async fn test_component<S: RunStore + 'static>(
         return Err(forbidden());
     }
     if !test.key.starts_with("workflow/") {
-        playground::verify_live(&state, &headers, &a, "component-test", json!(test))?;
+        playground::verify_live(&state, &headers, &a, "component-test", json!(test)).await?;
     }
     query(move || {
         if test.input.to_string().len() > 16384 {
@@ -1000,7 +1000,7 @@ async fn playground_action<S: RunStore + 'static>(
     if !a.execute || a.components.is_some() {
         return Err(forbidden());
     }
-    playground::verify_live(&state, &headers, &a, "message-action", json!(action))?;
+    playground::verify_live(&state, &headers, &a, "message-action", json!(action)).await?;
     query(move || {
         state.app.message_action(
             &a.caller,
@@ -1030,7 +1030,7 @@ async fn playground<S: RunStore + 'static>(
             Error("empty playground turn".into()),
         ));
     }
-    playground::verify_live(&state, &headers, &a, "playground", json!(turn))?;
+    playground::verify_live(&state, &headers, &a, "playground", json!(turn)).await?;
     query(move || {
         let result = state.app.dispatch(
             IncomingEvent {
