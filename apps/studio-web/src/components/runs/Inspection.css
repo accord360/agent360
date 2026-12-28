@@ -1,0 +1,194 @@
+.component-runs, .test-library, .case-detail {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inspect-heading, .inspect-actions, .run-filters, .case-card, .execution-key, .loop-tool {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.inspect-heading, .case-card, .loop-tool {
+  justify-content: space-between;
+}
+.inspect-heading h3, .inspect-heading p, .test-library p, .agent-iterations p {
+  margin: 0;
+}
+.component-runs small, .test-library small, .test-library p, .agent-iterations p,
+.agent-iterations .inspect-heading span, .execution-key {
+  font-size: 13px;
+  color: var(--a360-muted);
+}
+.inspect-actions a {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--a360-accent);
+}
+.run-filters > :first-child {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.run-filters > :not(:first-child) {
+  width: auto;
+  max-width: 100%;
+}
+.inspect-table, .case-card, .case-editor, .agent-iterations {
+  border: 1px solid var(--a360-border);
+  border-radius: 12px;
+  background: var(--a360-surface);
+}
+.inspect-table {
+  overflow-x: auto;
+}
+.inspect-table table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+  font-size: 13px;
+  text-align: left;
+}
+.inspect-table th, .inspect-table td {
+  padding: 12px 14px;
+}
+.inspect-table th {
+  color: var(--a360-muted);
+  font-weight: 500;
+}
+.inspect-table th, .inspect-table tr:hover, .inspect-table tr:focus-within {
+  background: var(--a360-muted-surface);
+}
+.inspect-table tbody tr {
+  cursor: pointer;
+  border-top: 1px solid var(--a360-border);
+}
+.inspect-table td button {
+  display: block;
+  max-width: 28ch;
+  font-family: monospace;
+  color: var(--a360-accent);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  cursor: pointer;
+}
+.case-card, .case-editor, .agent-iterations {
+  padding: 16px;
+}
+.case-card[data-selected="true"] {
+  border-color: var(--a360-accent);
+}
+.case-card p {
+  margin-top: 4px;
+}
+.case-editor, .case-editor label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.case-editor {
+  gap: 14px;
+}
+.case-editor :is(textarea, input, select) {
+  width: 100%;
+}
+.case-detail pre {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--a360-muted-surface);
+}
+.case-detail summary {
+  cursor: pointer;
+}
+.execution-key {
+  margin-top: 10px;
+  gap: 16px;
+}
+.execution-key span::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 22px;
+  border-top: 3px solid var(--a360-accent);
+  margin-right: 6px;
+}
+.execution-key span:nth-child(2)::before {
+  border-top: 2px dashed var(--a360-muted);
+}
+.flow-card[data-visit] {
+  border-left: 4px solid var(--a360-accent);
+}
+.flow-card[data-visit] small {
+  text-transform: capitalize;
+}
+.flow-card:is([data-visit="skipped"], [data-visit="not reached"], [data-visit="trigger bypassed"]) {
+  border: 1px dashed var(--a360-muted);
+  color: var(--a360-muted);
+}
+.flow-card[data-visit="completed"] {
+  border-left-color: var(--a360-success);
+}
+.flow-card:is([data-visit="failed"], [data-visit="denied"]) {
+  border-left-color: var(--a360-danger);
+}
+.visit {
+  margin: 14px 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--a360-border);
+}
+.visit > div {
+  margin-bottom: 10px;
+}
+.agent-iterations {
+  margin-top: 12px;
+}
+.agent-iterations ol {
+  list-style: none;
+  margin: 16px 0 0 8px;
+  padding: 0;
+}
+.agent-iterations li {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  padding: 0 0 22px 20px;
+  border-left: 2px solid var(--a360-border);
+}
+.agent-iterations li:last-child {
+  padding-bottom: 0;
+  border-color: transparent;
+}
+.agent-iterations li::before {
+  content: "";
+  position: absolute;
+  background: var(--a360-accent);
+  border-radius: 50%;
+  width: 10px;
+  height: 10px;
+  top: 5px;
+  left: -6px;
+}
+.loop-tool {
+  font-size: 13px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--a360-muted-surface);
+}
+.loop-tool [data-outcome="passed"], .case-card [data-outcome="passed"] {
+  color: var(--a360-success);
+}
+.loop-tool [data-outcome="failed"], .case-card :is([data-outcome="failed"], [data-outcome="error"]) {
+  color: var(--a360-danger);
+}
+@media (max-width: 680px) {
+  .run-filters > :first-child, .case-card > div:first-child {
+    flex-basis: 100%;
+  }
+  .case-card, .agent-iterations {
+    padding: 12px;
+  }
+}

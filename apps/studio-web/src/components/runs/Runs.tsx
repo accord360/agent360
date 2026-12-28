@@ -14,7 +14,7 @@ import "./Runs.css";
 import { RunRelease } from "./RunRelease";
 import { PinnedSettings } from "../source/SettingsComparison";
 import terms from "../../telemetry.json";
-const formatTime = (ms?: number | null) =>
+export const formatTime = (ms?: number | null) =>
   ms == null
     ? "Time unavailable"
     : new Date(ms).toLocaleString(undefined, {
@@ -25,7 +25,7 @@ const formatTime = (ms?: number | null) =>
         second: "2-digit",
         hour12: false,
       });
-const duration = (ms?: number | null) =>
+export const duration = (ms?: number | null) =>
   ms == null
     ? "—"
     : ms < 1
@@ -64,7 +64,7 @@ const hints: Record<string, string> = {
   operation_failed:
     "Review the failed attempt and recorded events for this run.",
 };
-function Status({ run }: { run: Run }) {
+export function Status({ run }: { run: Run }) {
   return (
     <span className="run-badges">
       <span data-state={run.status}>{stage(run.status)}</span>

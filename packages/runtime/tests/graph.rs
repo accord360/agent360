@@ -106,6 +106,11 @@ fn parallel_join_is_named_and_completed_outputs_are_not_replayed() {
     .unwrap();
     assert_eq!(first.status, RunStatus::Succeeded);
     assert_eq!(first.output, Some(json!("slow:fast")));
+    assert_eq!(g.boundaries().exits, ["join"]);
+    let flow = first.execution_flow();
+    assert_eq!(flow["graph"]["boundaries"]["entry"], "fork");
+    assert_eq!(flow["graph"]["boundaries"]["exits"], json!(["join"]));
+    assert_eq!(flow["exit"], "join");
     for change in 0..3 {
         let mut incompatible = g.clone();
         match change {
@@ -229,6 +234,8 @@ fn approval_reopens_sqlite_and_trace_continues_without_replaying_steps() {
         .unwrap()
     };
     assert_eq!(paused.status, RunStatus::WaitingForApproval);
+    assert!(paused.started_ms.is_some());
+    assert!(paused.ended_ms.is_none());
     assert_eq!(effects.load(Ordering::SeqCst), 0);
     let approval_step = paused
         .steps
@@ -288,6 +295,8 @@ fn approval_reopens_sqlite_and_trace_continues_without_replaying_steps() {
     )
     .unwrap();
     assert_eq!(done.status, RunStatus::Succeeded);
+    assert_eq!(done.started_ms, paused.started_ms);
+    assert!(done.ended_ms.is_some());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(effects.load(Ordering::SeqCst), 1);
     let signals = sink.0.lock().unwrap();
@@ -474,7 +483,7 @@ fn queued_deadline_survives_restart_and_prevents_approval_or_work() {
     let store = MemoryRunStore::default();
     let mut invocation = context();
     invocation.deadline_unix_ms = Some(agent360_core::unix_time_ms().saturating_sub(1));
-    enqueue_graph(
+    let queued = enqueue_graph(
         &g,
         &store,
         "release",
@@ -483,6 +492,7 @@ fn queued_deadline_survives_restart_and_prevents_approval_or_work() {
         invocation.clone(),
     )
     .unwrap();
+    assert!(queued.started_ms.is_none() && queued.ended_ms.is_none());
     // Mimic a new process with no live handle and an attempted deadline extension.
     invocation.deadline_unix_ms = Some(agent360_core::unix_time_ms() + 60_000);
     let run = run_graph(
@@ -496,6 +506,8 @@ fn queued_deadline_survives_restart_and_prevents_approval_or_work() {
     )
     .unwrap();
     assert_eq!(run.status, RunStatus::Cancelled);
+    assert!(run.ended_ms.is_some());
+    assert!(run.execution_flow()["exit"].is_null());
     assert_eq!(
         run.stop_reason,
         Some(agent360_core::StopReason::DeadlineExceeded)

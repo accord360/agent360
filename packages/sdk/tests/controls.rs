@@ -27,6 +27,58 @@ fn end(id: &'static str) -> Node {
 fn graph(nodes: impl IntoIterator<Item = Node>) -> Result<Graph> {
     WorkflowBuilder::new("flow").steps(nodes).build()
 }
+#[test]
+fn prebuilt_boundaries_preserve_the_typed_plan_and_step_budget() -> Result<()> {
+    let length = || map("length", |value: String| Ok(value.len()));
+    let flow = WorkflowBuilder::new("length")
+        .max_steps(1)
+        .start(builtins::START)
+        .then(length())
+        .end(builtins::END)?;
+    let original = WorkflowBuilder::new("length")
+        .max_steps(1)
+        .then(length())
+        .build()?;
+    let boundary = flow.boundaries();
+    assert_eq!(boundary.start.name, "START");
+    assert_eq!(boundary.end.name, "END");
+    assert_eq!(boundary.entry.as_deref(), Some("length"));
+    assert_eq!(boundary.exits, ["length"]);
+    assert_eq!(flow.nodes.len(), 1);
+    assert_eq!(flow.compile()?, original.compile()?);
+    assert_eq!(flow.compile()?.boundaries(), Some(boundary));
+    for id in [START_ID, END_ID] {
+        assert!(builtins::CATALOG.contains(&("step", id)));
+    }
+    Ok(())
+}
+
+#[test]
+fn outer_exits_do_not_collide_with_step_names_or_reveal_hidden_targets() -> Result<()> {
+    let flow = graph([
+        task(
+            "choose",
+            Transition::Route {
+                allowed: vec![START_ID.into(), END_ID.into()],
+                select: Arc::new(|_| Ok(Some(END_ID.into()))),
+            },
+            Ok,
+        ),
+        end(START_ID),
+        end(END_ID),
+        end("detached"),
+    ])?;
+    let bounds = flow.boundaries();
+    assert_eq!(bounds.exits, [END_ID, START_ID]);
+    assert!(!flow.nodes.contains_key(&bounds.start.id));
+    assert!(!flow.nodes.contains_key(&bounds.end.id));
+    assert_eq!(flow.compile()?.boundaries(), Some(bounds.clone()));
+    let visible = bounds.visible(|id| id == END_ID);
+    assert!(visible.entry.is_none());
+    assert_eq!(visible.exits, [END_ID]);
+    Ok(())
+}
+
 fn owner() -> VerifiedCaller {
     VerifiedCaller::new("owner").unwrap()
 }

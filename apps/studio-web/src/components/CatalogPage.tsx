@@ -1,3 +1,5 @@
+import { NewComponent } from "./NewComponent";
+import { CreateRust } from "./source/CreateRust";
 import { RuntimeSchedules } from "./workflows/RuntimeSchedules";
 import {
   Button,
@@ -11,21 +13,17 @@ import {
   ChevronRight,
   FileText,
   GitCompare,
-  History,
-  MessageSquare,
-  Network,
+  Plus,
   Radio,
-  SlidersHorizontal,
   Wrench,
-  Workflow,
 } from "lucide-react";
 import { Link,useSearch } from "@tanstack/react-router";
 import { AuthoringContext,RetiredWorkflow } from "./composition/AuthoringContext";
 import { api } from "../api";
-import { sections, workflowViews } from "../navigation";
+import { detailTabs, sections } from "../navigation";
+import { title as surfaceTitle } from "../triggeredWorkflows";
 import { Playground } from "./agents/Playground";
-import { AgentChat } from "./agents/AgentChat";
-import { modelLabel } from "./agents/ModelSelector";
+
 import { WorkspaceAccess } from "./composition/WorkspaceAccess";
 import { AgentModel } from "./agents/AgentSettings";
 import { AgentTools } from "./agents/AgentTools";
@@ -35,6 +33,9 @@ import { Instructions } from "./agents/Instructions";
 import { Collection, KindIcon, friendlyName, label } from "./Collection";
 import { RegisteredSettings } from "./RegisteredSettings";
 import { ComponentTest } from "./shared/ComponentTest";
+import { AutomatedTests } from "./shared/AutomatedTests";
+import { ComponentRuns } from "./runs/ComponentRuns";
+import { testScope } from "../evaluations";
 import { SchemaField } from "./shared/SchemaField";
 import { LocalEditor, Repository, SourcePicker } from "./source/LocalEditor";
 import { SettingsComparison } from "./source/SettingsComparison";
@@ -97,6 +98,7 @@ export function CatalogPage() {
     builtin,
     items,
     navigate,
+    library,
     selectedGroup,
     preference,
     canEdit,
@@ -141,33 +143,34 @@ export function CatalogPage() {
   const mappedPrompt = !!(
     promptKey && rights.checkout?.paths[promptKey]?.length
   );
+  const workflowPage =
+    sections[group] === "/triggered-workflows" || sections[group] === "/workflows";
+  const scope = testScope(app, rights.viewer);
+  const inspectionKey = JSON.stringify([scope, selected, detail?.generation, c?.id]);
+  const toolCount = c?.references.filter((key) => key.startsWith("agent-tool/")).length ?? 0;
+  const enabledSurfaces = detail?.destinations
+    ?.filter((row) => row.attached && row.enabled)
+    .map((row) => surfaceTitle(row.name));
   const linkedSource = sourceKeys.some(
     (k) => rights.checkout?.paths[k]?.length,
   );
   return (
-    <div
-      className={
-        selected && tab === "Chat" ? "workbench chatting" : "workbench"
-      }
-    >
-      {!selected &&
-        workflowViews.some((view) => view.path === sections[group]) && (
-          <nav aria-label="Workflow library" className="workflow-library">
-            {workflowViews.map((view) => (
-              <Link
-                key={view.path}
-                to={view.path}
-                search={{}}
-                aria-current={
-                  sections[group] === view.path ? "page" : undefined
-                }
-              >
-                {view.title}
-              </Link>
-            ))}
-          </nav>
-        )}
-      <div className="section-title">
+    <div className="workbench">
+      {!selected && library && (
+        <nav aria-label={library.label} className="catalog-library">
+          {library.views.map((view) => (
+            <Link
+              key={view.path}
+              to={view.path}
+              search={{}}
+              aria-current={sections[group] === view.path ? "page" : undefined}
+            >
+              {view.title}
+            </Link>
+          ))}
+        </nav>
+      )}
+      <div className={selected ? "section-title" : "section-title catalog-title"}>
         {selected ? (
           <Button
             variant="ghost"
@@ -177,7 +180,57 @@ export function CatalogPage() {
             Back to {selectedGroup.title}
           </Button>
         ) : (
-          <h1>{selectedGroup.title}</h1>
+          <>
+            <h1>{selectedGroup.title}</h1>
+            {workflowPage && (
+              <RuntimeSchedules
+                key={JSON.stringify([
+                  app.server, app.workspace, app.application, app.release, rights.viewer,
+                ])}
+              />
+            )}
+            {rights.edit && (
+              <NewComponent
+                key={preference}
+                title={selectedGroup.title}
+                items={components}
+                preference={preference}
+                query={search}
+              />
+            )}
+            {sections[group] === "/triggers" &&
+              rights.checkout?.writable &&
+              rights.checkout.paths["registration/triggers"] && (
+                <Button
+                  onClick={() =>
+                    void go({
+                      to: "/components",
+                      search: {
+                        kind: "trigger",
+                        component: "registration/triggers",
+                      },
+                    })
+                  }
+                >
+                  <Plus size={16} />
+                  New trigger
+                </Button>
+              )}
+            {(sections[group] === "/agents" || workflowPage) &&
+              rights.full_catalog &&
+              (rights.edit || rights.source_author) &&
+              app.sources && (
+                <CreateRust
+                  components={components}
+                  key={JSON.stringify([
+                    preference, app.generation, rights.checkout?.identity,
+                  ])}
+                  app={app}
+                  rights={rights}
+                  kind={workflowPage ? "route" : "agent"}
+                />
+              )}
+          </>
         )}
       </div>
       {selected && tab === "Source" && (
@@ -189,7 +242,6 @@ export function CatalogPage() {
       )}
       {error && <div role="alert">{error}</div>}
       {notice && <p role="status">{notice}</p>}
-      {!selected && selectedGroup.title === "Workflows" && <RuntimeSchedules key={JSON.stringify([app.server,app.workspace,app.application,app.release,rights.viewer])} />}
       <div>
         {!selected ? (
           <Collection
@@ -199,21 +251,6 @@ export function CatalogPage() {
                 : undefined
             }
             catalog={components}
-            createTrigger={
-              selectedGroup.title === "Triggers" &&
-              rights.checkout?.writable &&
-              rights.checkout.paths["registration/triggers"]
-                ? () =>
-                    void go({
-                      to: "/components",
-                      search: {
-                        kind: "trigger",
-                        component: "registration/triggers",
-                      },
-                    })
-                : undefined
-            }
-            allowed={rights.edit}
             key={preference}
             preference={preference}
             title={selectedGroup.title}
@@ -283,63 +320,45 @@ export function CatalogPage() {
                 </span>
               )}
             </header>
-            <div className="tabs">
-              {(binding
-                ? ["Settings", "Graph", "Access"]
-                : c.kind === "trigger"
-                  ? ["Settings"]
-                  : [
-                      "Settings",
-                      ...(c.kind === "workflow" ? ["Graph", "Access"] : []),
-                      "Test",
-                      ...(c.kind === "agent" &&
-                      c.config.internal !== true &&
-                      rights.execute
-                        ? ["Playground", "Chat"]
-                        : []),
-                      ...(prompt ? ["Instructions"] : []),
-                      ...(c.kind === "agent" ? ["Tools", "Surfaces"] : []),
-                      "Versions",
-                      "References",
-                      ...(rights.source_sync || linkedSource ? ["Source"] : []),
-                    ]
-              ).map((t) => (
+            <nav className="tabs detail-tabs" aria-label="Component details">
+              {detailTabs(binding ? "route" : c.kind, {
+                instructions: !!prompt,
+                playground: c.config.internal !== true && rights.execute,
+                source: rights.source_sync || linkedSource,
+              }).map((t) => (
                 <RegistryButton
                   variant="ghost"
                   aria-pressed={tab === t}
                   key={t}
-                  onClick={() => {
-                    visitTab(t);
-                  }}
+                  onClick={() => visitTab(t)}
                 >
-                  {t === "Instructions" && <FileText size={14} />}
-                  {t === "Graph" && <Workflow size={14} />}
-                  {t === "Versions" && <History size={14} />}
-                  {t === "Settings" && <SlidersHorizontal size={14} />}
-                  {t === "Chat" && <MessageSquare size={14} />}
-                  {t === "Tools" && <Wrench size={14} />}
-                  {t === "Surfaces" && <Radio size={14} />}
-                  {t === "References" && <Network size={14} />}
-                  {t === "Chat"
-                    ? "Live chat"
-                    : t==="Surfaces"?"Channels":t === "References"
-                      ? "Where used"
-                      : t}
+                  {t === "References" ? "Where used" : t}
                 </RegistryButton>
               ))}
-            </div>
-            {c.kind === "agent" &&
-              c.config.internal !== true &&
-              rights.execute && (
-                <AgentChat
-                  key={selected}
-                  agent={c.id}
-                  model={detail.model && modelLabel(detail.model,detail.profiles)}
-                  displayName={displayName}
-                  enabled={!!rights.live_confirmation}
-                  visible={tab === "Chat"}
-                />
-              )}
+            </nav>
+            {c.kind === "agent" && tab === "Settings" && (
+              <div className="agent-setup" role="group" aria-label="Configure agent">
+                {prompt && (
+                  <Button variant="ghost" onClick={() => visitTab("Instructions")}>
+                    <FileText size={17} />
+                    <span>Instructions<small>{prompt.component.config.text ? "View system prompt" : "Set up instructions"}</small></span>
+                    <ChevronRight size={15} />
+                  </Button>
+                )}
+                <Button variant="ghost" onClick={() => visitTab("Tools")}>
+                  <Wrench size={17} />
+                  <span>Tools<small>{toolCount} {toolCount === 1 ? "assignment" : "assignments"}</small></span>
+                  <ChevronRight size={15} />
+                </Button>
+                <Button variant="ghost" onClick={() => visitTab("Surfaces")}>
+                  <Radio size={17} />
+                  <span>Surfaces<small>{c.config.internal ? "Internal only" :
+                    enabledSurfaces?.join(", ") || "No active surfaces"}</small></span>
+                  <ChevronRight size={15} />
+                </Button>
+              </div>
+            )}
+
             {rights.linked &&
               rights.checkout?.writers &&
               ["Tools", "Surfaces", "Settings", "Versions"].includes(tab) && (
@@ -373,8 +392,18 @@ export function CatalogPage() {
                     )}
                 </div>
               )}
-            {((c.kind === "agent" && tab === "Settings") || (c.kind === "workflow" && tab === "Graph") || c.kind === "step") && <WorkspaceAccess app={app} rights={rights} selected={selected}/>}
-            <AuthoringContext selected={selected} detail={detail} items={components} app={app} rights={rights} tab={tab}/>
+            {((c.kind === "workflow" && tab === "Graph") ||
+              c.kind === "step") && (
+              <WorkspaceAccess
+                app={app}
+                rights={rights}
+                selected={binding?.destination ?? selected}
+                hideEmpty={tab === "Graph"}
+              />
+            )}
+            {tab !== "Tests" && tab !== "Runs" && !(c.kind === "agent" && tab === "Settings") && (
+              <AuthoringContext selected={selected} detail={detail} items={components} app={app} rights={rights} tab={tab}/>
+            )}
             {tab === "Settings" && detail.reviewed && (
               <SettingsComparison detail={detail} />
             )}
@@ -402,6 +431,7 @@ export function CatalogPage() {
             )}
             {c.kind === "agent" && tab === "Surfaces" && (
               <AgentSurfaces
+                sources={app.sources}
                 key={selected + ":" + detail.generation}
                 detail={detail}
                 rights={rights}
@@ -409,7 +439,7 @@ export function CatalogPage() {
                 environment={app.workspace.environment}
                 published={async () => {
                   await refresh();
-                  setNotice("Channel published.");
+                  setNotice("Surface published.");
                 }}
               />
             )}
@@ -421,6 +451,15 @@ export function CatalogPage() {
                 refresh={refresh}
                 open={(k) => navigate(category(k), k)}
               />
+            )}
+            {tab === "Runs" && (rights.traces ?
+              <ComponentRuns key={inspectionKey} detail={detail} scope={selected} /> :
+              <p role="status">Trace access is required to view runs.</p>
+            )}
+            {tab === "Tests" && (rights.execute && rights.viewer ?
+              <AutomatedTests key={inspectionKey} scope={scope} selected={selected}
+                detail={detail} rights={rights} /> :
+              <p role="status">A signed-in viewer with execute access is required to run tests.</p>
             )}
             {tab === "Test" && (
               <ComponentTest
@@ -475,6 +514,16 @@ export function CatalogPage() {
               (tab === "Settings" || (editingPrompt && !mappedPrompt)) &&
               editor && (
                 <>
+                  {!editingPrompt && c.kind === "agent" && (
+                    <div className="agent-general">
+                      <h3>General settings</h3>
+                      {canEdit && !editing && (
+                        <Button variant="secondary" disabled={busy} onClick={() => setEditing(true)}>
+                          Edit settings
+                        </Button>
+                      )}
+                    </div>
+                  )}
                   {!editingPrompt && c.kind === "agent" && detail.model && (
                     <AgentModel
                       key={selected + ":" + detail.generation}
@@ -507,7 +556,7 @@ export function CatalogPage() {
                         step sharing this version.
                       </p>
                     ))}
-                  {!editingPrompt && canEdit && !editing && (
+                  {!editingPrompt && c.kind !== "agent" && canEdit && !editing && (
                     <Button
                       variant="secondary"
                       onClick={() => setEditing(true)}
@@ -771,6 +820,12 @@ export function CatalogPage() {
                   )}
                 </>
               )}
+            {tab === "Settings" && c.kind === "agent" && (
+              <>
+                <AuthoringContext selected={selected} detail={detail} items={components} app={app} rights={rights} tab={tab}/>
+                <WorkspaceAccess app={app} rights={rights} selected={selected} hideEmpty />
+              </>
+            )}
             {tab === "Versions" && c.kind === "agent" && (
               <AgentVersions
                 key={selected + ":" + detail.generation}

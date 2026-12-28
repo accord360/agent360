@@ -8,7 +8,11 @@ pub(crate) fn examples() -> std::collections::BTreeMap<String, serde_json::Value
             "workflow/lead-audit",
             serde_json::json!([{"company":"Demo","seats":12},{"seats":0}]),
         ),
-        ("agent/gtm", serde_json::json!("What can you help with?")),
+        ("agent/gtm", serde_json::json!("Our Rust team has to restart failed workflows from scratch. How would we pilot Agent360?")),
+        (
+            "tool/plan_agent360_pilot",
+            serde_json::json!({"goal":"recover_workflow","rust_readiness":"available"}),
+        ),
         ("agent/hr", serde_json::json!("How do I request leave?")),
         (
             "workflow/demo-follow-up",

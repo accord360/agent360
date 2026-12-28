@@ -51,7 +51,35 @@ impl TurnInput {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Diagnostic metadata only. Never include prompts, provider output or tool payloads.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AgentLoopRecord {
+    pub agent: String,
+    pub finish: TurnFinishReason,
+    pub iterations: Vec<ModelIteration>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ModelIteration {
+    pub model: String,
+    pub attempts: usize,
+    pub replayed: bool,
+    pub cached: bool,
+    pub responded: bool,
+    pub model_ms: u64,
+    pub requested: usize,
+    pub tools: Vec<ToolActivity>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ToolActivity {
+    pub name: String,
+    pub succeeded: bool,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnFinishReason {
     Completed,
     BudgetExhausted,

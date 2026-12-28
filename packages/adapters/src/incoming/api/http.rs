@@ -1270,11 +1270,11 @@ async fn accept_slack_event<S: RunStore + 'static>(
                 return Ok(json!({"ok":true,"ignored":true}));
             }
             crate::observability::spawn_blocking(move || {
+                use crate::slack::SlackAdmission;
                 let user = envelope
                     .event
                     .user
                     .ok_or_else(|| Error("Slack user missing".into()))?;
-                let caller = app.resolve_surface_user(&surface, &envelope.team_id, &user)?;
                 let thread = envelope
                     .event
                     .thread_ts
@@ -1311,9 +1311,25 @@ async fn accept_slack_event<S: RunStore + 'static>(
                     agent,
                     content: incoming.payload.clone(),
                 };
-                delivery.claim_event(&message)?;
+                // The transport and installation were verified above. A matching DM
+                // can reach this point even when the sender has no application link.
+                delivery.observe_admission(&message, SlackAdmission::VerifyingMember);
+                let caller = app
+                    .resolve_surface_user(&surface, &message.team, &message.external_user)
+                    .inspect_err(|error| {
+                        let stage = match telemetry::Reason::from_error(error) {
+                            telemetry::Reason::IdentityNotLinked => SlackAdmission::Unlinked,
+                            _ => SlackAdmission::IdentityUnavailable,
+                        };
+                        delivery.observe_admission(&message, stage);
+                    })?;
                 let trace_header = trace.as_ref().map(telemetry::TraceContext::header);
-                let accepted = app.enqueue_event(incoming, &caller, trace_header.as_deref())?;
+                let accepted = delivery
+                    .claim_event(&message)
+                    .and_then(|()| app.enqueue_event(incoming, &caller, trace_header.as_deref()))
+                    .inspect_err(|_| {
+                        delivery.observe_admission(&message, SlackAdmission::Rejected)
+                    })?;
                 let work = crate::slack::SlackWork {
                     run_id: accepted.run.id.clone(),
                     surface,
@@ -1329,8 +1345,11 @@ async fn accept_slack_event<S: RunStore + 'static>(
                 let mut queue = queue;
                 let durable = {
                     let _scope = queue.enter_context();
-                    delivery.record_work(work.clone())?
+                    delivery.record_work(work.clone()).inspect_err(|_| {
+                        delivery.observe_admission(&work.message, SlackAdmission::QueueUnavailable);
+                    })?
                 };
+                delivery.observe_admission(&work.message, SlackAdmission::Accepted);
                 queue.outcome(if durable {
                     telemetry::QUEUED
                 } else {
@@ -1471,6 +1490,8 @@ pub struct ApiConfig {
     pub(crate) server: Option<server::ServerSettings>,
     #[cfg(unix)]
     pub(crate) private_studio: Option<(std::path::PathBuf, Arc<dyn IdentityVerifier>)>,
+    #[cfg(unix)]
+    pub(crate) surface_slots: crate::incoming::api::surface_store::Slots,
     pub listen: std::net::SocketAddr,
     pub identity: Arc<dyn IdentityVerifier>,
     pub http: HttpSettings,
@@ -1485,6 +1506,8 @@ impl ApiConfig {
             identity,
             #[cfg(unix)]
             private_studio: None,
+            #[cfg(unix)]
+            surface_slots: Default::default(),
             server: None,
             http: HttpSettings::default(),
             slack_connections: None,
@@ -1624,6 +1647,7 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
                 .map_err(|_| Error("cannot protect Studio socket".into()))?;
             let routes: Router = admin::routes::<S>()
+                .layer(axum::Extension(Arc::new(self.surface_slots)))
                 .layer(axum::middleware::from_fn(observe_request))
                 .layer(DefaultBodyLimit::max(constants::MAX_HTTP_BODY))
                 .with_state(HttpState {
@@ -1631,7 +1655,10 @@ impl<S: RunStore + 'static> agent360_application::ApiAdapter<Application<'static
                     app: app.clone(),
                     identity,
                     settings: self.http.clone(),
-                    slack_connections: Arc::default(),
+                    slack_connections: Arc::new(ResolvedSlackConnections {
+                        entries: resolved.entries.clone(),
+                        ..Default::default()
+                    }),
                 });
             Some((listener, routes))
         } else {
@@ -2057,6 +2084,7 @@ mod tests {
         )
         .unwrap();
         let connection = |surface: &str, ingress| ResolvedSlackConnection {
+            probe: None,
             surface: surface.into(),
             manifest: None,
             ingress: Some(ingress),

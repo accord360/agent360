@@ -2,16 +2,21 @@ import { useEffect, useState } from "react";
 import { api, type Detail, type Rights } from "../../api";
 import type { Step } from "./WorkflowView";
 import { StepTest } from "./StepTest";
+import { title } from "../../triggeredWorkflows";
 import { AgentModel } from "../agents/AgentSettings";
 import { Button } from "@accord360/ui";
 
 export function WorkflowInspector({
   step,
+  loop,
+  children,
   open,
   rights,
   refresh,
 }: {
   step: Step;
+  loop: boolean;
+  children: React.ReactNode;
   open: (key: string) => void;
   rights: Rights;
   refresh: () => Promise<void>;
@@ -47,8 +52,12 @@ export function WorkflowInspector({
   }, [step.key]);
   return (
     <>
-      <h3>Workflow step</h3>
-      <h2>{step.id}</h2>
+      <h3>{loop ? "Loop decision" : "Workflow step"}</h3>
+      <h2 title={step.id}>{title(step.id)}</h2>
+      {loop && step.repeat_limit != null && (
+        <p>Up to {step.repeat_limit} iterations. The condition is checked after each pass.</p>
+      )}
+      {children}
       {step.iteration && (
         <>
           <h3>For Each</h3>

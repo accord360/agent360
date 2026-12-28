@@ -124,7 +124,7 @@ the root input, transitions and final output. Specify the effect and use
 stable names for persisted steps. Use explicit nodes for branching and joins.
 
 ```rust
-use agent360_sdk::{Effect, Graph, Result, WorkflowBuilder, step};
+use agent360_sdk::{Effect, Graph, Result, WorkflowBuilder, builtins, step};
 
 #[step]
 fn length(text: String) -> Result<usize> { Ok(text.len()) }
@@ -134,11 +134,23 @@ fn describe(size: usize) -> Result<String> { Ok(size.to_string()) }
 
 fn measure() -> Result<Graph> {
     WorkflowBuilder::new("measure")
+        .start(builtins::START)
         .then(length::step(Effect::Pure))
         .then(describe::step(Effect::Pure))
-        .build()
+        .end(builtins::END)
 }
 ```
+
+`builtins::START` and `builtins::END` are prebuilt structural steps. START
+passes the workflow input to the first typed step. END returns the selected
+terminal step's output. Neither consumes a step, runs a handler or adds a retry.
+In a `project!` block, select each once with `step(builtins::START);` and
+`step(builtins::END);` to register them in the project.
+
+Use `graph.boundaries()` to inspect the entry and outer exits or
+`graph.compile()?.boundaries()` to read them from a saved plan. Existing
+`.then(…).build()` chains and explicit graphs expose the same boundaries.
+Parallel branches finish at their join before the workflow can reach END.
 
 Use `MessageAgent::new(registration).surface(binding)` to select inbound
 channels. Pass it and the graph to `ApplicationBuilder::on_message`. A host
@@ -703,14 +715,16 @@ for a branch the current input would skip.
 
 | Selection | Workflow method | GTM example |
 | --- | --- | --- |
-| `CONDITIONAL` | `.conditional(ctx, predicate, yes, no)` | Discount Review asks for approval only over 10%. Both paths return the same type. |
+| `CONDITIONAL` | `.conditional_paths(ctx, predicate, yes, no)?.end(builtins::END)` | Discount Review asks for approval only over 10%. Both paths return the same type. |
 | `PARALLEL` and `COLLECT` | `.parallel(ctx, branches, join, reduce)` | Demo Follow Up combines Agenda and Discovery in declaration order. Missing results fail the join. |
 | `FOR_EACH` | `.for_each`, `.for_each_collect_errors`, or `.range` | Lead Audit processes at most 64 rows with concurrency three. The error-collecting variant preserves each input index. |
 | `ITERATE` | `.iterate(ctx, guard, limit, predicate, body, finish)` | Capacity Plan checks the seed, estimates days one through five and totals 18 slots. A true predicate after the bound fails. |
 
 Use `map("step-name", function)` for pure local computations. Give effects
 an explicit placement and review policy. A branch can be a single typed
-step or a `Branch::from(step).then(next)` chain. For Each accepts empty
+step or a `Branch::from(step).then(next)` chain. Both branches share one
+`END`. The existing `.conditional(ctx, predicate, yes, no)` shorthand builds
+the same graph with an implicit end. For Each accepts empty
 lists and checks the item ceiling before starting a window. Lead Audit adds
 its own nonempty input rule. Both the control limit and the enclosing graph
 budget apply. On resume the executor reads each recorded decision and

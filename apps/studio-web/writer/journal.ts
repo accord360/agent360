@@ -5,6 +5,7 @@ import {
   fchmodSync,
   readFileSync,
   linkSync,
+  mkdirSync,
   openSync,
   renameSync,
   unlinkSync,
@@ -106,6 +107,20 @@ export function replaceFiles(
       backup: suffix + ".old",
     };
   });
+  // Git omits the empty triggers directory in a new SDK project. Only
+  // materialize this known directory on confirmed apply, never on preview.
+  if (
+    entries.some(
+      (e) =>
+        e.before === null &&
+        /^src\/agent360_src\/triggers\/[a-z][a-z0-9_]*\.rs$/.test(e.file),
+    )
+  ) {
+    const parent = resolve(base, "src/agent360_src");
+    const triggers = resolve(parent, "triggers");
+    check(realpathSync.native(parent) === parent);
+    if (!exists(triggers)) mkdirSync(triggers);
+  }
   db.prepare("INSERT INTO recovery VALUES(1,?,?,0)").run(
     scope,
     JSON.stringify(entries),

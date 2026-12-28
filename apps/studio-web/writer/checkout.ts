@@ -1,3 +1,10 @@
+import {
+  creationInventory,
+  entry,
+  generate,
+  wire,
+  type Creation,
+} from "../src/api/creation.ts";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
@@ -5,7 +12,7 @@ import { dirname, resolve } from "node:path";
 import { readManifest } from "../src/api/project-bindings.server.ts";
 import type { Checkout, SourceFile, Sources } from "../src/api/checkout.ts";
 
-export type Role = "prompt" | "author" | "reviewer" | "operator";
+export type Role = "prompt" | "creator" | "author" | "reviewer" | "operator";
 export type Binding = {
   root: string;
   directory: string;
@@ -114,7 +121,7 @@ export function select(bindings: Binding[], c: Caller) {
 export function grants(role: Role, author: boolean) {
   return {
     read: role !== "operator",
-    prompt: author && (role === "prompt" || role === "author"),
+    prompt: author && (role === "prompt" || role === "creator" || role === "author"),
     code: author && role === "author",
     submit: false,
     review: false,
@@ -275,7 +282,8 @@ export function inspect(b: Binding, c: Caller) {
     if (file.endsWith(".md") && !isPrompt(file, keys)) continue;
     if (keys.some((k) => k.startsWith("prompt/")) && !isPrompt(file, keys))
       continue;
-    if (b.role === "prompt" && !isPrompt(file, keys)) continue;
+    if ((b.role === "prompt" || b.role === "creator") && !isPrompt(file, keys))
+      continue;
     mapped.set(prefix + file, keys);
     for (const key of keys) {
       if (descriptors && descriptors[key].files[0].path !== file) continue;
@@ -437,6 +445,7 @@ export function inspect(b: Binding, c: Caller) {
     Object.keys(paths).sort(),
     c.sources,
   ]);
+  const owner = "application/" + c.application;
   const context: Checkout = {
     repository,
     directory,
@@ -448,7 +457,32 @@ export function inspect(b: Binding, c: Caller) {
     paths,
     ...(descriptors ? { writers, blocked, pairs } : {}),
     writable: rights.prompt && branch === target,
+    createRust: !!(
+      (rights.code || (c.author && b.role === "creator")) &&
+      descriptors &&
+      branch === target &&
+      descriptors[owner]?.files[0]?.path === entry &&
+      owners.get(entry)?.includes(owner) &&
+      Object.keys(descriptors).every((k) => available.has(k)) &&
+      !descriptors["registration/triggers"]
+    ),
   };
+  function sourceFile(file: string, keys: string[]): SourceFile {
+    const path = prefix + file;
+    for (
+      let dir = dirname(resolve(root, path));
+      dir !== root;
+      dir = dirname(dir)
+    ) {
+      check(!lstatSync(dir + "/.git", { throwIfNoEntry: false }));
+    }
+    return {
+      id: hash([path, keys]),
+      path,
+      owners: keys,
+      text: read(base, file),
+    };
+  }
   const files = (key: string): SourceFile[] => {
     check(Object.hasOwn(paths, key));
     check(
@@ -459,19 +493,7 @@ export function inspect(b: Binding, c: Caller) {
       const keys = mapped.get(path)!;
       const file = path.slice(prefix.length);
       check(rights.code || isPrompt(file, keys) || b.role === "reviewer");
-      for (
-        let dir = dirname(resolve(root, path));
-        dir !== root;
-        dir = dirname(dir)
-      ) {
-        check(!lstatSync(dir + "/.git", { throwIfNoEntry: false }));
-      }
-      return {
-        id: hash([path, keys]),
-        path,
-        owners: keys,
-        text: read(base, file),
-      };
+      return sourceFile(file, keys);
     });
   };
   function newTrigger(id: string): SourceFile {
@@ -501,8 +523,57 @@ export function inspect(b: Binding, c: Caller) {
       owners: ["trigger/" + id, "registration/triggers"],
     };
   }
+  // A creation request can only add generated modules and insert selections.
+  // The protected route destination editor and arbitrary source patches never
+  // receive permission to edit project.rs via this capability.
+  function creation(input: Creation) {
+    check(context.createRust && descriptors);
+    // The creator can review this one registration diff without exposing
+    // project.rs to the ordinary open, save or patch endpoints.
+    const project = sourceFile(entry, owners.get(entry)!);
+    check(
+      project?.text &&
+        createHash("sha256").update(project.text).digest("hex") ===
+          descriptors[owner].files[0].digest,
+      409,
+    );
+    const inventory = creationInventory(descriptors);
+    let plan, after;
+    try {
+      plan = generate(input, inventory);
+      after = wire(project.text, plan);
+    } catch {
+      throw new Rejected(422);
+    }
+    const targets = [project];
+    const edits = [{ id: project.id, next: after }];
+    for (const [file, next] of Object.entries(plan.modules)) {
+      approved(file);
+      const path = prefix + file;
+      check(!declared.has(path) && !run("ls-files", "--", path), 409);
+      for (
+        let dir = dirname(resolve(base, file));
+        dir !== base;
+        dir = dirname(dir)
+      ) {
+        check(!lstatSync(dir + "/.git", { throwIfNoEntry: false }));
+      }
+      const parent = dirname(resolve(base, file));
+      // A starter checkout may have no triggers directory yet.
+      if (
+        parent !== resolve(base, "src/agent360_src/triggers") ||
+        lstatSync(parent, { throwIfNoEntry: false })
+      )
+        check(read(base, file) === null, 409);
+      const id = hash([path, owner]);
+      targets.push({ id, path, owners: [owner], text: null });
+      edits.push({ id, next });
+    }
+    return { targets, edits };
+  }
   return {
     context,
+    creation,
     files,
     newTrigger,
     stamp: hash([identity, index, changes]),

@@ -27,7 +27,7 @@ function view(model: string, entries = eligible, label = "Test model") {
     />,
   );
 }
-test("editor and playground explain distinct profiles for one model, respecting agent scope", () => {
+test("agent settings explain distinct profiles for one model, respecting agent scope", () => {
   const html = view("fast@v2");
   for (const text of [
     'aria-label="Test model"',

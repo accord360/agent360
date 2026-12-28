@@ -7,6 +7,8 @@ import {
   NativeSelectOption,
 } from "@accord360/ui";
 import {
+  CirclePlay,
+  Flag,
   GitFork,
   ListTree,
   Repeat,
@@ -22,6 +24,8 @@ import { api, type Builtin, type Item } from "../../api";
 import { Presentation } from "../agents/ReactChat";
 
 const icons: Record<string, typeof Reply> = {
+  "sdk.start": CirclePlay,
+  "sdk.end": Flag,
   "sdk.conditional": GitFork,
   "sdk.switch": ListTree,
   "sdk.iterator": Repeat,
@@ -208,10 +212,9 @@ export function BuiltinDetail({
   useEffect(() => {
     title.current?.focus();
   }, []);
-  const uses = catalog.filter(
-    (i) =>
-      i.origin === "sdk" && i.definition === b.id && i.version === b.version,
-  );
+  const boundary = b.category === "boundary";
+  const uses = catalog.filter(i => boundary ? i.kind === "workflow" :
+    i.origin === "sdk" && i.definition === b.id && i.version === b.version);
   return (
     <section className="panel editor sdk-detail">
       <header className="component-header">
@@ -227,8 +230,8 @@ export function BuiltinDetail({
       <dl>
         {[
           [
-            b.category === "control" ? "Category" : "Audience",
-            b.category === "control" ? "Workflow control" : b.audience,
+            boundary || b.category === "control" ? "Category" : "Audience",
+            boundary ? "Workflow boundary" : b.category === "control" ? "Workflow control" : b.audience,
           ],
           [
             "Availability",
@@ -251,7 +254,9 @@ export function BuiltinDetail({
             </div>
           ))}
       </dl>
-      {b.category === "control" ? (
+      {boundary ? (
+        <p>Every workflow includes this SDK step. Its position is fixed and it does not count toward the step limit.</p>
+      ) : b.category === "control" ? (
         <section>
           <h3>Placement settings</h3>
           <dl>
@@ -280,7 +285,7 @@ export function BuiltinDetail({
               variant="outline"
               onClick={() => select(i.key)}
             >
-              {JSON.parse(i.id).join(" / ")} · v{i.version}
+              {boundary ? (i.name || i.id) : JSON.parse(i.id).join(" / ") + " · v" + i.version}
             </RegistryButton>
           ))
         ) : (

@@ -13,6 +13,8 @@ export type Run = {
     span: string;
   };
   created_ms?: number | null;
+  started_ms?: number | null;
+  ended_ms?: number | null;
   trace_id?: string | null;
   id: string;
   status: string;
@@ -82,6 +84,7 @@ export type Execution =
       sources: Record<string, string[]> | null;
     };
 export type Trace = Run & {
+  flow?: import("../execution").ExecutionFlow;
   access?:
     | { unavailable: true }
     | {
@@ -159,6 +162,12 @@ export type Trace = Run & {
 
 export function listRuns(base = 0) {
   return api<{ runs: Run[]; next?: number }>({ action: "runs", base });
+}
+export function componentRuns(key: string, workflow: string, base: number,
+  filters: { status: string; id: string; since?: number }) {
+  return api<{ runs: Run[]; next: number | null }>({
+    action: "runs", key, id: workflow, base, config: filters,
+  });
 }
 export function inspectRun(id: string) {
   return api<Trace>({ action: "trace", id });

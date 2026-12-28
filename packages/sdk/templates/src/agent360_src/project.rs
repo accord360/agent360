@@ -13,6 +13,8 @@ pub fn project() -> Result<Project> {
     agent360_sdk::project! { "starter";
         observability(local);
         model_profile(offline);
+        step(agent360_sdk::builtins::START);
+        step(agent360_sdk::builtins::END);
         step(format_total);
         workflow(receipt);
         agent(analyst);

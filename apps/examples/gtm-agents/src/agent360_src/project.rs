@@ -1,6 +1,9 @@
 //! Portable composition for GTM Agents. Only this declaration selects active components.
 // Supporting modules are compiled only when imported. They select no components.
 #[cfg(test)]
+#[path = "../../tests/support/qualification_demo.rs"]
+pub(crate) mod qualification_demo;
+#[cfg(test)]
 use super::model_profiles::defaults::DEFAULT_GEMINI_MODEL;
 use super::model_profiles::gemini;
 use super::{
@@ -35,7 +38,7 @@ use super::{
     processors::lead_qualification as _,
     processors::verified_follow_up as _,
     settings::agents as _,
-    tools::qualify_lead as _,
+    tools::{plan_agent360_pilot as _, qualify_lead as _},
 };
 #[allow(unused_imports)]
 use super::{
@@ -84,6 +87,7 @@ fn caller_policy() -> Result<IdentityPolicy> {
     Ok(IdentityPolicy::new()
         .with_local_caller(owner.clone())
         .with_demo_bearer(owner.clone(), SecretString::new(DEFAULT_TOKEN))
+        .with_demo_studio_inference()
         // This local demo trusts its operator to verify the external member ID.
         .with_slack_link_policy(move |agent, _member| {
             if agent != GTM {
@@ -307,6 +311,8 @@ pub(crate) fn inventory() -> Result<agent360_sdk::ProjectBuilder> {
 
         // Steps
         // Builtin Steps
+        step(builtins::START);
+        step(builtins::END);
         step(builtins::CONDITIONAL);
         step(builtins::PARALLEL);
         step(builtins::COLLECT);

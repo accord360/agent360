@@ -502,6 +502,10 @@ impl Named<ProviderProfile> {
             })
             .defaults(value.defaults)
             .shared_defaults(value.source);
+        // Keep this distinction stable across fixture and live builds.
+        builder
+            .alternate_profiles
+            .insert(format!("model-choice/{name}"));
         builder.profile_inputs.insert(
             format!("model-choice/{name}"),
             profile

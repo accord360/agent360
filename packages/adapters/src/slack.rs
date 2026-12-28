@@ -22,7 +22,19 @@ pub struct SlackWork {
     pub message: SlackMessage,
 }
 
+/// Diagnostic milestones for verified Slack messages. They never authorize a sender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlackAdmission {
+    VerifyingMember,
+    Unlinked,
+    IdentityUnavailable,
+    Rejected,
+    QueueUnavailable,
+    Accepted,
+}
+
 pub trait SlackDelivery: Send + Sync {
+    fn observe_admission(&self, _message: &SlackMessage, _stage: SlackAdmission) {}
     fn clear_progress(&self, _message: &SlackMessage) -> Result<()> {
         Ok(())
     }

@@ -14,11 +14,11 @@ pub(crate) fn run<S: RunStore>(mut app: Application<'_, S>, caller: &VerifiedCal
     for component in app.components() {
         println!("  {} ({:?})", component.key, component.kind);
     }
-    let request = "Qualify Acme: 30 seats and USD 1200 monthly budget.";
+    let request = "Our Rust team repeats completed import steps after a failure. How would we pilot Agent360?";
     println!("Direct GTM invocation: {}", app.get(GTM)?.execute(request)?);
     println!(
         "{}",
-        app.invoke("gtm-note", "Acme needs a team demo agenda.")?
+        app.invoke("gtm-note", "Prepare a workflow recovery pilot agenda.")?
     );
     let tracked = app.dispatch(
         IncomingEvent {

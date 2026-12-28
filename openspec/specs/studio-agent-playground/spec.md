@@ -7,16 +7,22 @@ Give operators a safe place to test a registered agent, diagnose individual repl
 ## Requirements
 
 ### Requirement: Open an agent test with visible execution boundaries
-Studio SHALL provide a direct Playground entry for eligible agents with the conversation central, a persistent composer, thread history and an inspector. The active project, environment, agent, version, inference mode and tool mode SHALL be identifiable before sending. Every operation SHALL enforce current scope and permissions on the server.
+Studio SHALL provide one chat-only Playground with persistent message input, private thread history and execution boundaries visible before sending. Agent configuration SHALL remain in the dedicated agent tabs.
 
 #### Scenario: Start safely
-- **WHEN** a permitted tester opens Playground from Agents
-- **THEN** the first conversation starts empty in isolated Published mode with offline inference and mocked tools, with visible options for Draft and Compare and no automatic invocation
+- **WHEN** a tester opens Playground on desktop or mobile
+- **THEN** the shell identifies the agent and Playground once, with no extra title row, isolated-test badge, version switch, scenario shortcuts, instructions, model controls or configuration drawer
+- **AND** no message is sent until the tester submits one and any required confirmation succeeds
+
+#### Scenario: Send or retry a message
+- **WHEN** a tester sends a message or retries a failed turn, including from a historical comparison
+- **THEN** Studio submits only the published version with no instruction or model override
+- **AND** messages show author and time in a single chronological log with access to authorized reply evidence
+- **AND** older draft and comparison replies remain readable without offering edits or applying their settings
 
 #### Scenario: Unsupported or forbidden agent
-- **WHEN** an internal agent, restricted identity or host without isolated testing is selected
-- **THEN** Studio explains the unavailable action without revealing restricted data and no request falls back to live chat
-- **AND** a direct test request cannot bypass agent exposure or execution policy
+- **WHEN** testing is unavailable or access is lost
+- **THEN** Studio explains the restriction and sends no request to a live chat fallback
 
 ### Requirement: Restore private test conversations
 The harness SHALL retain bounded test threads, ordered turns, effective version references and permitted reply evidence separately from live conversations. It SHALL scope access by principal, organization, project, application, environment and agent. Studio SHALL support new, resume and delete with an explicit retention limit.
@@ -58,10 +64,14 @@ Isolated turns SHALL use private test state, validated tool fixtures and inert a
 - **THEN** only the approved inference request may leave the test boundary and tools remain mocked
 - **AND** changing scope, model or inputs invalidates the confirmation
 
+#### Scenario: Configured provider unavailable
+- **WHEN** the harness lacks the test inference grant or an eligible model
+- **THEN** the conversation explains the issue and cannot send, with no offline probe or live action fallback
+
 #### Scenario: Enter live chat
-- **WHEN** an operator explicitly selects live Published chat
-- **THEN** Studio shows the target, real tool and delivery risks and requests confirmation before execution in a separate conversation
-- **AND** the server denies missing grants, revoked or replayed approval, or draft overrides, and refresh or retry never promotes a test to live execution
+- **WHEN** a tester opens an agent or follows a legacy Live chat link
+- **THEN** Playground is the only conversation view in Studio and the legacy link resolves to the same isolated Playground
+- **AND** missing test access is explained without sending a message, starting a live session or bypassing server permissions
 
 ### Requirement: Compare equivalent inputs
 Compare SHALL run Published and Draft from the same frozen conversation prefix, request, initial test memory, tool fixtures and limits with independent state and separately identified results. Studio SHALL expose changed settings, inference variability, timing and any known usage or errors without promising deterministic model output.
@@ -103,15 +113,15 @@ Each reply SHALL link to its own authorized run evidence and effective model and
 - **THEN** the inspector distinguishes missing, restricted and recorded data, retains permitted events and invents no spans, counts, facts or causes
 
 ### Requirement: Use the playground across devices
-Studio SHALL preserve conversation, focus and accessible operation in both themes, with a collapsible inspector and history, responsive comparison, readable error recovery and no dependence on color, hover or pointer input.
+Studio SHALL provide the same chat actions on wide and narrow screens. It SHALL avoid horizontal page overflow and preserve the reader's position during updates.
 
 #### Scenario: Work at narrow width
-- **WHEN** a tester navigates at 360 CSS pixels using a keyboard
-- **THEN** they can switch comparison sides, send, stop, open and dismiss details with focus restored and reach the composer without page-wide horizontal scrolling or overlapping controls
+- **WHEN** a tester uses a phone or a keyboard
+- **THEN** the thread list, conversation, composer and per-reply run links remain reachable without a settings drawer
 
 #### Scenario: Receive updates while reading
-- **WHEN** a user scrolls to an earlier reply while a new response arrives
-- **THEN** the reading position stays stable, progress is announced without reading every token, and a visible action returns to the latest reply
+- **WHEN** the tester scrolls up while a response arrives
+- **THEN** the conversation stays in position until the tester chooses to return to the latest message
 
 ### Requirement: Live confirmations tolerate synchronous storage
 The harness SHALL isolate synchronous catalog reads from asynchronous HTTP workers during proof issuance and verification.

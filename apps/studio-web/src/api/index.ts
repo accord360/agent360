@@ -173,6 +173,7 @@ export type Command = {
     | "disconnect"
     | "catalog"
     | "detail"
+    | "agent-surface"
     | "save"
     | "release-plan"
     | "release-activate"

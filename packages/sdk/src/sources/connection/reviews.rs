@@ -70,6 +70,13 @@ CREATE TABLE IF NOT EXISTS git_deliveries(scope TEXT NOT NULL, delivery TEXT NOT
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReviewAction {
+    /// Preview additive SDK modules, or confirm the exact previous proposal.
+    Create {
+        modules: BTreeMap<String, String>,
+        declarations: Vec<String>,
+        imports: Vec<String>,
+        confirmation: Option<String>,
+    },
     Read {
         path: String,
     },
@@ -195,7 +202,26 @@ impl SourceHost {
         let a = self.access(&s.instance, c)?;
         s.authorize(a.grant(), c)?;
         let key = scope_key(p, b)?;
-        let (file, after, previous, confirmation) = match op {
+        let (plan, previous, confirmation) = match op {
+            ReviewAction::Create {
+                modules,
+                declarations,
+                imports,
+                confirmation,
+            } => (
+                self.creation(
+                    v,
+                    p,
+                    edit::Additions {
+                        modules,
+                        declarations,
+                        imports,
+                    },
+                    c,
+                )?,
+                None,
+                confirmation,
+            ),
             ReviewAction::Read { path } => return Ok(json!({"plan":self.edit(v,p,&path,None,c)?})),
             ReviewAction::History => {
                 let mut stmt = self
@@ -222,15 +248,18 @@ impl SourceHost {
                 path,
                 after,
                 previous,
-            } => (path, after, previous, None),
+            } => (self.edit(v, p, &path, Some(&after), c)?, previous, None),
             ReviewAction::Submit {
                 path,
                 after,
                 previous,
                 confirmation,
-            } => (path, after, previous, Some(confirmation)),
+            } => (
+                self.edit(v, p, &path, Some(&after), c)?,
+                previous,
+                Some(confirmation),
+            ),
         };
-        let plan = self.edit(v, p, &file, Some(&after), c)?;
         if p.hosting == Hosting::Local {
             if confirmation.is_some() {
                 return Err(Failure::Denied);

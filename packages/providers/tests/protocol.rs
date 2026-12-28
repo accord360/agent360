@@ -881,6 +881,7 @@ fn main_loop_progress_is_ordered_and_excludes_model_and_tool_payloads() {
     let sink = Arc::new(ProgressCapture::default());
     let invocation = Invocation {
         progress: Some(sink.clone()),
+        agent_loops: Some(Default::default()),
         ..Default::default()
     };
     let report = agent360_application::execute_report_with_context(
@@ -891,6 +892,17 @@ fn main_loop_progress_is_ordered_and_excludes_model_and_tool_payloads() {
         &invocation,
     );
     assert_eq!(report.result.unwrap(), "private final answer");
+    let records = invocation.take_agent_loops();
+    assert_eq!(records.len(), 1);
+    let turns = &records[0].iterations;
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].tools.len(), 2);
+    assert!(turns[0].tools.iter().all(|tool| tool.succeeded));
+    assert!(turns[1].tools.is_empty());
+    let metadata = serde_json::to_string(&records).unwrap();
+    assert!(!metadata.contains("private"));
+    assert!(!metadata.contains("secret instructions"));
+    assert!(!metadata.contains("first") && !metadata.contains("second"));
     let events = sink.0.lock().unwrap();
     assert_eq!(
         events.iter().map(|e| e.phase).collect::<Vec<_>>(),

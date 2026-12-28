@@ -9,6 +9,7 @@ pub(crate) fn batch_follow_up() -> Workflow<Vec<String>, Vec<Value>> {
         WorkflowBuilder::new(batch_follow_up::NAME)
             .version("2")
             .max_steps(66)
+            .start(agent360_sdk::builtins::START)
             .then(map("reviews", Ok::<Vec<String>, _>))
             .for_each_collect_errors(
                 ctx,
@@ -19,6 +20,6 @@ pub(crate) fn batch_follow_up() -> Workflow<Vec<String>, Vec<Value>> {
                     Ok(rows.into_iter().map(|r| json!(r)).collect::<Vec<_>>())
                 }),
             )?
-            .build()
+            .end(agent360_sdk::builtins::END)
     })
 }

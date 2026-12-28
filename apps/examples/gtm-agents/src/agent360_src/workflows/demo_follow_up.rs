@@ -15,6 +15,7 @@ pub(crate) fn demo_follow_up() -> Workflow<String, String> {
         });
         WorkflowBuilder::new(FOLLOW_UP)
             .max_steps(8)
+            .start(agent360_sdk::builtins::START)
             .then(map("sales-context", Ok::<String, _>))
             .parallel(
                 ctx,
@@ -23,6 +24,6 @@ pub(crate) fn demo_follow_up() -> Workflow<String, String> {
                 |parts| Ok(parts.join("\n")),
             )?
             .then(internal_draft::definition().placement(Effect::Pure))
-            .build()
+            .end(agent360_sdk::builtins::END)
     })
 }

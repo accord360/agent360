@@ -2,6 +2,9 @@
   "version": 2,
   "project": "gtm-agents-demo",
   "components": {
+    "agent-tool/[\"gtm\",\"plan_agent360_pilot\"]": [
+      "src/agent360_src/settings/studio.json"
+    ],
     "agent-tool/[\"gtm\",\"qualify_lead\"]": [
       "src/agent360_src/settings/studio.json"
     ],
@@ -152,6 +155,9 @@
     "step-definition/sdk.conditional": [
       "src/agent360_src/project.rs"
     ],
+    "step-definition/sdk.end": [
+      "src/agent360_src/project.rs"
+    ],
     "step-definition/sdk.for-each": [
       "src/agent360_src/project.rs"
     ],
@@ -165,6 +171,9 @@
       "src/agent360_src/project.rs"
     ],
     "step-definition/sdk.reply": [
+      "src/agent360_src/project.rs"
+    ],
+    "step-definition/sdk.start": [
       "src/agent360_src/project.rs"
     ],
     "step/[\"batch-follow-up\",\"collect-plans\"]": [
@@ -271,6 +280,9 @@
     ],
     "table/leads": [
       "src/agent360_src/tables/leads.rs"
+    ],
+    "tool/plan_agent360_pilot": [
+      "src/agent360_src/tools/plan_agent360_pilot.rs"
     ],
     "tool/qualify_lead": [
       "src/agent360_src/tools/qualify_lead.rs"
@@ -440,7 +452,8 @@
         "settings/model-defaults"
       ],
       "schema": {
-        "type": "object"
+        "type": "object",
+        "x-agent360-alternate-only": true
       },
       "writer": "rust",
       "read_only": null
@@ -683,7 +696,8 @@
       "version": 1,
       "references": [],
       "schema": {
-        "type": "object"
+        "type": "object",
+        "x-agent360-pure-text-step": true
       },
       "writer": "rust",
       "read_only": null
@@ -705,6 +719,15 @@
       },
       "writer": "rust",
       "read_only": null
+    },
+    "step-definition/sdk.end": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": null,
+      "read_only": "The SDK supplies this workflow boundary."
     },
     "step-definition/sdk.for-each": {
       "version": 1,
@@ -750,6 +773,15 @@
       },
       "writer": "rust",
       "read_only": null
+    },
+    "step-definition/sdk.start": {
+      "version": 1,
+      "references": [],
+      "schema": {
+        "type": "object"
+      },
+      "writer": null,
+      "read_only": "The SDK supplies this workflow boundary."
     },
     "storage/primary": {
       "version": 1,
@@ -1067,6 +1099,7 @@
     "trigger/user-message": "SDK message entry point"
   },
   "writers": {
+    "agent-tool/[\"gtm\",\"plan_agent360_pilot\"]": "settings",
     "agent-tool/[\"gtm\",\"qualify_lead\"]": "settings",
     "agent/gtm": "rust",
     "agent/hr": "rust",
@@ -1120,6 +1153,7 @@
     "step/[\"lead-intake\",\"sales-review\"]": "rust",
     "surface/slack": "rust",
     "surface/web": "rust",
+    "tool/plan_agent360_pilot": "rust",
     "tool/qualify_lead": "rust",
     "trigger/daily-capacity": "rust",
     "trigger/discount-request": "rust",
@@ -1182,31 +1216,47 @@
       "step-definition/internal-draft"
     ],
     "workflow/batch-follow-up": [
-      "step-definition/sdk.for-each"
+      "step-definition/sdk.for-each",
+      "step-definition/sdk.start",
+      "step-definition/sdk.end"
     ],
     "workflow/capacity-plan": [
-      "step-definition/sdk.iterate"
+      "step-definition/sdk.iterate",
+      "step-definition/sdk.start",
+      "step-definition/sdk.end"
     ],
     "workflow/demo-follow-up": [
       "step-definition/sdk.collect",
-      "step-definition/sdk.parallel"
+      "step-definition/sdk.parallel",
+      "step-definition/sdk.start",
+      "step-definition/sdk.end"
     ],
     "workflow/discount-review": [
-      "step-definition/sdk.conditional"
+      "step-definition/sdk.conditional",
+      "step-definition/sdk.start",
+      "step-definition/sdk.end"
     ],
     "workflow/gtm-flow": [
       "step-definition/generate-response",
-      "step-definition/sdk.reply"
+      "step-definition/sdk.reply",
+      "step-definition/sdk.start",
+      "step-definition/sdk.end"
     ],
     "workflow/hr-flow": [
       "step-definition/generate-response",
-      "step-definition/sdk.reply"
+      "step-definition/sdk.reply",
+      "step-definition/sdk.start",
+      "step-definition/sdk.end"
     ],
     "workflow/lead-audit": [
-      "step-definition/sdk.for-each"
+      "step-definition/sdk.for-each",
+      "step-definition/sdk.start",
+      "step-definition/sdk.end"
     ],
     "workflow/lead-intake": [
-      "step-definition/sdk.conditional"
+      "step-definition/sdk.conditional",
+      "step-definition/sdk.start",
+      "step-definition/sdk.end"
     ]
   }
 }

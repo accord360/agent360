@@ -432,6 +432,7 @@ impl SlackConnections {
                     None
                 }
             };
+            let probe = notification.clone();
             if let Some(delivery) = notification {
                 notifications.push((
                     key.clone(),
@@ -443,6 +444,7 @@ impl SlackConnections {
             entries.insert(
                 key,
                 ResolvedSlackConnection {
+                    probe,
                     surface,
                     manifest,
                     ingress,
@@ -470,7 +472,9 @@ fn unique_credential(
     Ok(())
 }
 
+#[derive(Clone)]
 pub(crate) struct ResolvedSlackConnection {
+    pub(crate) probe: Option<Arc<SlackWebDelivery>>,
     pub(crate) surface: String,
     pub(crate) manifest: Option<SlackManifestConfig>,
     pub(crate) ingress: Option<SlackIngressSettings>,

@@ -1,7 +1,7 @@
 //! Inspection requires model metadata but cannot perform inference.
 #[cfg(test)]
 use crate::{
-    agent360_src::processors::lead_qualification, agent360_src::settings::constants::QUALIFY_LEAD,
+    agent360_src::project::qualification_demo, agent360_src::settings::constants::QUALIFY_LEAD,
 };
 #[cfg(test)]
 use agent360_sdk::Role;
@@ -32,6 +32,13 @@ impl ModelProvider for InspectionOnly {
 pub(crate) struct GtmFixture;
 #[cfg(test)]
 impl ModelProvider for GtmFixture {
+    fn descriptor(&self) -> agent360_sdk::ProviderDescriptor {
+        agent360_sdk::ProviderDescriptor {
+            id: "gtm-fixture",
+            tool_calls: true,
+            ..Default::default()
+        }
+    }
     fn complete(&self, request: &ModelRequest) -> agent360_sdk::ModelResult<ModelResponse> {
         let message = request
             .messages
@@ -39,7 +46,7 @@ impl ModelProvider for GtmFixture {
             .ok_or_else(|| Error("missing message".into()))?;
         match message.role {
             Role::User => {
-                let intake = lead_qualification::Intake::from_request(request);
+                let intake = qualification_demo::Intake::from_request(request);
                 if !intake.qualifying {
                     return Ok(ModelResponse::text(
                         &request.model,

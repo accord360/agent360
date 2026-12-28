@@ -333,9 +333,10 @@ fn bound_workflow(
     );
     WorkflowBuilder::new(ID)
         .max_steps(8)
+        .start(agent360_sdk::builtins::START)
         .then(record)
         .then(render)
-        .build()
+        .end(agent360_sdk::builtins::END)
 }
 
 #[cfg(test)]

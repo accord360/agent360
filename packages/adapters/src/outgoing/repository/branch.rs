@@ -171,10 +171,42 @@ pub(super) fn write(
                 && data.len() <= FILE_LIMIT,
         )?;
         let line = git(&["ls-tree", base, "--", path], "")?;
-        let mode = line.split_whitespace().next().ok_or(Failure::Missing)?;
-        check(matches!(mode, "100644" | "100755") && line.ends_with(&format!("\t{path}")))?;
         let blob = git(&["hash-object", "-w", "--stdin"], data)?;
-        git(&["update-index", "--cacheinfo", mode, &blob, path], "")?;
+        if line.is_empty() {
+            // The verified registration and new regular files travel together.
+            let entry = if ctx.scope.root == "." {
+                "src/agent360_src/project.rs".to_owned()
+            } else {
+                format!("{}/src/agent360_src/project.rs", ctx.scope.root)
+            };
+            let (directory, name) = relative.rsplit_once('/').ok_or(Failure::Missing)?;
+            let folder = directory
+                .strip_prefix("src/agent360_src/")
+                .ok_or(Failure::Missing)?;
+            check(
+                patch.files.contains_key(&entry)
+                    && match folder {
+                        "agents" | "workflows" | "triggers" => name.ends_with(".rs"),
+                        "agents/prompts" => name.ends_with(".md"),
+                        _ => false,
+                    },
+            )?;
+            git(
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "100644",
+                    &blob,
+                    path,
+                ],
+                "",
+            )?;
+        } else {
+            let mode = line.split_whitespace().next().ok_or(Failure::Missing)?;
+            check(matches!(mode, "100644" | "100755") && line.ends_with(&format!("\t{path}")))?;
+            git(&["update-index", "--cacheinfo", mode, &blob, path], "")?;
+        }
     }
     let tree = git(&["write-tree"], "")?;
     let commit = ObjectId(git(
@@ -301,10 +333,13 @@ mod tests {
         assert_eq!(git(&["diff", "--name-only", "main", &branch]), file);
         patch.files.insert(file.into(), "second".into());
         assert_eq!(send(&patch), Err(Failure::Stale));
+        let added = "src/agent360_src/agents/demo.rs";
+        patch.files.insert(added.into(), "// new agent".into());
         patch.expected = Some(first.clone());
         let second = send(&patch)?;
         assert_eq!(git(&["rev-parse", &format!("{}^", second.0)]), first.0);
         assert_eq!(git(&["show", &format!("{branch}:{file}")]), "second");
+        assert_eq!(git(&["show", &format!("{branch}:{added}")]), "// new agent");
         assert_eq!(
             write(
                 &ReviewContext {

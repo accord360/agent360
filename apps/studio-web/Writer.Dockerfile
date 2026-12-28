@@ -6,6 +6,7 @@ RUN git --version && node --version && install -d -m 0700 -o 65532 -g 65532 /ipc
 WORKDIR /writer
 COPY packages/storage/migrations/source_reviews.sql ./
 COPY apps/studio-web/src/api/project-bindings.server.ts /src/api/
+COPY apps/studio-web/src/api/creation.ts /src/api/
 COPY apps/studio-web/writer/*.ts ./
 USER 65532:65532
 CMD ["node", "server.ts"]

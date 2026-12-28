@@ -204,6 +204,7 @@ pub(crate) struct Extensions {
     pub presets: BTreeMap<String, TriggerPreset>,
     pub routes: Vec<(TriggerPreset, String, String)>,
     pub steps: BTreeMap<String, Arc<dyn Tool>>,
+    pub text_steps: BTreeSet<String>,
     pub owners: BTreeMap<String, String>,
     pub functions: BTreeMap<String, Arc<dyn Tool>>,
     pub skills: BTreeMap<String, Skill>,
@@ -468,7 +469,12 @@ impl super::registry::Project {
                     view.origin = Some("sdk".into());
                 }
                 "step-definition" if id.starts_with("sdk.") => {
-                    view.description = id.trim_start_matches("sdk.").replace('-', " ");
+                    view.description = match id {
+                        crate::START_ID | crate::END_ID => {
+                            id.trim_start_matches("sdk.").to_uppercase()
+                        }
+                        _ => id.trim_start_matches("sdk.").replace('-', " "),
+                    };
                     view.origin = Some("sdk".into())
                 }
                 "agent" | "workflow" | "step-definition" | "tool" | "mcp-server" => {}
@@ -594,7 +600,14 @@ impl ProjectBuilder {
         mut self,
         (id, handler): (String, Arc<dyn Tool>),
         source: ProjectSource,
+        text_to_text: bool,
     ) -> Self {
+        if text_to_text
+            && handler.minimum_effect() == Some(crate::Effect::Pure)
+            && !handler.requires_approval()
+        {
+            self.extensions.text_steps.insert(id.clone());
+        }
         self.extensions.steps.insert(id.clone(), handler);
         self.step(&id, source)
     }
@@ -606,7 +619,11 @@ impl ProjectBuilder {
         f: Function<I, O>,
         src: ProjectSource,
     ) -> Self {
-        self.select_step_body(f.as_tool(&f.name), src)
+        self.select_step_body(
+            f.as_tool(&f.name),
+            src,
+            std::any::TypeId::of::<(I, O)>() == std::any::TypeId::of::<(String, String)>(),
+        )
     }
 }
 impl agent360_core::McpServer for McpServer {

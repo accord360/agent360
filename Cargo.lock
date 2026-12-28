@@ -22,6 +22,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "reqwest",
+ "ring",
  "schemars",
  "serde",
  "serde_json",

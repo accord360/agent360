@@ -252,6 +252,7 @@ fn run_turn(
     let _context = execution.enter_context();
     let mut history = vec![];
     let mut views = Vec::new();
+    let mut iterations = Vec::new();
     let mut model_calls = 0;
     let mut model_finish_reason = None;
     let mut finish_reason = TurnFinishReason::Failed;
@@ -371,6 +372,12 @@ fn run_turn(
                     &request,
                 ))?;
                 if let Some(saved) = cache.get(&key) {
+                    iterations.push(agent360_core::ModelIteration {
+                        model: request.model.clone(),
+                        cached: true,
+                        responded: true,
+                        ..Default::default()
+                    });
                     check_run()?;
                     let text = process_text(crate::Stage::Output, saved)?;
                     check_run()?;
@@ -417,6 +424,12 @@ fn run_turn(
                         .require(&[agent360_core::ModelOperation::Streaming])
                         .is_ok()
             });
+            iterations.push(agent360_core::ModelIteration {
+                model: request.model.clone(),
+                replayed: replay,
+                ..Default::default()
+            });
+            let iteration = iterations.last_mut().expect("iteration just started");
             let mut cost = 1;
             let mut response = if let Some((saved, attempts)) = prior {
                 let extra = attempts
@@ -436,6 +449,9 @@ fn run_turn(
                 let mut retries = 0;
                 loop {
                     let mut visible = false;
+                    let started = std::time::Instant::now();
+                    iteration.attempts += 1;
+                    iteration.model.clone_from(&outbound.model);
                     let attempt = telemetry::observe_model(telemetry::MODEL, |_| {
                         let result = if let Some(send) = live {
                             agent360_core::stream_checked(provider, &outbound, |delta| {
@@ -452,6 +468,7 @@ fn run_turn(
                         result.validate(provider.descriptor().id)?;
                         Ok(result)
                     });
+                    iteration.model_ms += started.elapsed().as_millis() as u64;
                     match attempt {
                         Ok(value) => break value,
                         Err(error) => {
@@ -504,6 +521,8 @@ fn run_turn(
                     _ => None,
                 })
                 .collect();
+            iteration.responded = true;
+            iteration.requested = calls.len();
             if calls.is_empty() {
                 let text = process_text(crate::Stage::Output, response.final_text()?)?;
                 if let Some(validator) = &validator
@@ -585,8 +604,16 @@ fn run_turn(
                 check_run()?;
                 let mut signal = execution.child(telemetry::TOOL);
                 let _scope = signal.enter_context();
-                let receipt = crate::ToolRegistry::invoke_in(call, host)
-                    .inspect_err(|_| signal.reason(telemetry::Reason::Forbidden))?;
+                let tool = name.clone();
+                let started = std::time::Instant::now();
+                let receipt = crate::ToolRegistry::invoke_in(call, host);
+                iteration.tools.push(agent360_core::ToolActivity {
+                    name: tool,
+                    succeeded: receipt.as_ref().is_ok_and(|r| r.result.is_ok()),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
+                let receipt =
+                    receipt.inspect_err(|_| signal.reason(telemetry::Reason::Forbidden))?;
                 if invocation
                     .waiting_child
                     .lock()
@@ -719,6 +746,18 @@ fn run_turn(
         }
         None => AgentPhase::Failed,
     };
+    if let Some(records) = &invocation.agent_loops
+        && let Ok(mut records) = records.lock()
+    {
+        records.push(agent360_core::AgentLoopRecord {
+            agent: invocation
+                .loop_agent
+                .clone()
+                .unwrap_or_else(|| agent.name.clone()),
+            finish: finish_reason,
+            iterations,
+        });
+    }
     emit(phase, None);
     hooks.emit(crate::TurnEvent::Finish {
         reason: finish_reason,

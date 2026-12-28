@@ -57,10 +57,50 @@ export async function checkComposition(page, evidence = async () => {}) {
     assert(await choose.evaluate((el) => document.activeElement === el));
   };
   await uncluttered();
-  await page.getByRole("link", { name: "Tools", exact: true }).first().click();
+  await open("/agents");
+  const menu = page.locator(".a360-menu-toggle");
+  const workflows = page.locator('a.nav[href="/triggered-workflows"]');
+  const workflowTabs = page.getByRole("navigation", { name: "Workflow library" });
+  async function openWorkflowLibrary() {
+    if (
+      (await menu.isVisible()) &&
+      (await menu.getAttribute("aria-expanded")) === "false"
+    ) {
+      await menu.click();
+    }
+    assert.equal((await workflows.innerText()).trim(), "Triggered Workflows");
+    await workflows.click();
+    await workflowTabs.locator('a[href="/triggered-workflows"][aria-current="page"]').waitFor();
+    assert.equal(new URL(page.url()).pathname, "/triggered-workflows");
+    assert.equal(await workflows.getAttribute("aria-current"), "page");
+  }
+  await openWorkflowLibrary();
+  assert.deepEqual(await workflowTabs.getByRole("link").allTextContents(), [
+    "Triggered Workflows", "Definitions", "Steps", "Triggers",
+  ]);
+  await page.locator(".catalog-title").getByRole("button", { name: "Runtime schedules" }).waitFor();
+  assert.equal(await page.locator(".collection-tools").getByText("Create new", { exact: true }).count(), 0);
+  await workflowTabs.getByRole("link", { name: "Definitions" }).click();
+  await workflowTabs.locator('a[href="/workflows"][aria-current="page"]').waitFor();
+  assert.equal(await workflows.getAttribute("aria-current"), "page");
+  await openWorkflowLibrary();
+  await open("/agents");
+  const agents = page.locator('a.nav[href="/agents"]');
+  const library = page.getByRole("navigation", { name: "Agent library" });
+  await library.locator('a[href="/agents"][aria-current="page"]').waitFor();
+  assert.deepEqual(await library.getByRole("link").allTextContents(), [
+    "Agents",
+    "Tools",
+  ]);
+  assert.equal(await page.locator('a.nav[href="/tools"]').count(), 0);
+  await library.getByRole("link", { name: "Tools", exact: true }).click();
+  await library.locator('a[href="/tools"][aria-current="page"]').waitFor();
+  assert.equal(await agents.getAttribute("aria-current"), "page");
   await page.locator(".search input").first().fill("qualification");
   await page.locator('a[href*="qualify_lead"]').first().click();
   await button("Where used").click();
+  assert.equal(await agents.getAttribute("aria-current"), "page");
+  assert.equal(new URL(page.url()).pathname, "/tools");
   await page
     .locator(".compose a")
     .filter({ hasText: "Lead Intake" })
@@ -85,6 +125,62 @@ export async function checkComposition(page, evidence = async () => {}) {
   await button("Choose a step").waitFor();
   await page.goBack();
   await page.getByText("GTM Bot", { exact: false }).first().waitFor();
+  await open("/agents?component=agent%2Fgtm");
+  const tabs = page.getByRole("navigation", { name: "Component details" });
+  async function checkInspectionTabs() {
+    assert.equal(await tabs.getByRole("button", { name: "Test", exact: true }).count(), 0);
+    await tabs.getByRole("button", { name: "Runs", exact: true }).click();
+    await page.getByRole("region", { name: "Recent runs" }).waitFor();
+    await page.getByLabel("Run status").selectOption("failed");
+    await tabs.getByRole("button", { name: "Tests", exact: true }).click();
+    await page.getByRole("region", { name: "Automated tests" }).waitFor();
+    await page.getByRole("link", { name: "Manage evals" }).waitFor();
+    await tabs.getByRole("button", { name: "Settings" }).click();
+  }
+  await checkInspectionTabs();
+  await tabs.getByRole("button", { name: "Settings", pressed: true }).waitFor();
+  await page.getByRole("group", { name: "Configure agent" })
+    .getByRole("button", { name: /^Surfaces/ }).click();
+  await tabs.getByRole("button", { name: "Surfaces", pressed: true }).waitFor();
+  const attached = page.locator(".agent-surfaces .attached");
+  await attached.getByText("Web", { exact: true }).waitFor();
+  await attached.getByText("Slack", { exact: true }).waitFor();
+  await button("Configure Web").click();
+  const webSetup = page.getByRole("region", { name: "Web setup" });
+  await webSetup.getByText(/\/v1\/agents\/gtm\/chat\/stream/).waitFor();
+  await button("Configure Slack").click();
+  await webSetup.waitFor({ state: "hidden" });
+  const slackSetup = page.getByRole("region", { name: "Slack setup" });
+  await slackSetup.getByLabel("Transport").selectOption("http");
+  await slackSetup.getByLabel(/Public HTTPS origin/).fill("https://events.example.org");
+  await button("Preview manifest").click();
+  await slackSetup.locator("pre").filter({ hasText: "/v1/slack/slack/agents/gtm/events" }).waitFor();
+  await slackSetup.getByLabel("Transport").selectOption("socket");
+  await slackSetup.getByLabel(/Public HTTPS origin/).fill("");
+  await button("Preview manifest").click();
+  const manifest = slackSetup.locator("pre").filter({ hasText: "socket_mode_enabled" });
+  await manifest.waitFor();
+  const settings = JSON.parse(await manifest.innerText()).settings;
+  assert.equal(settings.socket_mode_enabled, true);
+  assert.equal(settings.event_subscriptions.request_url, undefined);
+  await button("Close Slack").click();
+  await slackSetup.waitFor({ state: "hidden" });
+  await open("/triggered-workflows");
+  await page.locator(".collection-entry a").filter({ hasText: "Daily Capacity" }).first().click();
+  await checkInspectionTabs();
+  await tabs.getByRole("button", { name: "Graph" }).click();
+  await page.locator(".flow-card.loop").getByText("Days Remaining").waitFor();
+  for (const label of ["START", "END"]) {
+    const marker = page.locator(".flow-card.boundary").getByText(label, { exact: true });
+    await marker.click();
+    await page.getByRole("region", { name: "Node inspector" })
+      .getByRole("heading", { name: label, exact: true }).waitFor();
+  }
+  for (const label of ["Repeat", "Recheck", "Done"])
+    await page.locator(".flow-map").getByText(label, { exact: true }).first().waitFor();
+  assert.equal(await page.locator(".workspace-empty").count(), 0);
+  await tabs.getByRole("button", { name: "Access" }).click();
+  await page.getByText("Execution access").waitFor();
   await use("/agents?component=agent%2Fgtm&tab=references", "tool");
   await open("/workflows?component=workflow%2Fgtm-flow&tab=references");
   await page

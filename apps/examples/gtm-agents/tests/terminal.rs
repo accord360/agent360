@@ -246,7 +246,7 @@ fn inspect_sources_exposes_contracts_without_runtime_data() {
     for (kind, count) in [
         ("agent", 2),
         ("workflow", 8),
-        ("tool", 1),
+        ("tool", 2),
         ("memory-policy", 2),
     ] {
         assert_eq!(
@@ -261,6 +261,7 @@ fn inspect_sources_exposes_contracts_without_runtime_data() {
             count
         );
     }
+    assert_eq!(entries["tool/plan_agent360_pilot"]["section"], "components");
     assert!(entries.get("workflow/qualify-lead").is_none());
     assert!(entries.get("function/assess-lead").is_none());
     assert_eq!(entries["prompt/gtm"]["section"], "settings");

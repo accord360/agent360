@@ -14,6 +14,8 @@ export function usages(items: Item[], id: string) {
     : [];
 }
 const descriptions: Record<string, string> = {
+  "sdk.start": "Pass the workflow input to the first step",
+  "sdk.end": "Return the workflow result",
   "sdk.conditional": "Follow the first matching condition",
   "sdk.switch": "Match a typed case or use Default",
   "sdk.iterator": "Process a list in input order",

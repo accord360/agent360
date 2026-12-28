@@ -4,10 +4,17 @@ import type { Entry } from "./Triggers";
 import type { Item, Rights } from "../../api";
 import { Button } from "@accord360/ui";
 type GraphEntry = Omit<Entry, "kind"> & { kind: Entry["kind"] | "message" };
+export type BoundaryStep = {
+  id: string;
+  definition: string;
+  name: string;
+};
 export type Step = {
+  boundary?: BoundaryStep & { position: "start" | "end" };
   reply?:boolean;
   effect?:string;
   builtin?: boolean;
+  repeat_limit?: number | null;
   entry?: GraphEntry;
   id: string;
   key: string;
@@ -28,6 +35,12 @@ export type Step = {
   approval: boolean;
 };
 export type Topology = {
+  boundaries?: {
+    start: BoundaryStep;
+    end: BoundaryStep;
+    entry: string | null;
+    exits: string[];
+  };
   entries?: GraphEntry[];
   start: string | null;
   nodes: Step[];

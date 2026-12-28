@@ -45,6 +45,22 @@ export type Submission = {
   draft?: Settings;
   retry?: string;
 };
+// Older threads can contain draft/comparison data. A new message never reuses it.
+export function conversationRequest(
+  text: string,
+  revision: number,
+  retry?: string,
+): Submission {
+  return {
+    text,
+    revision,
+    event: crypto.randomUUID(),
+    mode: "published",
+    external: true,
+    retry,
+  };
+}
+
 export type Turn = {
   started: number;
   request: Submission;

@@ -54,11 +54,13 @@ export function WorkspaceAccess({
   rights,
   selected,
   pending = false,
+  hideEmpty = false,
 }: {
   app: App;
   rights: Rights;
   selected: string;
   pending?: boolean;
+  hideEmpty?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
@@ -75,7 +77,7 @@ export function WorkspaceAccess({
       : entries[selected].dependencies
   ).filter((k) => k.startsWith("workspace/") && Object.hasOwn(entries, k));
   if (!keys.length)
-    return <p className="workspace-empty">No workspace attached</p>;
+    return hideEmpty ? null : <p className="workspace-empty">No workspace attached</p>;
   return (
     <section className="ws-access">
       <button

@@ -12,6 +12,6 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /gtm-agents /usr/local/bin/gtm-agents
-RUN install -d -m 0700 -o 65532 -g 65532 /studio-ipc /studio-state
+RUN install -d -m 0700 -o 65532 -g 65532 /studio-ipc /studio-state /studio-keys
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/gtm-agents"]

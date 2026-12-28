@@ -8,6 +8,8 @@ use std::sync::{
 const SRC: ProjectSource = ProjectSource::new("src/agent360_src/project.rs", "test");
 fn selected() -> Result<ProjectBuilder> {
     Ok(register! {Project::builder("orders",SRC);
+        step(builtins::START);
+        step(builtins::END);
         step(builtins::CONDITIONAL);
         step(builtins::PARALLEL);
         step(builtins::COLLECT);
@@ -25,37 +27,41 @@ fn run(project: &Project, input: Value) -> Result<Value> {
 }
 #[test]
 fn paths_require_selection_and_reduce_in_declared_order() -> Result<()> {
-    let branches = || {
+    let branches = |explicit: bool| {
         Named::new(
             "test",
             SRC,
-            Workflow::<i32, String>::deferred(|b| {
-                WorkflowBuilder::new("test")
-                    .then(map("check", Ok::<i32, Error>))
-                    .conditional(
-                        b,
-                        |n| *n > 0,
-                        map("yes", |_: i32| Ok("one".to_string())),
-                        Branch::from(map("no", |n: i32| Ok(-n)))
-                            .then(map("why", |n: i32| Ok(n.to_string()))),
-                    )
+            Workflow::<i32, String>::deferred(move |b| {
+                let builder = WorkflowBuilder::new("test");
+                let check = map("check", Ok::<i32, Error>);
+                let yes = map("yes", |_: i32| Ok("one".to_string()));
+                let no = Branch::from(map("no", |n: i32| Ok(-n)))
+                    .then(map("why", |n: i32| Ok(n.to_string())));
+                if explicit {
+                    builder
+                        .start(builtins::START)
+                        .then(check)
+                        .conditional_paths(b, |n| *n > 0, yes, no)?
+                        .end(builtins::END)
+                } else {
+                    builder.then(check).conditional(b, |n| *n > 0, yes, no)
+                }
             }),
         )
     };
     assert!(
-        branches()
+        branches(true)
             .select_workflow(Project::builder("orders", SRC))?
             .build()
             .is_err()
     );
+    let original = branches(false).select_workflow(selected()?)?.build()?;
     for (input, output) in [(1, "one"), (-5, "5")] {
-        assert_eq!(
-            run(
-                &branches().select_workflow(selected()?)?.build()?,
-                json!(input)
-            )?,
-            json!(output)
-        );
+        let project = branches(true).select_workflow(selected()?)?.build()?;
+        let graph = project.workflow("test")?;
+        assert_eq!(graph.compile()?, original.workflow("test")?.compile()?);
+        assert_eq!(graph.boundaries().exits, ["why", "yes"]);
+        assert_eq!(run(&project, json!(input))?, json!(output));
     }
     let pair = |a, b| {
         Named::new(

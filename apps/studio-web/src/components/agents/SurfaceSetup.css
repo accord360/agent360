@@ -1,0 +1,81 @@
+.surface-setup,
+.surface-setup .setup-step,
+.surface-setup form {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.surface-setup {
+  margin-block: 16px;
+  padding: clamp(12px, 2vw, 20px);
+  border: 1px solid var(--a360-border);
+  border-radius: 10px;
+  font-size: 14px;
+}
+.attached > span:has(button[aria-expanded="true"]) {
+  border-color: var(--a360-accent);
+  background: var(--a360-accent-soft);
+}
+.surface-setup .setup-step {
+  padding-top: 16px;
+  margin-top: 4px;
+  border-top: 1px solid var(--a360-border);
+}
+.setup-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+}
+.editor .setup-fields label {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+}
+.setup-fields :is(input, select) {
+  width: 100%;
+  min-width: 0;
+}
+.setup-line {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.surface-setup > .setup-line button {
+  margin-left: auto;
+}
+.surface-setup a {
+  color: var(--a360-accent);
+  font-size: 13px;
+}
+.editor .surface-setup p {
+  margin: 0;
+  line-height: 1.55;
+  color: var(--a360-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.editor .surface-setup :is(.setup-note, p[role="status"]) {
+  color: var(--a360-text);
+  padding: 10px 12px;
+  background: var(--a360-accent-soft);
+  border-radius: 8px;
+}
+.editor .surface-setup p[role="alert"] {
+  color: var(--a360-danger, var(--a360-text));
+}
+.setup-value {
+  min-width: 0;
+}
+.surface-setup .setup-value pre {
+  padding: 12px;
+  margin: 6px 0 0;
+  background: var(--a360-muted-surface);
+  border-radius: 8px;
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}

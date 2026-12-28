@@ -137,6 +137,14 @@ pub(crate) fn answer(input: &str, ctx: &Invocation) -> Option<String> {
             {
                 return None;
             }
+            // An old live conversation may still contain a seat assessment.
+            // Continue only the explicitly labelled offline walkthrough.
+            let reply_text = msg["content"]["text"]
+                .as_str()
+                .or_else(|| msg["content"].as_str())?;
+            if !reply_text.starts_with("Offline GTM qualification: ") {
+                return None;
+            }
             let exchange = &prev["exchange"];
             if exchange["tool"] != QUALIFY_LEAD || !exchange["error"].is_null() {
                 return None;
@@ -211,6 +219,10 @@ mod tests {
             {"kind":"message","message":{"author":GTM,"run_id":"old","content":"Unverified USD 9999"}},
             user("new","Yes please")
         ]});
+        assert!(answer(&envelope.to_string(), &ctx).is_none());
+        let mut envelope = envelope;
+        envelope["history"][2]["message"]["content"] =
+            json!({"text":"Offline GTM qualification: Unverified USD 9999"});
         let draft = answer(&envelope.to_string(), &ctx).unwrap();
         assert!(draft.contains("300") && !draft.contains("9999"));
         for (path, value) in [

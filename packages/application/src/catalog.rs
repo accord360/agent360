@@ -1016,12 +1016,52 @@ impl<S: RunStore> Application<'_, S> {
         limit: usize,
         filter: impl Fn(&Value) -> bool,
     ) -> Result<Vec<Value>> {
+        self.studio_run_page(caller, offset, limit, None, filter)
+            .map(|(rows, _)| rows)
+    }
+
+    /// Match trigger registrations across releases without exposing dispatch payloads.
+    pub fn studio_run_page(
+        &self,
+        caller: &VerifiedCaller,
+        offset: usize,
+        limit: usize,
+        route: Option<&str>,
+        filter: impl Fn(&Value) -> bool,
+    ) -> Result<(Vec<Value>, bool)> {
         let store = self.runtime.store().state_store().ok_or_else(missing)?;
+        let binding = route
+            .map(serde_json::from_str::<(String, Option<String>)>)
+            .transpose()
+            .map_err(|_| Error("invalid triggered workflow".into()))?;
+        let mut registrations = std::collections::HashMap::new();
         let mut records = vec![];
         for (id, state) in store.list(&format!("execution:{}", self.settings.application))? {
             let Ok(run) = serde_json::from_value::<crate::GraphRun>(state.value) else {
                 continue;
             };
+            if let Some((trigger, target)) = &binding {
+                // Children may inherit the parent's trigger identity.
+                let Some(identity) = run.context.triggered_workflow_id.as_deref() else {
+                    continue;
+                };
+                if run.context.parent_run.is_some() {
+                    continue;
+                }
+                let registration = match registrations.entry(run.release.clone()) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let key = json!([self.settings.application, trigger, target, run.release]);
+                        let saved = store.load("triggered_workflows", &key.to_string())?;
+                        entry.insert(saved.map(|state| state.value).unwrap_or(Value::Null))
+                    }
+                };
+                if registration["triggered_workflow_id"] != identity
+                    || registration["definition"]["workflow"] != run.workflow
+                {
+                    continue;
+                }
+            }
             if self.inspect_run(&id, caller).is_err() {
                 continue;
             }
@@ -1031,6 +1071,16 @@ impl<S: RunStore> Application<'_, S> {
                 .and_then(|state| serde_json::from_value::<TraceContext>(state.value).ok())
                 .map(|ctx| ctx.trace_id);
             let mut row = run_summary(&run, false);
+            let agents: std::collections::BTreeSet<_> = run
+                .steps
+                .values()
+                .flat_map(|step| &step.attempt_history)
+                .flat_map(|attempt| &attempt.agent_loops)
+                .map(|record| &record.agent)
+                .collect();
+            if !agents.is_empty() {
+                row["agents"] = json!(agents);
+            }
             row["trace_id"] = json!(trace_id);
             records.push(row);
         }
@@ -1041,11 +1091,9 @@ impl<S: RunStore> Application<'_, S> {
                 .cmp(&a["created_ms"].as_u64())
                 .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
         });
-        Ok(records
-            .into_iter()
-            .skip(offset)
-            .take(limit.clamp(1, 200))
-            .collect())
+        let limit = limit.clamp(1, 200);
+        let more = records.len() > offset.saturating_add(limit);
+        Ok((records.into_iter().skip(offset).take(limit).collect(), more))
     }
     pub fn configured_graph(&self, g: &crate::Graph, s: &Snapshot) -> Result<crate::Graph> {
         let mut graph = g.clone();
@@ -1086,6 +1134,7 @@ impl<S: RunStore> Application<'_, S> {
             .load(agent360_core::telemetry::TRACE_SCOPE, &key)?
             .and_then(|v| serde_json::from_value(v.value).ok());
         let mut detail = run_summary(&run, true);
+        detail["flow"] = run.execution_flow();
         if run.context.service_revision.is_some() {
             detail["access"] = self
                 .recorded_access(&run)
@@ -1123,7 +1172,10 @@ fn run_summary(run: &crate::GraphRun, detail: bool) -> Value {
         run.status,
         RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
     ) {
-        start.zip(last).and_then(|(s, e)| e.checked_sub(s))
+        run.started_ms
+            .zip(run.ended_ms)
+            .or_else(|| start.zip(last))
+            .and_then(|(s, e)| e.checked_sub(s))
     } else {
         None
     };
@@ -1134,6 +1186,8 @@ fn run_summary(run: &crate::GraphRun, detail: bool) -> Value {
         _ => None,
     };
     let mut result = json!({"id":run.id,"created_ms":start,"time_from_attempt":run.created_ms.is_none()&&start.is_some(),"duration_ms":duration,"source":source,"workflow":run.workflow,"status":run.status,"release":run.release,"generation":run.context.config_generation,"agent":run.context.addressed_agent,"parent":run.context.parent_run});
+    result["started_ms"] = json!(run.started_ms);
+    result["ended_ms"] = json!(run.ended_ms);
     if run.status == RunStatus::Failed {
         let failed = attempts
             .clone()

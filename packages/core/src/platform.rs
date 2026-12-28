@@ -164,6 +164,12 @@ pub struct Invocation {
     /// Live observer; deliberately excluded from persisted invocation state.
     #[serde(skip)]
     pub progress: Option<std::sync::Arc<dyn crate::ProgressSink>>,
+    /// Each step attempt or isolated agent test owns its own collection.
+    #[serde(skip)]
+    pub agent_loops: Option<Arc<std::sync::Mutex<Vec<crate::AgentLoopRecord>>>>,
+    /// Registration key can differ from the model loop's display name.
+    #[serde(skip)]
+    pub loop_agent: Option<String>,
     /// A presentation hint for this request, never replayed as identity.
     #[serde(skip)]
     pub request_locale: Option<String>,
@@ -196,6 +202,14 @@ pub struct Invocation {
     pub trigger_event_id: Option<String>,
 }
 impl Invocation {
+    pub fn take_agent_loops(&self) -> Vec<crate::AgentLoopRecord> {
+        self.agent_loops
+            .as_ref()
+            .and_then(|loops| loops.lock().ok())
+            .map(|mut loops| std::mem::take(&mut *loops))
+            .unwrap_or_default()
+    }
+
     pub fn check_control(&self) -> Result<()> {
         if let Some(control) = &self.control {
             control.check()?;

@@ -1442,6 +1442,7 @@ impl<S: RunStore> Application<'_, S> {
             .unwrap_or_else(|| telemetry::Operation::start(telemetry::AGENT));
         let _context = execution.enter_context();
         let mut traced = context.clone();
+        traced.loop_agent = Some(key.to_owned());
         self.prepare_control("", &mut traced)?;
         traced.check_control()?;
         self.effective_agent(key, &mut traced)?;

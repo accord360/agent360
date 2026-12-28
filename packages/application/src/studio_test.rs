@@ -3,7 +3,7 @@ use crate::{Application, Effect};
 use agent360_core::{
     ContentBlock, Error, Invocation, Message, ModelRequest, Result, Role, RunStore,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn denied() -> Error {
     Error("component test failed".into())
@@ -28,6 +28,26 @@ impl<S: RunStore> Application<'_, S> {
         supported.then_some(sample)
     }
     pub fn studio_test(&self, key: &str, input: Value, base: i64) -> Result<Value> {
+        self.run_studio_test(key, input, base, &mut None)
+    }
+
+    /// Keep failures inspectable without returning raw execution errors.
+    pub fn studio_test_report(&self, key: &str, input: Value, base: i64) -> Result<Value> {
+        let mut flow = None;
+        match self.run_studio_test(key, input, base, &mut flow) {
+            Ok(output) => Ok(json!({"output":output,"flow":flow})),
+            Err(_) if flow.is_some() => Ok(json!({"failed":true,"flow":flow})),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn run_studio_test(
+        &self,
+        key: &str,
+        input: Value,
+        base: i64,
+        flow: &mut Option<Value>,
+    ) -> Result<Value> {
         self.studio_test_input(key).ok_or_else(denied)?;
         let snapshot = self.snapshot(None)?;
         if snapshot.generation != base || snapshot.release != self.settings.release {
@@ -36,13 +56,15 @@ impl<S: RunStore> Application<'_, S> {
         let (kind, id) = key.split_once('/').ok_or_else(denied)?;
         let context = Invocation {
             config_generation: Some(base),
+            agent_loops: (kind == "agent").then(Default::default),
             ..Invocation::default()
         };
         match kind {
-            "workflow" => self
-                .execute_workflow(id, input, context)?
-                .output
-                .ok_or_else(denied),
+            "workflow" => {
+                let run = self.execute_workflow(id, input, context)?;
+                *flow = Some(run.execution_flow());
+                run.output.ok_or_else(denied)
+            }
             "tool" => {
                 let tool = &self.tools[id];
                 tool.validate_input(&input)?;
@@ -66,7 +88,12 @@ impl<S: RunStore> Application<'_, S> {
                 } else {
                     input.to_string()
                 };
-                let answer = self.invoke_with_context(id, &text, &context)?;
+                let answer = self.invoke_with_context(id, &text, &context);
+                let loops = context.take_agent_loops();
+                if !loops.is_empty() {
+                    *flow = Some(json!({"loops":loops,"visits":[]}));
+                }
+                let answer = answer?;
                 if config["output_schema"].is_null() {
                     Ok(Value::String(answer))
                 } else {

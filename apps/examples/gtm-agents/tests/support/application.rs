@@ -288,17 +288,52 @@ fn for_each_calls_real_follow_up_with_distinct_child_ids() -> Result<()> {
     Ok(())
 }
 #[test]
+fn studio_test_reports_keep_visits_and_agent_loops_separate_from_payloads() -> Result<()> {
+    let app = Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
+    let report =
+        app.studio_test_report("workflow/capacity-plan", json!({"scheduled_at":32400}), 0)?;
+    assert_eq!(report["output"]["slots"], 18);
+    let flow = &report["flow"];
+    assert_eq!(flow["graph"]["nodes"].as_array().unwrap().len(), 4);
+    let visits: Vec<_> = flow["visits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["node"] == "days-remaining")
+        .collect();
+    assert_eq!(visits.len(), 6);
+    assert_eq!(visits[0]["targets"], json!(["estimate-day"]));
+    assert_eq!(visits[5]["targets"], json!(["total-capacity"]));
+    assert!(!flow.to_string().contains("scheduled_at"));
+    let failed = app.studio_test_report("workflow/capacity-plan", json!({}), 0)?;
+    assert_eq!(failed["failed"], true);
+    assert_eq!(failed["flow"]["status"], "failed");
+    assert!(failed.get("output").is_none());
+    let agent = app.studio_test_report("agent/hr", json!("Private test input"), 0)?;
+    assert_eq!(agent["flow"]["loops"][0]["agent"], "hr");
+    assert!(!agent["flow"].to_string().contains("Private test input"));
+    assert!(app.studio_test_report("agent/hr", json!("x"), 1).is_err());
+    Ok(())
+}
+
+#[test]
 fn studio_tests_use_authorized_registered_targets() -> Result<()> {
     let app = Application::from_config(configuration(Arc::new(MemoryRunStore::default()), false)?)?;
     for key in [
         "agent/hr",
         "model/hr",
         "tool/qualify_lead",
+        "tool/plan_agent360_pilot",
         "workflow/demo-follow-up",
     ] {
         let input = app.studio_test_input(key).unwrap().clone();
         let output = app.studio_test(key, input.clone(), 0)?;
-        assert!(output.is_string() || output["estimated_monthly_usd"] == 300);
+        if key == "tool/plan_agent360_pilot" {
+            assert_eq!(output["fit"], "pilot");
+            assert!(output["pass_if"].as_str().unwrap().contains("counter"));
+        } else {
+            assert!(output.is_string() || output["estimated_monthly_usd"] == 300);
+        }
         assert!(app.studio_test(key, input, 1).is_err());
         assert!(app.studio_test(key, json!(null), 0).is_err());
     }
@@ -1809,9 +1844,20 @@ fn one_entry_and_explicit_inventory() -> Result<()> {
                 "{}",
                 path.display()
             );
+            for boundary in ["builtins::START", "builtins::END"] {
+                assert_eq!(
+                    workflow.matches(boundary).count(),
+                    1,
+                    "{} must place {boundary} exactly once",
+                    path.display()
+                );
+            }
         }
     }
     let body = std::fs::read_to_string(root.join("agent360_src/project.rs")).unwrap();
+    for declaration in ["step(builtins::START);", "step(builtins::END);"] {
+        assert_eq!(body.matches(declaration).count(), 1, "{declaration}");
+    }
     assert!(!root.join("deployment").exists());
     assert_eq!(body.matches("triggered_workflow(").count(), 4);
     assert_eq!(

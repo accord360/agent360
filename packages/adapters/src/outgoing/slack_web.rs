@@ -11,6 +11,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+mod checks;
 mod notifications;
 mod progress;
 
@@ -91,6 +92,7 @@ pub struct SlackWebDelivery {
     client: reqwest::blocking::Client,
     endpoint: String,
     native_progress: bool,
+    checks: Arc<checks::Checks>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -128,6 +130,18 @@ impl SlackWebDelivery {
             Self::for_workspace(store, application, surface, team, bot_token, client)?;
         delivery.bot_user = Some(bot_user.into());
         Ok(delivery)
+    }
+
+    /// Read-only installation probe. Never construct a delivery or pin a workspace here.
+    pub(crate) fn inspect_bot(token: &str) -> Result<(String, String)> {
+        let client = Self::client(token)?;
+        let identity = Self::verified_installation(&client, token)?;
+        let team = Self::workspace_from_auth(&identity)?;
+        let user = identity["user_id"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| Error("Slack bot identity missing".into()))?;
+        Ok((team, user.to_owned()))
     }
 
     /// Construct an adapter pinned to a previously configured workspace.
@@ -187,8 +201,17 @@ impl SlackWebDelivery {
             client,
             endpoint: constants::SLACK_POST_MESSAGE.into(),
             native_progress: true,
+            checks: Arc::default(),
         })
     }
+    pub(crate) fn begin_check(&self, owner: &str, agent: &str) -> Result<(String, String)> {
+        self.checks.start(owner, agent)
+    }
+
+    pub(crate) fn check_status(&self, owner: &str, agent: &str, id: &str) -> &'static str {
+        self.checks.status(owner, agent, id)
+    }
+
     pub fn workspace(&self) -> &str {
         &self.team
     }
@@ -393,6 +416,9 @@ impl SlackDelivery for SlackWebDelivery {
         status: agent360_core::RunStatus,
     ) -> Result<()> {
         agent360_core::telemetry::observe(agent360_core::telemetry::SLACK_STATUS, || {
+            if status == agent360_core::RunStatus::Failed {
+                self.checks.observe(message, "failed");
+            }
             self.finish_status(message, status)
         })
     }
@@ -403,11 +429,27 @@ impl SlackDelivery for SlackWebDelivery {
         reason: Option<agent360_core::StopReason>,
     ) -> Result<()> {
         agent360_core::telemetry::observe(agent360_core::telemetry::SLACK_STATUS, || {
+            use agent360_core::RunStatus;
+            match status {
+                RunStatus::WaitingForApproval => self.checks.observe(message, "approval"),
+                RunStatus::Failed | RunStatus::Cancelled => self.checks.observe(message, "failed"),
+                RunStatus::Succeeded => self.checks.observe(message, "no_reply"),
+                _ => {}
+            }
             self.finish_status_reason(message, status, reason)
         })
     }
     fn deliver_reply(&self, message: &SlackMessage, content: &Value, id: &str) -> Result<()> {
-        self.reply_with_status(message, content, id)
+        let result = self.reply_with_status(message, content, id);
+        self.checks.observe(
+            message,
+            if result.is_ok() {
+                "delivered"
+            } else {
+                "unconfirmed"
+            },
+        );
+        result
     }
 
     fn validate_connection(&self) -> Result<()> {
@@ -426,6 +468,18 @@ impl SlackDelivery for SlackWebDelivery {
     }
     fn accepts(&self, surface: &str, team: &str) -> bool {
         surface == self.surface && team == self.team
+    }
+    fn observe_admission(&self, message: &SlackMessage, stage: crate::slack::SlackAdmission) {
+        use crate::slack::SlackAdmission;
+        let status = match stage {
+            SlackAdmission::VerifyingMember => "verifying_member",
+            SlackAdmission::Unlinked => "unlinked",
+            SlackAdmission::IdentityUnavailable => "identity_unavailable",
+            SlackAdmission::Rejected => "rejected",
+            SlackAdmission::QueueUnavailable => "queue_unavailable",
+            SlackAdmission::Accepted => "received",
+        };
+        self.checks.observe(message, status);
     }
     fn record_work(&self, work: SlackWork) -> Result<bool> {
         let scope = self.work_scope();

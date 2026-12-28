@@ -8,6 +8,7 @@ export type Target = {
   commit: string;
 };
 export type ReviewOperation =
+  | ({ kind: "create"; confirmation?: string } & import("./creation").Additions)
   | { kind: "read"; path: string }
   | { kind: "history" }
   | { kind: "inspect"; id: string }

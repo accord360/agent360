@@ -910,3 +910,51 @@ fn reviewed_gtm_diff_matrix() -> Reply<()> {
         |_| {},
     )
 }
+
+#[test]
+fn new_sdk_modules_require_opt_in_and_review_the_whole_plan() -> Reply<()> {
+    let state = std::env::temp_dir().join(nonce()?);
+    let remote = Customer::default();
+    let f = data();
+    let git = || PrivateGit {
+        files: f.clone(),
+        ..private()
+    };
+    let mut policy = prepared(&grant(), Hosting::SelfHosted, &f);
+    let mut cmd = json!({"kind":"create","modules":{
+      "src/agent360_src/agents/advisor.rs":"// Proposed Rust",
+      "src/agent360_src/agents/prompts/advisor.md":"Help the customer."
+    },"imports":["use super::agents::advisor::advisor;"],"declarations":["agent(advisor);"]});
+    let h = host(&state, &remote, policy.clone(), git())?;
+    let t = open(&h, &grant(), &git().commit)?;
+    assert_eq!(request(&h, &t, cmd.clone()), Err(Failure::Denied));
+    drop(h);
+    policy.owners.insert("studio/create".into());
+    let h = host(&state, &remote, policy, git())?;
+    let t = open(&h, &grant(), &git().commit)?;
+    let mut invalid = cmd.clone();
+    invalid["modules"][ENTRY] = json!("replace");
+    assert!(request(&h, &t, invalid).is_err());
+    let mut invalid = cmd.clone();
+    invalid["declarations"][0] = json!("agent(advisor); unsafe {}");
+    assert!(request(&h, &t, invalid).is_err());
+    let preview = request(&h, &t, cmd.clone())?;
+    assert_eq!(preview["plan"]["files"].as_array().unwrap().len(), 3);
+    assert!(
+        preview["plan"]["files"][0]["after"]
+            .as_str()
+            .unwrap()
+            .contains("agent(advisor);")
+    );
+    cmd["confirmation"] = preview["confirmation"].clone();
+    let mut changed = cmd.clone();
+    changed["modules"]["src/agent360_src/agents/prompts/advisor.md"] = json!("Changed");
+    assert_eq!(request(&h, &t, changed), Err(Failure::Stale));
+    assert_eq!(remote.0.lock().unwrap().writes, 0);
+    let receipt = request(&h, &t, cmd.clone())?;
+    assert_eq!(receipt["remote"]["id"], "41");
+    assert_eq!(request(&h, &t, cmd)?, receipt);
+    assert_eq!(remote.0.lock().unwrap().writes, 1);
+    std::fs::remove_file(state).unwrap();
+    Ok(())
+}

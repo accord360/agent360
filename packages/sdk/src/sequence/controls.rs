@@ -55,28 +55,50 @@ fn choose<T: DeserializeOwned + 'static>(
         }),
     }
 }
+/// A typed conditional with two terminal paths and one workflow output.
+pub struct ConditionalPaths(WorkflowBuilder);
+
+impl ConditionalPaths {
+    /// Both terminal paths return directly to the same structural END.
+    pub fn end(self, _: builtins::End) -> Result<Graph> {
+        self.0.build()
+    }
+}
+
 impl<I: DeserializeOwned, O: DeserializeOwned + 'static> Sequence<I, O> {
     /// Both paths consume the same type and produce the same result. They may have different lengths.
     pub fn conditional<T: DeserializeOwned>(
-        mut self,
+        self,
         b: &mut ProjectBindings<'_>,
         test: impl Fn(&O) -> bool + Send + Sync + 'static,
         yes: impl Into<Branch<O, T>>,
         no: impl Into<Branch<O, T>>,
     ) -> Result<Graph> {
+        self.conditional_paths(b, test, yes, no)?.end(builtins::END)
+    }
+
+    /// Prepare terminal paths for an explicit `.end(builtins::END)`.
+    pub fn conditional_paths<T: DeserializeOwned>(
+        mut self,
+        b: &mut ProjectBindings<'_>,
+        test: impl Fn(&O) -> bool + Send + Sync + 'static,
+        yes: impl Into<Branch<O, T>>,
+        no: impl Into<Branch<O, T>>,
+    ) -> Result<ConditionalPaths> {
         b.require_step("sdk.conditional")?;
         if self.builder.has_explicit_graph() {
             return Err(Error("cannot mix typed paths and explicit nodes".into()));
         }
         let (yes, no) = (yes.into(), no.into());
         self.last.next = choose(test, yes.nodes[0].id.clone(), no.nodes[0].id.clone());
-        self.builder
-            .contract::<I, T>()
-            .steps(self.prefix)
-            .step(self.last)
-            .steps(yes.nodes)
-            .steps(no.nodes)
-            .build()
+        Ok(ConditionalPaths(
+            self.builder
+                .contract::<I, T>()
+                .steps(self.prefix)
+                .step(self.last)
+                .steps(yes.nodes)
+                .steps(no.nodes),
+        ))
     }
 
     /// Launch independent paths. The reducer receives results in declaration order.
