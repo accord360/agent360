@@ -1,0 +1,45 @@
+.linked-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-block: 18px 28px;
+}
+.linked-settings .linked-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(10rem, 1fr);
+  gap: 16px;
+}
+.linked-settings .linked-fields label {
+  display: grid;
+  gap: 8px;
+}
+.linked-settings .agent-general,
+.linked-settings footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.linked-settings footer {
+  justify-content: flex-end;
+  padding-top: 16px;
+  border-top: 1px solid var(--a360-border);
+}
+.linked-settings footer small {
+  margin-right: auto;
+}
+.linked-settings summary {
+  cursor: pointer;
+}
+.linked-settings code {
+  overflow-wrap: anywhere;
+}
+.linked-settings .se-changes {
+  height: auto;
+  max-height: 40vh;
+}
+@media (max-width: 720px) {
+  .linked-settings .linked-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

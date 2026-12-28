@@ -1,5 +1,5 @@
 use agent360_sdk::workspace::{Inventory, ProjectBinding};
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 fn fixture(root: &Path, id: &str) -> ProjectBinding {
     let relative = format!("apps/{id}");
     let dir = root.join(&relative);
@@ -44,30 +44,6 @@ fn discovery_is_authorized_explicit_and_drift_sensitive() {
     let restricted = Inventory::load(&root, &grants[..1]).unwrap();
     assert!(restricted.select(None).is_err());
     assert!(restricted.select(Some("coding-agents")).is_err());
-    let cli = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_agent360"))
-            .arg("projects")
-            .args(args)
-            .env("AGENT360_WORKSPACE_ROOT", &root)
-            .env(
-                "AGENT360_PROJECT_BINDINGS",
-                serde_json::to_string(&grants[..1]).unwrap(),
-            )
-            .output()
-            .unwrap()
-    };
-    let out = cli(&["list"]);
-    assert!(out.status.success());
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
-        serde_json::json!(restricted.projects)
-    );
-    let denied = cli(&["show", "--project", "coding-agents"]);
-    assert!(
-        !denied.status.success()
-            && denied.stdout.is_empty()
-            && !String::from_utf8_lossy(&denied.stderr).contains("coding")
-    );
     fs::write(&path, format!("{raw}# revision\n")).unwrap();
     assert_ne!(
         load()
@@ -191,20 +167,6 @@ fn compiled_roots_select_their_own_primary_and_consumer() -> agent360_sdk::Resul
                 entries[&format!("consumer/{id}")]
                     .dependencies
                     .contains("storage/primary")
-            );
-            let cli = Command::new(env!("CARGO_BIN_EXE_agent360"))
-                .args(["projects", "show", "--project", id])
-                .env("AGENT360_WORKSPACE_ROOT", &root)
-                .env(
-                    "AGENT360_PROJECT_BINDINGS",
-                    serde_json::to_string(&grants).unwrap(),
-                )
-                .output()
-                .unwrap();
-            assert!(cli.status.success());
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&cli.stdout).unwrap(),
-                serde_json::json!(target)
             );
             let workspace = Workspace {
                 project: target.binding.id.clone(),

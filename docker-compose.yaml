@@ -119,6 +119,11 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: http://victoria-metrics:8428/opentelemetry/v1/metrics
       OTEL_METRIC_EXPORT_INTERVAL: "10000"
       OTEL_EXPORTER_OTLP_TIMEOUT: "2000"
+      # The host selects a profile name to link. Leave unset for an unlinked harness.
+      AGENT360_STUDIO_LINKED:
+      AGENT360_LOCAL_REPOSITORY: "${AGENT360_LOCAL_REPOSITORY:-accord360/agent360}"
+      AGENT360_STUDIO_SURFACE_DIR: "${AGENT360_STUDIO_LINKED:+/studio-state}"
+      AGENT360_STUDIO_SURFACE_KEY_DIR: "${AGENT360_STUDIO_LINKED:+/studio-keys}"
       AGENT360_GTM_PRIVATE_STUDIO: "1"
       AGENT360_EXAMPLE_STUDIO_TOKEN: "${AGENT360_EXAMPLE_STUDIO_TOKEN:-}"
       AGENT360_EXAMPLE_TOKEN: "${AGENT360_EXAMPLE_TOKEN:-agent360-local-demo-only}"
@@ -137,6 +142,7 @@ services:
     volumes:
       - telemetry-key:/telemetry-key:ro
       - gtm-studio-state:/studio-state
+      - gtm-studio-keys:/studio-keys
       - gtm-studio-ipc:/studio-ipc
     networks:
       telemetry: {}
@@ -160,32 +166,112 @@ services:
     depends_on:
       example-gtm-agents-harness:
         condition: service_healthy
+      example-gtm-agents-source:
+        condition: service_healthy
+        required: false
+      example-gtm-agents-writer:
+        condition: service_healthy
+        required: false
     environment:
+      AGENT360_STUDIO_READER: "${AGENT360_LOCAL_REPOSITORY:+/source-ipc/source.sock}"
+      AGENT360_STUDIO_WRITER: "${AGENT360_STUDIO_LINKED:+/ipc/writer.sock}"
+      AGENT360_SOURCE_APPROVAL_DIR: /studio/source-approvals
       AGENT360_SOURCE_PROJECT: gtm-agents-demo
-      AGENT360_COMPONENT_ROOT: /studio/project
-      AGENT360_GATEWAY_LOGS: "1"
       AGENT360_STUDIO_LABEL: GTM Agents
       AGENT360_PUBLIC_API: http://127.0.0.1:${AGENT360_GTM_AGENTS_API_PORT:-8000}
       HOST: 0.0.0.0
       PORT: "3612"
       STUDIO_ORIGIN: http://127.0.0.1:3000
-      AGENT360_SERVER: http://127.0.0.1:3600
+      AGENT360_STUDIO_SOCKET: /studio-ipc/admin.sock
     ports:
       - "127.0.0.1:3000:3612"
     user: "65532:65532"
     volumes:
       - gtm-studio-ipc:/studio-ipc:ro
-      - type: bind
-        source: ./apps/examples/gtm-agents/studio.bindings.json
-        target: /studio/project/studio.bindings.json
-        read_only: true
-        bind:
-          create_host_path: false
+      - gtm-source-ipc:/source-ipc:ro
+      - gtm-writer-ipc:/ipc:ro
     networks: [edge]
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:3612/').then(r => process.exit(r.ok ? 0 : 1))"]
+      test: [CMD, curl, --fail, --silent, http://127.0.0.1:3612/ready]
       interval: 10s
       timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  # Private connectors. Set AGENT360_STUDIO_SOURCE or AGENT360_STUDIO_LINKED
+  # to the selected profile (full or gtm-agents). Only the writer can change src.
+  example-gtm-agents-source:
+    profiles: ["${AGENT360_STUDIO_SOURCE:-studio-source}", "${AGENT360_STUDIO_LINKED:-studio-local}"]
+    build:
+      context: .
+      dockerfile: apps/studio-web/Dockerfile
+      secrets: [studio-npmrc]
+    command: [studio, connector, reader]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "65532:65532"
+    environment:
+      SOURCE_SOCKET: /source-ipc/source.sock
+      SOURCE_REPOSITORY: "${AGENT360_LOCAL_REPOSITORY:-}"
+    volumes:
+      - gtm-source-ipc:/source-ipc
+      - gtm-source-state:/state
+      - type: bind
+        source: ./.git
+        target: /repo/.git
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD-SHELL, "test -S /source-ipc/source.sock"]
+      interval: 3s
+      timeout: 2s
+      retries: 8
+    restart: unless-stopped
+
+  example-gtm-agents-writer:
+    profiles: ["${AGENT360_STUDIO_LINKED:-studio-local}"]
+    build:
+      context: .
+      dockerfile: apps/studio-web/Dockerfile
+      secrets: [studio-npmrc]
+    command: [studio, connector, writer]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "65532:65532"
+    environment:
+      SOURCE_REPOSITORY: "${AGENT360_LOCAL_REPOSITORY:-}"
+      SOURCE_BRANCH: "${AGENT360_LOCAL_BRANCH:-}"
+      SOURCE_SETTINGS_BRANCH: "${AGENT360_LOCAL_SETTINGS_BRANCH:-}"
+      SOURCE_DIRECTORY: apps/examples/gtm-agents
+      SOURCE_PROJECT: default
+      SOURCE_APPLICATION: gtm-agents-demo
+      SOURCE_ROLE: ${AGENT360_LOCAL_ROLE:-prompt}
+      SOURCE_ROUTE_TARGETS: ${AGENT360_LOCAL_ROUTE_TARGETS:-}
+    volumes:
+      - gtm-writer-ipc:/ipc
+      - gtm-writer-state:/state
+      - type: bind
+        source: ./.git
+        target: /repo/.git
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./apps/examples/gtm-agents/studio.bindings.json
+        target: /repo/apps/examples/gtm-agents/studio.bindings.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./apps/examples/gtm-agents/src
+        target: /repo/apps/examples/gtm-agents/src
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD-SHELL, "test -S /ipc/writer.sock"]
+      interval: 3s
+      timeout: 2s
       retries: 6
     restart: unless-stopped
 
@@ -266,6 +352,13 @@ volumes:
   postgres-data:
   gtm-studio-ipc:
   gtm-studio-state:
+  gtm-studio-keys:
+  gtm-writer-state:
+  gtm-writer-ipc:
+  gtm-source-ipc:
+  gtm-source-state:
+    # A verified replacement checkout needs a fresh approval store.
+    name: ${AGENT360_LOCAL_SOURCE_VOLUME:-${COMPOSE_PROJECT_NAME}_gtm-source-state}
 
 secrets:
   studio-npmrc:

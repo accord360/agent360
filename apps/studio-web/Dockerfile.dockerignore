@@ -1,10 +1,48 @@
+# Send only workspace manifests, source and required packaged resources.
+# Keep this at the root so classic Docker builders also apply it.
 **
+!Cargo.toml
+!Cargo.lock
+!apps/
+!apps/**/
+!apps/**/Cargo.toml
+!apps/**/*.rs
+!apps/**/*.py
+!apps/**/requirements.lock
+!packages/
+!packages/**/
+!packages/**/Cargo.toml
+!packages/**/*.rs
+!packages/**/*.py
+!packages/**/*.sql
+
+# Exclude local output and credentials even inside a source directory.
+**/target
+**/.env*
+**/.secrets
+**/.aws
+**/credentials
+**/credentials.toml
+
+# Rust include_str! assets used by the GTM harness and SDK.
+!apps/examples/gtm-agents/src/agent360_src/agents/prompts/*.md
+!apps/examples/gtm-agents/src/agent360_src/**/*.json
+!apps/examples/gtm-agents/src/agent-defaults.json
+!apps/examples/gtm-agents/src/studio.json
+!apps/examples/gtm-agents/studio.bindings.json
+!packages/application/src/messaging/schemas/*.json
+!packages/sdk/ui/ReactChat.tsx
+!packages/sdk/templates/src/agent360_src/agents/prompts/*.md
+
+
+
+!apps/examples/gtm-agents/ngrok-slack-policy.yml
+
 !apps/studio-web/package.json
 !apps/studio-web/bun.lock
 !apps/studio-web/.npmrc
 !apps/studio-web/tsconfig.json
 !apps/studio-web/vite.config.ts
-!apps/studio-web/compose.mjs
 !apps/studio-web/src/**/*.ts
 !apps/studio-web/src/**/*.tsx
 !apps/studio-web/src/**/*.css
@@ -12,6 +50,3 @@
 !brand/agent360/Logos/*.svg
 !brand/agent360/Web/*.png
 !brand/agent360/Web/site.webmanifest
-!apps/studio-web/source-proxy.mjs
-
-!apps/studio-web/approve-source.mjs

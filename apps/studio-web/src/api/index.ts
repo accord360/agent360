@@ -1,11 +1,4 @@
-import { createServerFn } from "@tanstack/react-start";
-import {
-  getRequestHeader,
-  getCookie,
-  setCookie,
-  deleteCookie,
-  setResponseHeader,
-} from "@tanstack/react-start/server";
+import { presentCatalog } from "./catalog";
 export type Builtin = {
   category?: string;
   schema?: Record<string, unknown>;
@@ -191,47 +184,35 @@ export type Command = {
   source?: number;
   config?: Config;
 };
-export const request = createServerFn({ method: "POST" })
-  .validator((input: Command) => input)
-  .handler(async ({ data }) => {
-    setResponseHeader("Cache-Control", "no-store");
-    const origin = process.env.STUDIO_ORIGIN || "http://127.0.0.1:3612";
-    if (getRequestHeader("origin") !== origin)
-      return { error: "Invalid Studio origin" };
-    const { execute } = await import("./gateway.server");
-    const session = getCookie("agent360-session");
-    const result = await execute(data, session);
-    if (result.session)
-      setCookie("agent360-session", result.session, {
-        httpOnly: true,
-        sameSite: "strict",
-        secure: origin.startsWith("https:"),
-        path: "/",
-        maxAge: 3600,
-      });
-    if (data.action === "disconnect" || result.status === 401)
-      deleteCookie("agent360-session", { path: "/" });
-    return { json: result.json, error: result.error };
-  });
-export async function api<T>(cmd: Command): Promise<T> {
-  const r = await request({ data: cmd });
-  if (r.error || !r.json) throw new Error(r.error || "Studio is unavailable");
-  return JSON.parse(r.json) as T;
-}
 
-// Return the upstream body directly so the gateway does not buffer the conversation.
-export const watchTest = createServerFn({ method: "POST" })
-  .validator((input: Config) => input)
-  .handler(async ({ data }) => {
-    if (
-      getRequestHeader("origin") !==
-      (process.env.STUDIO_ORIGIN || "http://127.0.0.1:3612")
-    )
-      return new Response(null, { status: 403 });
-    const { execute } = await import("./gateway.server");
-    const r = await execute(
-      { action: "test-stream", config: data },
-      getCookie("agent360-session"),
-    );
-    return r.stream ?? new Response(null, { status: r.status });
+function send(cmd: Command, signal?: AbortSignal) {
+  const { action, ...body } = cmd;
+  return fetch("/api/studio/v1/" + action, {
+    method: "POST",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    signal,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
   });
+}
+export async function api<T>(cmd: Command): Promise<T> {
+  const response = await send(cmd);
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || "Studio is unavailable");
+  if (cmd.action === "catalog")
+    return (await presentCatalog(data, (i) =>
+      api<Detail>({ action: "detail", key: i.key }),
+    )) as T;
+  return data as T;
+}
+export function watchTest({
+  data,
+  signal,
+}: {
+  data: Config;
+  signal?: AbortSignal;
+}) {
+  return send({ action: "test-stream", config: data }, signal);
+}

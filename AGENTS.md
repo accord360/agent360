@@ -38,6 +38,7 @@ This repository is an initial scaffold, not the complete Phase 1 implementation.
 
 - `apps/examples/`: category directory; gtm-agents/ is a runnable application crate.
 - `packages/adapters/`: incoming API/CLI, outgoing service clients/delivery, shared transport contracts and process startup.
+- `apps/cli/` builds the `agent360` executable. `apps/studio-api/` hosts Axum, static Studio assets and the private source connector.
 - `apps/studio-web/`: connection and view-data library and web UI with React, TanStack Start, Bun, Tailwind and @accord360/ui.
 - `packages/`: reusable core, application, adapters, macros, SDK, runtime, storage and provider libraries. Packages must not depend on crates in `apps/`.
 - `docs/`: product and development documentation; keep the root README concise.

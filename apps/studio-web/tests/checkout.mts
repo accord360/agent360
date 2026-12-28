@@ -14,9 +14,9 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { database, Writer } from "../writer/writer.ts";
-import { replaceFiles } from "../writer/journal.ts";
-import { grants, select } from "../writer/checkout.ts";
+import { database, Writer } from "./migration/writer.ts";
+import { replaceFiles } from "./migration/journal.ts";
+import { grants, select } from "./migration/checkout.ts";
 
 const prompt = "src/agent360_src/agents/prompts/demo.md",
   code = "src/agent360_src/tools/demo.rs",

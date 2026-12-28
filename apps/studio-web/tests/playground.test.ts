@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { conversationRequest, readEvents } from "../src/api/playground";
-import { execute } from "../src/api/gateway.server";
+import { execute } from "./migration/gateway.server";
 import { studioSearch } from "../src/navigation";
 
 test("old agent chat links open Playground without reusing a live thread", () => {

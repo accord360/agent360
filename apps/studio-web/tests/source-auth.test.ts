@@ -7,8 +7,8 @@ import {
   sourceAction,
   completeGitHub,
   invoke,
-} from "../src/api/sources.server";
-import { begin, methods, cancelAttempt } from "../src/api/sourceAuth.server";
+} from "./migration/sources.server";
+import { begin, methods, cancelAttempt } from "./migration/sourceAuth.server";
 
 test("connection methods require host setup and reject the legacy browser login verb", async () => {
   const saved = process.env.AGENT360_GITHUB_HOST,

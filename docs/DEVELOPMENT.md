@@ -24,6 +24,43 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 `Cargo.lock` is included for repeatable workspace builds. Packages are unpublished;
 the core license remains undecided as specified in PRODUCT.md.
 
+## Launch Studio with the Rust CLI
+
+Build `cargo build --locked -p agent360-cli --bin agent360` and put `target/debug` on your PATH. Existing `agent360 projects` and `agent360 sources` commands keep their SDK contracts. The CLI uses Clap to generate help from its command definitions. Run `agent360 --help`, `agent360 studio setup --help` or `agent360 sources open --help` without Docker.
+
+From the repository root, configure `STUDIO_NPMRC` (defaults to `$HOME/.npmrc`), `GEMINI_API_KEY`, `AGENT360_EXAMPLE_TOKEN` and `AGENT360_COMPOSE_POSTGRES_PASSWORD` in your environment. Use dedicated credentials. Setup does not read a checkout's Compose overrides or source an environment file.
+
+```sh
+agent360 studio setup
+agent360 studio start
+agent360 studio status --json
+agent360 studio doctor
+```
+
+Setup writes `.agent360/studio/studio.toml` and `docker-compose.yaml` (JSON syntax is valid YAML). Review both before starting. The GTM selector is `gtm-agents`, the application is `gtm-agents-demo`. Studio opens on loopback port 3000 and the public API on 8000. Use the private harness Studio token from its state volume. Setup reserves independent volumes. It does not migrate the existing stack. If ports are occupied use `--studio-port 3100 --api-port 8100` at setup. Keep setup directories and credential material private.
+
+```sh
+agent360 studio setup --path "$HOME/dev/team studio" --monorepo-root . --project gtm-agents
+agent360 studio start --path "$HOME/dev/team studio"
+```
+
+Repeat `--project ID` to select several authorized applications. A start override may narrow this selection. Other containers remain running. Use `--update` with the intended options to change an intact setup after reviewing the selection. Preserve edited or interrupted output and choose a new path if the CLI cannot recover it. Declared workspaces require the [workspace grants](WORKSPACE_STORAGE.md). Leave Slack off by default, select `--slack socket` for outbound connections or `--slack http` for the policy-restricted tunnel. Supply the GTM Slack variables from the example guide and, for HTTP, `NGROK_AUTHTOKEN` and the public HTTPS origin. Never run two consumers against the same Slack app.
+
+Standalone SDK packages need a v2 map, `src/agent360_src/project.rs` and a launch recipe. For external roots build the trusted Studio image once from Agent360 with `docker build --secret id=studio-npmrc,src="$HOME/.npmrc" -f apps/studio-web/Dockerfile -t agent360-studio:local .`. The harness must contain curl, implement the private admin socket, and listen on the declared internal port.
+
+```toml
+[package.metadata.agent360.studio]
+version = 1
+dockerfile = "Dockerfile"
+port = 3600
+health = "/health"
+admin = "/studio-ipc/admin.sock"
+services = ["postgres", "victoria"]
+config = ["MODEL_KEY"]
+```
+
+Use either a project-relative Dockerfile or `image` pinned by SHA-256. Supported services are PostgreSQL and the Victoria stack. Additional inputs use `AGENT360_<PROJECT>_<NAME>` with uppercase project IDs and underscores. The harness receives each input by its declared name. Project build instructions execute only at start. Review untrusted build contexts first.
+
 ## Pre-commit checks
 
 The repository-local `.githooks/pre-commit` hook checks formatting, runs Clippy
@@ -67,7 +104,7 @@ code lives in `packages/`, and packages have no dependencies on app crates.
 `packages/adapters/src/outgoing/slack_web.rs` owns Slack Web API delivery.
 Shared Slack contracts live in `src/slack.rs`; SDK-provided process startup lives in
 `packages/adapters/src/bootstrap/`. The SDK exposes `api`, `cli`, `incoming`, `outgoing` and `slack`.
-The redundant standalone CLI and server crates have been removed.
+The host CLI lives in `apps/cli`. The standalone Studio transport lives in `apps/studio-api`.
 
 | Crate | Responsibility in this scaffold |
 | --- | --- |
@@ -185,3 +222,11 @@ The host caps both agents at four calls and 1024 output tokens while the project
 allows up to eight calls. The configuration tests use an inert local API key
 and inspect options without making a provider request. Regenerate source
 metadata after changing the inventory.
+
+### Studio launch checks
+
+`studio start` verifies the saved configuration, host grants, required environment variables, ports and the selected dependency graph before launching Docker Compose. Run `studio status` for the saved services and local URLs. Run `studio doctor` to also check inputs, source identity, port ownership and Compose validation. Both support `--path DIR --json`. The result contains `ok`, `stack`, `studio`, `projects`, `services` and `other_services` when the stack can be inspected. Invalid inputs return `ok: false` with an error. Unavailable or unhealthy services return a nonzero exit status. A subset launch leaves other services alone. Repeating start without selectors restores the saved defaults.
+
+For agent settings alone, use `AGENT360_LOCAL_ROLE=settings` with `--linked settings` and the matching branch and repository below. See [reviewing an agent diff](STUDIO.md#edit-an-agent-through-git) for the root Compose setup.
+
+To grant source creation explicitly, export `AGENT360_LOCAL_ROLE=creator`, `AGENT360_LOCAL_BRANCH` and `AGENT360_LOCAL_REPOSITORY` on the trusted host. Pass matching `--linked creator --branch "$AGENT360_LOCAL_BRANCH" --repository "$AGENT360_LOCAL_REPOSITORY"` to setup. The Docker VM must be able to mount the checkout. A generated stack uses `docker compose -f /path/to/setup/docker-compose.yaml exec -T studio agent360 studio approve-source CODE` for a local source approval. See [Axum settings](STUDIO.md#axum-transport-and-local-development) for development and rollback.

@@ -1,6 +1,3 @@
-import { createServerFn } from "@tanstack/react-start";
-import { setResponseHeader } from "@tanstack/react-start/server";
-
 export type Target = {
   instance: string;
   locator: string;
@@ -86,7 +83,12 @@ export type View = {
   components: { key: string; class: string; files: string[] }[];
 };
 export type SourceResult = {
-  methods?: { local: boolean; github: boolean; compose: boolean };
+  methods?: {
+    local: boolean;
+    github: boolean;
+    compose: boolean;
+    generated?: boolean;
+  };
   approval?: string;
   deadline?: number;
   authorize?: string;
@@ -100,10 +102,18 @@ export type SourceResult = {
   error?: string;
   expires?: number;
 };
-export const sourceRequest = createServerFn({ method: "POST" })
-  .validator((data: SourceCommand) => data)
-  .handler(async ({ data }) => {
-    setResponseHeader("Cache-Control", "no-store");
-    const { handleSource } = await import("./sourceHandlers.server");
-    return handleSource(data);
+export async function sourceRequest({
+  data,
+}: {
+  data: SourceCommand;
+}): Promise<SourceResult> {
+  const response = await fetch("/api/studio/v1/source", {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(data),
   });
+  return response.json();
+}

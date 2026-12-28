@@ -503,3 +503,34 @@ impl SourceHost {
         self.reconcile(p, &key, &id, Some(&event.delivery), c)
     }
 }
+
+/// Apply the same source safety policy to an isolated local comparison.
+pub fn validate_source_text(text: &str) -> Reply<()> {
+    edit::safe(text)
+}
+/// Validate a local settings edit against the registered schema.
+pub fn validate_source_fields(schema: &Value, data: &Value) -> Reply<()> {
+    edit::fields(schema, data)
+}
+/// Register newly generated modules without replacing existing project code.
+/// The caller must independently authorize every path and verify absence on disk.
+pub fn register_modules(
+    before: &str,
+    modules: &BTreeMap<String, String>,
+    imports: Vec<String>,
+    declarations: Vec<String>,
+) -> Reply<String> {
+    edit::safe(before)?;
+    for (file, body) in modules {
+        check(crate::valid_source_path(file) && !body.trim().is_empty())?;
+        edit::safe(body)?;
+    }
+    let next = edit::Additions {
+        modules: modules.clone(),
+        imports,
+        declarations,
+    }
+    .insert(before)?;
+    edit::safe(&next)?;
+    Ok(next)
+}

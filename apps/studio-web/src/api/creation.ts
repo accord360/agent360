@@ -1,5 +1,5 @@
-// Portable SDK templates. Both the browser preview and development writer use
-// this module. Only the writer may resolve a project or apply changes.
+// Portable SDK templates for manual and hosted review. The private Rust writer
+// generates local changes independently from the typed form fields.
 export type AgentInput = {
   name: string;
   id: string;

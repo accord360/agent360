@@ -113,6 +113,50 @@ fn named(spy: &Arc<Spy>, tokens: u32) -> Model {
         )
         .resolve(spy)
 }
+#[test]
+fn preferred_agent_profile_requires_approval_and_keeps_the_registered_base() -> Result<()> {
+    let spy = Arc::new(Spy::default());
+    let build = |preferred: &str| {
+        let profiles = Project::builder("profiles", ROOT)
+            .model("fast", named(&spy, 128), ROOT)
+            .model("careful", named(&spy, 512), ROOT)
+            .model("other", named(&spy, 256), ROOT);
+        let builder = agent360_sdk::LlmAgent::new("Demo")
+            .instructions(PROMPT)
+            .model_profile("fast")
+            .prefer_profile(preferred)
+            .approve_profile("careful")
+            .limits(3);
+        Named::new("demo", AGENT, builder)
+            .select_agent(profiles)?
+            .build()
+    };
+    let project = build("careful")?;
+    let agent = project.agent("demo")?;
+    let definition = agent.definition();
+    assert_eq!(definition.model_options.max_output_tokens, Some(512));
+    assert_eq!(definition.policy.execution.profiles.default, "careful");
+    assert!(
+        definition
+            .policy
+            .execution
+            .profiles
+            .entries
+            .contains_key("fast")
+    );
+    assert_eq!(
+        build("fast")?
+            .agent("demo")?
+            .definition()
+            .model_options
+            .max_output_tokens,
+        Some(128)
+    );
+    assert!(build("other").is_err());
+    assert_eq!(spy.invocations.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
 fn catalog(spy: &Arc<Spy>) -> agent360_sdk::ProjectBuilder {
     let other = ProjectAgent::new("reader", AGENT, PROMPT, "fast").max_model_calls(3);
     Project::builder("profiles", ROOT)

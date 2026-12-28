@@ -3,7 +3,7 @@ import { realpathSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { App, Item } from "../src/api";
-import { projectComponents } from "../src/api/project-components.server";
+import { projectComponents } from "./migration/project-components.server";
 import { groupProject } from "../src/api/project-components";
 
 const app: App = {

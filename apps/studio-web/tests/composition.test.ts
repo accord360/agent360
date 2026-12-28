@@ -7,7 +7,7 @@ import {
   type RouteInfo,
   type Entry,
 } from "../src/api/composition";
-import { execute } from "../src/api/gateway.server";
+import { execute } from "./migration/gateway.server";
 
 const entry = (key: string): Entry => ({
   key,

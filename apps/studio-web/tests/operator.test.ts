@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { operator } from "../src/api/operator.server";
+import { operator } from "./migration/operator.server";
 test("operator preserves scope, gap, cancellation and denial without replay", async () => {
   let calls = 0;
   const page = await operator(

@@ -21,6 +21,20 @@ export type Checkout = {
   paths: Record<string, string[]>;
   writable: boolean;
   createRust?: boolean;
+  settingsGranted?: boolean;
+  sourceCurrent?: boolean;
+  agentSettings?: Record<
+    string,
+    {
+      values: {
+        name: string;
+        max_model_calls?: number;
+        [field: string]: unknown;
+      };
+      model: string;
+      limits: { minimum: number; maximum: number } | null;
+    }
+  >;
   writers?: Record<string, Descriptor["writer"]>;
   blocked?: Record<string, string>;
 };

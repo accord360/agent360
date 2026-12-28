@@ -1,6 +1,6 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { nitro } from "nitro/vite";
+
 import { defineConfig } from "vite";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -25,11 +25,19 @@ for (const asset of [
 }
 export default defineConfig({
   publicDir,
-  server: { host: "127.0.0.1", port: 3612 },
+  server: {
+    host: "127.0.0.1",
+    port: 3612,
+    proxy: {
+      "/api/studio": "http://127.0.0.1:3613",
+      "/auth/github": "http://127.0.0.1:3613",
+    },
+  },
   plugins: [
     tailwindcss(),
-    tanstackStart(),
-    nitro({ preset: "node-server" }),
+    tanstackStart({
+      spa: { enabled: true, prerender: { outputPath: "/index.html" } },
+    }),
     react(),
   ],
 });

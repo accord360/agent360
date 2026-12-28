@@ -66,9 +66,30 @@ def main():
             assert studio['AGENT360_STUDIO_LABEL'] == 'GTM Agents'
             assert 'AGENT360_EXAMPLE_STUDIO_TOKEN' not in studio
             mounts = services['example-gtm-agents-studio-web']['volumes']
-            assert [(m['target'], m['read_only']) for m in mounts] == [('/studio-ipc', True)]
+            assert [(m['target'], m['read_only']) for m in mounts] == [
+                ('/studio-ipc', True), ('/source-ipc', True), ('/ipc', True)]
+            assert not studio.get('AGENT360_STUDIO_WRITER') and not studio.get('AGENT360_STUDIO_READER')
+            assert not services['example-gtm-agents-harness']['environment'].get('AGENT360_STUDIO_LINKED')
             assert studio['STUDIO_ORIGIN'] == 'http://127.0.0.1:3000'
             assert 'http://example-gtm-agents-harness:3600' in services['ngrok']['command']
+        fixture_env.write_text(fixture_env.read_text() + 'AGENT360_LOCAL_REPOSITORY=local/demo\n'
+                               'AGENT360_LOCAL_BRANCH=topic\nAGENT360_STUDIO_SOURCE=full\n')
+        discovery = profile_config('full')['services']
+        assert set(discovery) == expected | {'example-gtm-agents-source'}
+        assert not discovery['example-gtm-agents-studio-web']['environment']['AGENT360_STUDIO_WRITER']
+        fixture_env.write_text(fixture_env.read_text().replace('STUDIO_SOURCE=full', 'STUDIO_LINKED=full'))
+        linked = profile_config('full')['services']
+        assert set(linked) == set(discovery) | {'example-gtm-agents-writer'}
+        assert linked['example-gtm-agents-harness']['environment']['AGENT360_STUDIO_LINKED']
+        web = linked['example-gtm-agents-studio-web']
+        assert web['environment']['AGENT360_STUDIO_WRITER'] == '/ipc/writer.sock'
+        assert web['environment']['AGENT360_STUDIO_READER'] == '/source-ipc/source.sock'
+        assert all(m['read_only'] and m['type'] == 'volume' for m in web['volumes'])
+        for suffix in ('source', 'writer'):
+            connector = linked['example-gtm-agents-' + suffix]
+            assert connector['network_mode'] == 'none' and not connector.get('ports')
+            writable = [m['target'] for m in connector['volumes'] if m['type'] == 'bind' and not m.get('read_only')]
+            assert writable == (['/repo/apps/examples/gtm-agents/src'] if suffix == 'writer' else [])
         # Only the persistence pair runs in this isolated test.
         config.pop('secrets', None)
         config['name'] = project
