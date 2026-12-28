@@ -24,23 +24,57 @@ The cloud clients use fixed origins, no redirects and no retry. Host grants are 
 
 ## Connect a project
 
-Open **Connect project** on the sign-in page or in the sidebar at `/connect-project`. Enter a connector access token. The project session is independent of harness sign-in. Select **Local folder** or **Hosted Git**, then the installation, approved repository, branch and project. A detached local checkout shows its exact commit. Studio shows the project directory, entry point, Git commit, file inventory and any matching build and deployment evidence. Refresh resolves a new head and invalidates the previous confirmation. Switch project to select another root. Disconnect releases the source session. None of these actions updates a checkout or deployment.
+Open **Connect project** on the sign-in page or in the sidebar at `/connect-project`. Choose **Open local repository** or **Connect with GitHub**. Studio shows which integrations the operator has enabled. Neither asks you for a token. Harness sign-in stays separate. After authorization, choose an installation, approved repository, branch and project. A detached local checkout shows its exact commit. Studio shows the project directory, entry point, Git commit, file inventory and any matching build and deployment evidence. Refresh resolves a new head and invalidates the previous confirmation. Switch project to select another root. Disconnect releases the source session. None of these actions updates a checkout or deployment.
 
 Source access is off by default. The existing Compose writer and runtime token do not grant access to this connector. The stock Studio image needs a separate trusted connector executable before the picker can be enabled. One way to deploy it is to include a compatible Linux build of `agent360` and Git in a private Studio image. For a managed installation, use a platform-approved executable that forwards the same requests to your isolated connector service. Never install a customer binary in shared Studio or bind a developer's home directory into it.
 
+### Connect with a GitHub folder link
+
+Choose **Connect with GitHub**, authorize the GitHub App and return to Studio. If you cancel, start again from Connect project. The host must have a GitHub.com installation with read access to the repository and an approved project mapping. The bundled local Compose connector only handles local checkouts.
+
+1. Paste a folder link such as `https://github.com/accord360/agent360/tree/main/apps/examples/gtm-agents` into **Agent360 project location**. Use the project directory itself. Omit credentials, query strings and fragments.
+2. Choose the installation if prompted, then select **Find project**. For overlapping branch names such as `feature` and `feature/demo`, choose the intended branch.
+3. Check the application, project ID, repository, branch, directory and commit. Choose **Open project** to inspect the inventory. If the branch moved, repeat the lookup and check the new commit.
+
+Studio parses the link locally. It uses the same connector requests and grants as the manual picker. Pasting a link cannot add a repository or grant access. If a project is missing, check the installation and the exact project directory, or use manual selection. For other providers use the manual picker.
+
 ### Local GTM connector in Compose
 
-The [local Studio override](STUDIO.md#git-backed-studio-in-local-compose) adds a read-only source connector to both `gtm-agents` and `full`. Start it with the Studio build and the same environment and network overrides as the running stack. The default Compose file alone leaves it off. The local connector has no network or host port. It reads committed objects from the read-only Git directory and limits discovery to the default GTM project. Its private state volume stores a separate random token, the checkout identity and the session database. The Studio gateway forwards requests through a Unix socket.
+For read-only discovery, set `AGENT360_LOCAL_REPOSITORY=accord360/agent360` (or your checkout label). Add `-f docker-compose.studio-source.yaml` after your usual base and override files when starting the `gtm-agents` or `full` profile. Keep the same Compose project name and rebuild Studio. The base file alone leaves discovery disabled. The [development writer override](STUDIO.md#git-backed-studio-in-local-compose) already includes discovery and separately enables writing.
 
-For the `agent360-rust` project, copy the token on macOS without printing it.
+1. Visit [Connect project](http://127.0.0.1:3000/connect-project) and choose **Open local repository**.
+2. Run the displayed approval command on your workstation for your own request only. Use the same Compose project and files as above. Choose **Continue** within five minutes. Cancel or start again if the request expires.
+3. Select the workstation, checkout label, branch and **default · apps/examples/gtm-agents**. Check the pinned commit. An unverified source is expected until the connector has independent build evidence.
 
-```sh
-docker exec agent360-rust-example-gtm-agents-source-1 cat /state/token | pbcopy
-```
-
-Open [Connect project](http://127.0.0.1:3000/connect-project), paste the source token, and select **Local folder**. Choose the workstation connection, your configured repository label, the current branch and **default · apps/examples/gtm-agents**. An unverified source is expected until the connector has independent build evidence. Search for `table/leads`, use Refresh, reload the page and then disconnect. The independent prompt writer remains subject to its existing role. The picker cannot apply changes.
+The connector reads committed objects through the read-only Git directory. It needs no remote, network or published port. Its private state volume holds the checkout identity, connector secret and session database. Studio communicates over a private Unix socket. Approval grants no writer permissions.
 
 The source session lasts up to 15 minutes. The development grant lasts seven days from connector startup. Restart just `example-gtm-agents-source` using the same Compose files to renew it for the same checkout. If the Git directory is replaced or its label changes, the connector fails closed. Verify the new repository and provision fresh connector state before rebinding. Keep the original volume if its history is needed.
+
+### GitHub App setup
+
+1. Install a GitHub App on the selected repositories with read access to metadata and contents. Register the exact callback `<STUDIO_ORIGIN>/auth/github/callback`. Use HTTPS outside loopback and omit the trailing slash from `STUDIO_ORIGIN`. Keep callback queries out of proxy logs. Studio uses the [GitHub App web flow with PKCE](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app).
+2. Configure Studio server variables `AGENT360_GITHUB_CLIENT_ID`, `AGENT360_GITHUB_CLIENT_SECRET`, `AGENT360_GITHUB_TENANT`, `AGENT360_GITHUB_HOST` (absolute path to the trusted SDK executable) and `AGENT360_GITHUB_CONFIG_DIR` (absolute private operator-controlled directory). In a container, provision a Linux executable, read-only grants and separate writable state. The local Compose connector alone cannot provide GitHub access.
+3. Create one configuration per numeric GitHub user ID. For example, for user 17 save the following as `17.json`. Replace the example tenant, user, installation and repository IDs, locator, project, private state path and deliberately expired Unix millisecond deadline. Use separate state per tenant and user.
+
+```json
+{
+  "tenant": "team", "principal": "github-17",
+  "state": "/private/connector/team-17.sqlite",
+  "installations": [{
+    "adapter": {"provider":"hosted","cloud":"github","token_env":"AGENT360_SOURCE_PROVIDER_GITHUB"},
+    "grant": {
+      "tenant":"team", "principal":"github-17", "instance":"gh",
+      "installation":"123", "expires_ms":1,
+      "repositories":[{"id":"42","locator":"accord360/agent360"}]
+    },
+    "projects":[{"repository":"42","project":{
+      "id":"default","root":"apps/examples/gtm-agents","application":"gtm-agents-demo"
+    }}]
+  }]
+}
+```
+
+The adapter schema includes `token_env`. Studio GitHub sessions use only the signed-in user's server-held credential. No installation secret is needed in that variable. The connector checks the [user's installation repositories](https://docs.github.com/en/rest/apps/installations) against the grant by ID and locator. For missing repositories, check the signed-in account, App installation, host grant and expiry. Disconnect before changing accounts. Authorization attempts last five minutes and sessions last at most 15 minutes. Keep requests on one Studio process because attempts and sessions are in memory.
 
 ### Trusted development setup
 
@@ -48,8 +82,8 @@ Build the SDK CLI from trusted Agent360 code with `cargo build --locked -p agent
 
 1. Set `AGENT360_LOCAL_CHECKOUT` on the connector host to a canonical absolute path. Run `target/debug/agent360 sources identify`. This prints a checkout identity based on that host's Git directory. A checkout moved or replaced on disk needs new approval. Use that identity for both repository fields below. A remote is optional.
 2. Set `AGENT360_SOURCE_CONFIG` to the absolute path of an operator-managed JSON file. Replace the example ID, paths and expiration with your own values. `expires_ms` is an absolute Unix time in milliseconds. The example deliberately starts expired. This development connector serves a single trusted tenant and principal. Use separate grants, secrets and private state for different principals. The browser cannot select the principal or extend a grant.
-3. Set `AGENT360_SOURCE_SECRET` on the trusted host from a private secret store. Use an independent random token of at least 32 characters. Supply its value to the authorized Studio user through a private channel or set `AGENT360_SOURCE_ACCESS` in the CLI process. Keep provider tokens separate. Never put either credential in the repository or on the command line.
-4. Set `AGENT360_SOURCE_HOST` on the Studio server to the absolute connector executable. This is also how the stock CLI invokes an external provider host. For the built-in connector the CLI may omit the variable and resolve its own trusted host configuration. Studio passes only PATH, the connector secret and config location, and variables named `AGENT360_SOURCE_PROVIDER_*`. Set `STUDIO_ORIGIN` to the exact browser origin. Studio sessions use an HTTP-only cookie and server memory for at most 15 minutes. Restarting Studio requires fresh source login.
+3. Set `AGENT360_SOURCE_SECRET` on the trusted host from a private secret store. Use an independent random token of at least 32 characters. Keep this on the server. CLI clients can still use `AGENT360_SOURCE_ACCESS`. Keep provider tokens separate. Never put either credential in the repository or on the command line.
+4. Set `AGENT360_SOURCE_HOST` on the Studio server to the absolute connector executable. This is also how the stock CLI invokes an external provider host. For the built-in connector the CLI may omit the variable and resolve its own trusted host configuration. Studio passes only PATH, the connector secret and config location, and variables named `AGENT360_SOURCE_PROVIDER_*`. Set `STUDIO_ORIGIN` to the exact loopback browser origin and `AGENT360_SOURCE_APPROVAL_DIR` to an absolute private directory owned by the Studio user (mode 0700). Run the displayed approval command from the repository root as that user with the same directory variable. Studio sessions use an HTTP-only cookie and server memory for at most 15 minutes. Restarting Studio requires fresh source login.
 
 ```json
 {
@@ -72,7 +106,7 @@ Build the SDK CLI from trusted Agent360 code with `cargo build --locked -p agent
 }
 ```
 
-For hosted Git, replace the adapter with `{"provider":"hosted","cloud":"github","token_env":"AGENT360_SOURCE_PROVIDER_GITHUB"}` and configure a scoped installation token on the connector host. The other cloud keys are `bitbucket` and `azure`. Use separate credential variables, instance names, installation IDs and repository identities per registration. Restrict GitHub grants to repositories present in the installation inventory. Follow the locator formats in the table above. Use the stable ID rather than treating the URL as identity. An unavailable provider cannot switch to a different connector to complete a request.
+For CLI hosted Git, replace the adapter with `{"provider":"hosted","cloud":"github","token_env":"AGENT360_SOURCE_PROVIDER_GITHUB"}` and configure a scoped installation token on the connector host. The other cloud keys are `bitbucket` and `azure`. Use separate credential variables, instance names, installation IDs and repository identities per registration. Restrict GitHub grants to repositories present in the installation inventory. Follow the locator formats in the table above. Use the stable ID rather than treating the URL as identity. An unavailable provider cannot switch to a different connector to complete a request.
 
 For a monorepo, list one project grant for each permitted entry in [agent360.workspace.toml](WORKSPACE_STORAGE.md). Only exact matches are available. Without the manifest, allow exactly one project, with `.` for the repository root or an explicit subdirectory. An optional `paths` list in a project grant restricts files relative to the project. Include `src/agent360_src/project.rs`. The resolver reads workspace and index metadata internally. It returns file paths and declaration labels, never raw file bodies. The project list and inventory are independent of runtime workspaces, table data and report jobs.
 

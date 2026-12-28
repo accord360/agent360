@@ -8,6 +8,10 @@ belong to that server. Closing the browser does not stop a run.
 
 Open **Project Settings → Project source** at `/connect-project` to inspect a local or hosted Git revision without signing into a harness. This requires an explicitly configured [source connector](SOURCE_PROVIDERS.md). It runs independently of the existing development writer.
 
+Choose **Open local repository** and approve the request on your workstation, or **Connect with GitHub** and authorize the [GitHub App](SOURCE_PROVIDERS.md#github-app-setup). Neither requires entering a source access token. For GitHub, use [a GitHub folder link](SOURCE_PROVIDERS.md#connect-with-a-github-folder-link) to locate a project directly. Confirm the commit before opening.
+
+The workspace header shows the repository, branch (or **Detached HEAD**) and short source commit across Dashboard, Runs & traces and other workspace views. Open **Source details** with a click or Enter for the project directory, full hash and copy button. A separately identified deployed commit may differ from the inspected source. A linked local checkout takes precedence and needs no remote. Otherwise the connected source must match the active tenant, project and application. **Connect project** appears when matching source details are unavailable. Reload to reread local checkout status. If the pinned branch moved, reselect the project in **Connect project**.
+
 ### Submit a Git review
 
 With an authorized hosted project selected, look for **Review access**. Choose a mapped file, edit the draft and use **Preview changes**. Check the repository, target, base commit, owners, affected placements, migration or policy warnings and every file diff. A local comparison cannot submit. Without a verified build, a configured review client and the required grants, discovery stays read-only.
@@ -404,7 +408,7 @@ studio_compose() {
 studio_compose up -d --build --wait example-gtm-agents-studio-web
 ```
 
-The override also enables [Connect project](SOURCE_PROVIDERS.md#local-gtm-connector-in-compose) with a separate read-only source token.
+The override also enables [Connect project](SOURCE_PROVIDERS.md#local-gtm-connector-in-compose) with one-time host approval. To enable discovery alone, use the read-only `docker-compose.studio-source.yaml` override.
 
 This uses the existing GTM stack and its environment (including Slack HTTP
 configuration). The same override works with `--profile full`. Starting the

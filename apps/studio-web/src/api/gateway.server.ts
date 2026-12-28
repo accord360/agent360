@@ -449,6 +449,7 @@ export async function execute(
         }
         rights.source_sync = false;
         delete rights.checkout;
+        delete rights.checkoutExpires;
         if (input.action !== "catalog") {
           if (
             !session ||
@@ -480,6 +481,7 @@ export async function execute(
               components,
               target,
             ).catch(() => undefined);
+            if (rights.checkout) rights.checkoutExpires = current?.expires;
           }
           rights.linked = true;
         }

@@ -79,6 +79,29 @@ const server = createServer({ allowHalfOpen: true }, (client) => {
   });
   client.on("end", () => {
     if (client.destroyed) return;
+    // Only the private Studio IPC volume reaches this bridge. The gateway
+    // has already verified a one-time approval for this browser.
+    let packet;
+    try {
+      packet = JSON.parse(Buffer.concat(chunks).toString());
+      if (
+        !/^[a-f0-9-]{36}$/.test(packet.session) ||
+        ![
+          "list",
+          "repositories",
+          "refs",
+          "projects",
+          "open",
+          "status",
+          "refresh",
+          "disconnect",
+        ].includes(packet.request.action)
+      )
+        throw Error();
+    } catch {
+      client.end('{"error":"denied"}');
+      return;
+    }
     const child = execFile(
       "agent360",
       ["sources", "rpc"],
@@ -91,7 +114,13 @@ const server = createServer({ allowHalfOpen: true }, (client) => {
       if (child.exitCode === null) child.kill();
     });
     child.stdin.on("error", () => client.destroy());
-    child.stdin.end(Buffer.concat(chunks));
+    child.stdin.end(
+      JSON.stringify({
+        access: secret,
+        session: packet.session,
+        request: packet.request,
+      }),
+    );
   });
 });
 server.maxConnections = 12;

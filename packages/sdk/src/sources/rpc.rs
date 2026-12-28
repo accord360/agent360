@@ -47,9 +47,45 @@ fn admin() -> Reply<SourceHost> {
     let file = std::fs::File::open(path).map_err(|_| Failure::Unavailable)?;
     let cfg: Config =
         serde_json::from_reader(file.take(1_048_576)).map_err(|_| Failure::Invalid)?;
+    // Studio supplies the user identity only after the server-side GitHub
+    // code exchange. Never fall back to installation-wide credentials here.
+    let github = if env::var_os("AGENT360_GITHUB_USER_ID").is_some() {
+        let id = var("AGENT360_GITHUB_USER_ID")?;
+        check(
+            id.parse::<u64>().is_ok()
+                && cfg.principal == format!("github-{id}")
+                && cfg.tenant == var("AGENT360_GITHUB_TENANT")?,
+        )?;
+        Some(var("AGENT360_GITHUB_USER_TOKEN")?)
+    } else {
+        None
+    };
     let mut host = SourceHost::new(cfg.tenant, cfg.principal, &cfg.state, cfg.runtime)?;
     for item in cfg.installations {
-        let g = item.grant;
+        let mut g = item.grant;
+        if let Some(token) = &github {
+            check(
+                matches!(
+                    item.adapter,
+                    Adapter::Hosted {
+                        cloud: Cloud::GitHub,
+                        ..
+                    }
+                ) && item.review.is_none(),
+            )?;
+            if g.expires_ms <= unix_time_ms() {
+                continue;
+            }
+            let mut provider = Hosted::new(Cloud::GitHub, g.installation.clone(), token.clone())?;
+            match provider.restrict_github_user(&mut g, &ExecutionControl::default()) {
+                Err(Failure::Missing) => continue,
+                other => other?,
+            }
+            if !g.repositories.is_empty() {
+                host.register(g, item.projects, provider)?;
+            }
+            continue;
+        }
         match item.adapter {
             Adapter::Local { root } => {
                 let instance = g.instance.clone();

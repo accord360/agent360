@@ -101,3 +101,22 @@
 .source-connect [role="alert"] {
   color: var(--a360-danger);
 }
+.source-connect .github-location, .github-preview {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.github-location button { justify-self: start; }
+.github-location > strong {
+  border-top: 1px solid var(--a360-border);
+  padding-top: 18px;
+  margin-top: 8px;
+}
+.github-preview {
+  background: var(--a360-canvas);
+  border-radius: 8px;
+  padding: 16px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.github-preview code { font-size: 12px; }

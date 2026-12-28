@@ -176,29 +176,24 @@ impl SourceHost {
         }
         c.check().map_err(|_| Failure::Cancelled)?;
         let epoch = nonce()?;
-        // Invalidate the old ticket before I/O. A reload can interrupt refresh, so
-        // retain the old pin for a fully reauthorized status read. Switching to
-        // another project clears it instead. The epoch fences delayed replies.
-        let opening = matches!(req, Request::Open { .. });
-        let refreshing = matches!(req, Request::Refresh);
+        // Fence delayed replies and revoke the old ticket before I/O. Keep the
+        // previous pin for revalidation until the new selection succeeds.
+        let switch = matches!(req, Request::Open { .. } | Request::Refresh);
         self.db
             .execute(
                 "INSERT INTO source_sessions(slot,epoch,expires) VALUES (?1,?2,?3)
              ON CONFLICT(slot) DO UPDATE SET epoch=excluded.epoch, binding=CASE
-                WHEN ?4 THEN NULL
-                WHEN ?5 AND binding IS NOT NULL THEN json_set(binding,'$.ticket',?6)
+                WHEN ?4 AND binding IS NOT NULL THEN json_set(binding,'$.ticket',?5)
                 ELSE binding END",
                 params![
                     slot,
                     epoch,
                     unix_time_ms() as i64 + 900_000,
-                    opening,
-                    refreshing,
+                    switch,
                     nonce()?
                 ],
             )
             .map_err(db)?;
-        let switch = opening || refreshing;
         let prior = if matches!(req, Request::Refresh | Request::Status) {
             match self.active(&slot) {
                 Ok(a) => Some(a),
