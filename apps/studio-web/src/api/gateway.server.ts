@@ -279,6 +279,16 @@ export async function execute(
           input: input.config?.input,
         });
         break;
+      case "schedule-list":
+        result = await call("schedules");
+        break;
+      case "schedule-history":
+        result = await call("schedules/" + segment(input.id ?? "") + "?offset=" + (Number.isSafeInteger(input.base) ? input.base : 0));
+        break;
+      case "schedule-status":
+        if (typeof input.config?.paused !== "boolean") return {status:400,error:"Invalid schedule state."};
+        result = await call("schedules/" + segment(input.id ?? ""), {paused: input.config.paused});
+        break;
       case "run-events":
         result = await call(
           "runs/" + segment(input.id ?? "") + "/events",

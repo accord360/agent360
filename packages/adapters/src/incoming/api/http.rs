@@ -2085,3 +2085,5 @@ mod tests {
         assert!(slack_http_settings(&state, "hr-slack", Some("sales")).is_err());
     }
 }
+
+pub mod workflows;

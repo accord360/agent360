@@ -1,3 +1,4 @@
+import { RuntimeSchedules } from "./workflows/RuntimeSchedules";
 import {
   Button,
   Checkbox,
@@ -188,6 +189,7 @@ export function CatalogPage() {
       )}
       {error && <div role="alert">{error}</div>}
       {notice && <p role="status">{notice}</p>}
+      {!selected && selectedGroup.title === "Workflows" && <RuntimeSchedules key={JSON.stringify([app.server,app.workspace,app.application,app.release,rights.viewer])} />}
       <div>
         {!selected ? (
           <Collection

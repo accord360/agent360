@@ -41,7 +41,7 @@ struct Cursor {
     pending: Vec<i64>,
 }
 impl Schedule {
-    fn batch(&self, from: i64, to: i64) -> Result<Vec<i64>> {
+    pub(crate) fn batch(&self, from: i64, to: i64) -> Result<Vec<i64>> {
         if from > to
             || self.timezone.trim().is_empty()
             || self.offsets.len() > 4096
