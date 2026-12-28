@@ -6,12 +6,22 @@ COPY brand/agent360/ /build/brand/agent360/
 COPY apps/studio-web/ ./
 RUN bun run build
 
-FROM node:24-slim
+FROM rust:1.98.1-bookworm AS rust
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY packages/ ./packages/
+COPY apps/ ./apps/
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/build/target \
+    cargo build --release --locked -p agent360-cli --bin agent360 && cp target/release/agent360 /agent360
+
+FROM debian:bookworm-slim
 WORKDIR /studio
-COPY --from=builder /build/apps/studio-web/.output/server ./server
-COPY --from=builder /build/apps/studio-web/.output/public ./public
-COPY apps/studio-web/compose.mjs apps/studio-web/approve-source.mjs ./
-COPY --chmod=0555 apps/studio-web/source-proxy.mjs /usr/local/bin/source-proxy
-RUN install -d -m 0700 -o 65532 -g 65532 /studio-ipc /studio/source-approvals
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    install -d -m 0700 -o 65532 -g 65532 /studio-ipc /source-ipc /studio/source-approvals /repo /state /ipc
+COPY --from=rust /agent360 /usr/local/bin/agent360
+COPY --from=builder /build/apps/studio-web/dist/client ./public
+ENV STUDIO_ASSETS=/studio/public AGENT360_SOURCE_APPROVAL_DIR=/studio/source-approvals
 USER 65532:65532
-CMD ["node", "compose.mjs"]
+ENTRYPOINT ["agent360"]
+CMD ["studio", "serve"]

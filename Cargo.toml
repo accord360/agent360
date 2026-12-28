@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/cli",
+    "apps/studio-api",
     "apps/studio-web",
     "apps/examples/gtm-agents",
     "packages/*",

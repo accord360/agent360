@@ -16,7 +16,7 @@ pub(super) struct Change {
     pub before: String,
     pub after: String,
 }
-fn safe(s: &str) -> Reply<()> {
+pub(super) fn safe(s: &str) -> Reply<()> {
     static BLOCK: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#"(?i)[\x00-\x08\x0b\x0c\x0e-\x1f\x{fffd}]|-----BEGIN .*PRIVATE KEY|(?:secret|password|passwd|credential|api[_-]?key|token|cookie|authorization|conversation_history|runtime_payload|run_payload|messages|transcript)["']?\s*(?::\s*&?str\s*)?[:=]\s*\S|bearer\s+[a-z0-9._-]{8,}|[a-z][\w+.-]*://[^\s/]*@|sk-[\w-]{16,}|AIza[\w-]{30,}|xox[baprs]-[\w-]+|gh[pousr]_\w{20,}|github_pat_\w+|AKIA[A-Z0-9]{16}"#).unwrap()
     });
@@ -25,7 +25,7 @@ fn safe(s: &str) -> Reply<()> {
     }
     Ok(())
 }
-fn fields(schema: &Value, data: &Value) -> Reply<()> {
+pub(super) fn fields(schema: &Value, data: &Value) -> Reply<()> {
     let rules = schema["properties"]
         .as_object()
         .ok_or(Failure::Unsupported)?;
@@ -255,7 +255,7 @@ pub(super) struct Additions {
 impl Additions {
     // The writer can add new Rust modules, never replace existing module
     // bodies or change existing routes. Only accept SDK inventory syntax.
-    fn insert(&self, before: &str) -> Reply<String> {
+    pub(super) fn insert(&self, before: &str) -> Reply<String> {
         let re = |pattern| regex::Regex::new(pattern).map_err(|_| Failure::Invalid);
         let first = re(r"(?m)^use super::[^;]+;[ \t]*\r?$")?
             .find(before)

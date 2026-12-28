@@ -25,6 +25,7 @@ import { title as surfaceTitle } from "../triggeredWorkflows";
 import { Playground } from "./agents/Playground";
 
 import { WorkspaceAccess } from "./composition/WorkspaceAccess";
+import { LinkedSettings, settingsReason } from "./agents/LinkedSettings";
 import { AgentModel } from "./agents/AgentSettings";
 import { AgentTools } from "./agents/AgentTools";
 import { AgentSurfaces } from "./agents/AgentSurfaces";
@@ -124,6 +125,9 @@ export function CatalogPage() {
         name={displayName}
       />
     );
+  const linkedSettings = c?.kind === "agent" && rights.linked && selected
+    ? rights.checkout?.agentSettings?.[selected]
+    : undefined;
   const promptKey = prompt && "prompt/" + prompt.component.id;
   const sourceKeys = [
     selected,
@@ -314,7 +318,9 @@ export function CatalogPage() {
                     ? "Registered"
                     : unsaved
                       ? "Modified"
-                      : canEdit
+                      : linkedSettings
+                        ? "Edit via Git"
+                        : canEdit
                         ? "Active"
                         : "Read only"}
                 </span>
@@ -403,6 +409,21 @@ export function CatalogPage() {
             )}
             {tab !== "Tests" && tab !== "Runs" && !(c.kind === "agent" && tab === "Settings") && (
               <AuthoringContext selected={selected} detail={detail} items={components} app={app} rights={rights} tab={tab}/>
+            )}
+            {tab === "Settings" && c.kind === "agent" && rights.linked && (
+              linkedSettings && rights.checkout ? (
+                <LinkedSettings
+                  key={selected + rights.checkout.identity}
+                  initial={linkedSettings}
+                  checkout={rights.checkout}
+                  detail={detail}
+                  setDirty={setSourceDirty}
+                  applied={() => void run(async () => {
+                    await refresh();
+                    setNotice("Applied locally. Review the unstaged changes and rebuild the harness to activate them.");
+                  })}
+                />
+              ) : <p role="status">{settingsReason(rights.checkout)}</p>
             )}
             {tab === "Settings" && detail.reviewed && (
               <SettingsComparison detail={detail} />
@@ -511,7 +532,7 @@ export function CatalogPage() {
               )}
             {!(binding || c.kind === "workflow" || c.kind === "tool") &&
               c.kind !== "trigger" &&
-              (tab === "Settings" || (editingPrompt && !mappedPrompt)) &&
+              ((tab === "Settings" && !linkedSettings) || (editingPrompt && !mappedPrompt)) &&
               editor && (
                 <>
                   {!editingPrompt && c.kind === "agent" && (

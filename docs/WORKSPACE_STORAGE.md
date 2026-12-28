@@ -63,7 +63,7 @@ cargo test --locked -p agent360-sdk --test workspace
 cargo test --locked -p agent360-adapters --test project_storage
 cargo test --locked -p agent360-gtm-agents storage_upgrade_sqlite
 cargo test --locked -p agent360-gtm-agents review_compiled_sources_in_studio -- --ignored
-cargo build --locked -p agent360-sdk --bin agent360
+cargo build --locked -p agent360-cli --bin agent360
 (cd apps/studio-web && AGENT360_TEST_CLI="$(cd ../.. && pwd)/target/debug/agent360" bun test)
 ```
 

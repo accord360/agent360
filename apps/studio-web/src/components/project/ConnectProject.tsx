@@ -217,12 +217,17 @@ export function ConnectProject() {
                   <strong>Approve this browser on the local host</strong>
                   <p>
                     Run this one-time command for your own request within five
-                    minutes. Then choose Continue.
+                    minutes.{" "}
+                    {methods?.generated &&
+                      "Run it in your Studio setup directory. "}
+                    Then choose Continue.
                   </p>
                   <code>
-                    {methods?.compose
-                      ? "docker compose exec -T example-gtm-agents-studio-web node /studio/approve-source.mjs"
-                      : "node apps/studio-web/approve-source.mjs"}{" "}
+                    {methods?.generated
+                      ? "docker compose exec -T studio agent360 studio approve-source"
+                      : methods?.compose
+                        ? "docker compose exec -T example-gtm-agents-studio-web agent360 studio approve-source"
+                        : "agent360 studio approve-source"}{" "}
                     {approval}
                   </code>
                   <div className="source-heading">

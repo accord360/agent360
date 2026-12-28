@@ -1,0 +1,27 @@
+[package]
+name = "agent360-studio-api"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent360-sdk.workspace = true
+axum = "0.8"
+tokio = {version="1", features=["macros","process","net","fs","io-util","signal","rt-multi-thread","time","sync"]}
+reqwest = { version="0.12", default-features=false, features=["rustls-tls","json","stream"] }
+serde.workspace = true
+serde_json.workspace = true
+futures-util = "0.3"
+getrandom = "0.4"
+rusqlite = {version="0.43",features=["bundled"]}
+sha2 = "0.11"
+syn = { version = "2", features = ["full"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+url = "2"
+base64 = "0.22"
+
+[dev-dependencies]
+tower = {version="0.5",features=["util"]}
+
+[lints]
+workspace = true

@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execute } from "../src/api/gateway.server";
+import { execute } from "./migration/gateway.server";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 test.skipIf(!process.env.AGENT360_TEST_CLI)(
   "SDK inventory gates Studio selection, switching, DB publication and stale mappings",

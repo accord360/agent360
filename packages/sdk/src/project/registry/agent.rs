@@ -84,6 +84,12 @@ impl LlmAgent {
         self.agent = self.agent.approve_profile(id);
         self
     }
+    /// Prefer an explicitly approved alternative on hosts that bind it.
+    /// A fixture host with an inactive provider keeps the base model.
+    pub fn prefer_profile(mut self, id: &str) -> Self {
+        self.agent.preferred_profile = Some(id.to_owned());
+        self
+    }
     pub fn require_model(mut self, needs: agent360_core::ModelNeeds) -> Self {
         self.agent = self.agent.require_model(needs);
         self

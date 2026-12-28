@@ -298,7 +298,7 @@ cargo test --locked -p agent360-gtm-agents
 cargo test --locked -p agent360-gtm-agents review_compiled_sources_in_studio -- --ignored
 ```
 
-The writer integration requires Node 24 and Git. Each selected
+The Rust writer requires Git. The historical parity test above also requires Node 24. Each selected
 [trigger](src/agent360_src/triggers) owns its schedule or webhook policy.
 The four explicit `triggered_workflow` pairs in [project.rs](src/agent360_src/project.rs)
 are the only editable destinations. The notification test is a separate
@@ -764,3 +764,7 @@ source inspection do not need the executable or create this directory.
 The opt-in qualification report uses the named `lead-reports` workspace with private per-run memory. `render-report` alone requests the isolated `report-builder` Sandbox. It stages input.json (512 bytes maximum), captures report.json (1024 bytes maximum), permits no network and keeps the one-second rendering deadline and 15-minute file lifetime. Normal GTM and HR chat requests receive neither capability. The renderer requires the approved locally pinned Linux Python image. There is no host fallback.
 
 Use the reviewed release's original graph for recovery. Check the durable qualification and artifact receipts before retrying and retain prior contracts when rolling new work back. A reviewed mount or provider change requires a rebuilt release. Existing artifacts remain subject to their original owner and expiry checks.
+
+## Generated Studio stack
+
+From the Agent360 repository root use `agent360 studio setup` followed by `agent360 studio start`. The CLI discovers this example automatically. See the [CLI setup guide](../../../docs/DEVELOPMENT.md#launch-studio-with-the-rust-cli) for inputs, alternate paths and ports, multiple applications and optional Slack transport.

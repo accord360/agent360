@@ -105,6 +105,7 @@ pub struct ProjectAgent {
     pub(super) prompt: ProjectSource,
     pub(super) model: String,
     pub(super) alternatives: Vec<String>,
+    preferred_profile: Option<String>,
     pub(super) sandbox_access: Vec<super::resources::AccessRequest>,
     pub(super) workspace_access: Vec<(String, crate::mounted::Requested)>,
     pub(super) memory: Option<String>,
@@ -129,6 +130,7 @@ impl ProjectAgent {
             prompt,
             model: model.into(),
             alternatives: vec![],
+            preferred_profile: None,
             workspace_access: vec![],
             sandbox_access: vec![],
             memory: None,
@@ -354,7 +356,18 @@ impl ProjectAgent {
         }
         if let Some(defaults) = &model.profile {
             let profiles = &mut policy.execution.profiles;
-            profiles.default = self.model.clone();
+            let selected = match &self.preferred_profile {
+                None => &self.model,
+                Some(name) if name == &self.model => &self.model,
+                Some(name) if !self.alternatives.contains(name) => {
+                    return Err(Error(format!("unapproved preferred profile {name}")));
+                }
+                Some(name) if matches!(get("model-choice", name)?, Definition::InactiveProfile) => {
+                    &self.model
+                }
+                Some(name) => name,
+            };
+            profiles.default = selected.clone();
             profiles.tools = self.tools.clone();
             for name in std::iter::once(&self.model).chain(&self.alternatives) {
                 let Definition::Model(other) = get("model-choice", name)? else {
@@ -390,21 +403,19 @@ impl ProjectAgent {
             }
             let primary = profiles
                 .candidate(
-                    &self.model,
+                    selected,
                     self.max_calls
                         .unwrap_or(8)
                         .min(self.call_ceiling.unwrap_or(usize::MAX)),
                     false,
                 )
                 .map_err(|reason| {
-                    Error(format!(
-                        "model profile {} unavailable: {reason}",
-                        self.model
-                    ))
+                    Error(format!("model profile {selected} unavailable: {reason}"))
                 })?;
             profiles.initial = primary.selection();
+            model.id = primary.model;
             model.options = primary.options;
-        } else if !self.alternatives.is_empty() {
+        } else if !self.alternatives.is_empty() || self.preferred_profile.is_some() {
             return Err(Error("approved profiles require a named default".into()));
         }
         for key in &self.processors {

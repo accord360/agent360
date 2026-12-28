@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SourceInventory } from "../src/components/project/SourceInventory";
-import { establish, invoke, sourceAction } from "../src/api/sources.server";
+import { establish, invoke, sourceAction } from "./migration/sources.server";
 
 test("a missing resolver never accepts a browser path", async () => {
   const original = process.env.AGENT360_SOURCE_HOST;

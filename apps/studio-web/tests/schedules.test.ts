@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { execute } from "../src/api/gateway.server";
+import { execute } from "./migration/gateway.server";
 
 test("schedule controls use the connected identity, page history and isolate pause", async () => {
   const saved = process.env.AGENT360_SERVER;

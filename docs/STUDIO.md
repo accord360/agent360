@@ -54,12 +54,37 @@ a category, component or `#runs` migrate after sign-in. An unknown URL returns
 a 404 page with a link to Dashboard.
 
 TanStack Start uses the shared `src/routes/_studio.tsx` session layout.
-Feature UI and its styles live under `src/components`. Use `src/api` for
-typed calls and server functions. Only the server gateway owns the session
-map, origin checks and application transport. Keep source access helpers
-in server-only modules. Vite regenerates the router tree.
+Feature UI and styles live under `src/components`. The typed client is in `src/api`.
+The Rust gateway, session store and connector live in `apps/studio-api`.
+Vite regenerates the router tree.
 
 See [observability](OBSERVABILITY.md) for Dashboard metrics and run diagnostics.
+
+## Axum transport and local development
+
+The `agent360-cli` package builds one executable, `agent360`. From the repository root run the following to serve the UI and its API together. The registry configuration for the shared UI must already be available to Bun.
+
+```sh
+cargo build --locked -p agent360-cli
+(cd apps/studio-web && bun install --frozen-lockfile && bun run build)
+target/debug/agent360 studio serve
+```
+
+Open http://127.0.0.1:3612. For hot reload, run the API with `PORT=3613 STUDIO_ORIGIN=http://127.0.0.1:3612 target/debug/agent360 studio serve` and run `bun run dev` from `apps/studio-web` in a second terminal. Vite forwards the API and callback paths with the original host. Keep the static build available when starting Axum.
+
+| Setting | Purpose |
+| --- | --- |
+| `HOST`, `PORT`, `STUDIO_ORIGIN` | Listening interface, port and exact browser origin. Defaults use numeric loopback on 3612. Use HTTPS for a remote origin. |
+| `STUDIO_ASSETS` | Static client directory. Defaults to `apps/studio-web/dist/client`. Ship the paired client and executable together. |
+| `AGENT360_SERVER` | Trusted development harness origin. Defaults to http://127.0.0.1:3600. |
+| `AGENT360_STUDIO_SOCKET` | Private harness socket, selected in place of TCP for Compose. `AGENT360_PUBLIC_API` supplies the display origin. |
+| `AGENT360_STUDIO_TARGETS` | CLI-generated per-project mapping of private sockets, binding metadata and public origins. Selection uses only the authorized keys. |
+| `AGENT360_STUDIO_READER`, `AGENT360_STUDIO_WRITER` | Optional private sockets. The reader uses SDK repository discovery. The writer requires a matching local project, approved operator, host role and branch. |
+| `AGENT360_SOURCE_APPROVAL_DIR` | Absolute, private directory owned by the Studio user for one-use local approvals. |
+
+The browser sends JSON to `POST /api/studio/v1/{operation}` with its same-origin cookie. Only `connect` accepts the Studio token. The Rust service checks Host and Origin, stores the upstream token in memory and invalidates sessions after an hour, on disconnect, on switch or on revocation. Source sessions expire within 15 minutes. The only provider callback is `GET /auth/github/callback`. `GET /ready` checks the private transport. Runtime permissions and any confirmation for a live operation still come from the harness. HTTP errors include a request ID and omit upstream bodies. The test watcher streams SSE and aborting it closes the subscription. Run history uses a sequence cursor.
+
+Use the [CLI guide](DEVELOPMENT.md#launch-studio-with-the-rust-cli) to generate a separate Compose stack. The checked-in profiles keep their original service names and volumes. Keep the Studio, reader and writer images on the same release. For rollback, stop those services, restore their matching prior images and Compose definitions, and sign in again. Preserve all volumes. Reconcile any outstanding journal before changing writer versions. Run only one writer against a checkout.
 
 ## GTM Compose sign-in
 
@@ -99,7 +124,7 @@ Studio's server forwards requests over a private Unix socket with owner-only
 permissions. Only the harness and gateway mount the socket volume. Only the
 harness mounts token storage. The ordinary API on http://127.0.0.1:8000 and
 the Slack tunnel cannot grant Studio access. The browser receives an HTTP-only
-session cookie. Source writing stays disabled in the Compose build.
+session cookie. Source writing requires a host grant in linked mode.
 
 ## Direct loopback API credentials
 
@@ -139,10 +164,7 @@ returns you to the form. AGENT360_SERVER defaults
 to http://127.0.0.1:3600. Set STUDIO_ORIGIN to the exact browser origin if
 changing ports. The gateway keeps credentials in process memory with an
 HTTP-only session cookie. Restarting Studio requires reconnecting. Use HTTPS
-for remote servers. For a production build run `bun run build` and then
-`HOST=127.0.0.1 PORT=3612 bun run start`. Deploy the whole .output directory
-as a unit. Keep each running process on its own immutable copy so rebuilding
-cannot remove stylesheets or scripts referenced by a live preview.
+for remote servers. Deploy the [paired Axum image](#axum-transport-and-local-development) for production.
 
 ## Review a change
 
@@ -248,7 +270,7 @@ The [GTM example's member link](../apps/examples/gtm-agents/README.md#slack-star
 
 ### Credential storage and rotation
 
-The linked local override enables private storage on the harness. Only full operators with edit, preview, publish and execute rights can save. The gateway forwards credentials over the private Studio connection. They stay out of generated Rust, Git, catalog drafts, browser storage and API responses.
+Linked mode enables private storage on the harness. Only full operators with edit, preview, publish and execute rights can save. The gateway forwards credentials over the private Studio connection. They stay out of generated Rust, Git, catalog drafts, browser storage and API responses.
 
 - The harness writes an encrypted bundle per application, agent and surface to `gtm-studio-state` at `/studio-state/slack-<id>.enc`. The bundle includes the transport, origin, installation IDs, bot token and signing secret or app-level token.
 - The harness generates a separate AES-256-GCM key in `gtm-studio-keys` at `/studio-keys/slack-<id>.key`. Directories use mode `0700` and files use `0600`. Only the harness mounts both volumes. Anyone with access to both volumes can decrypt the credentials. Protect and back up both separately. A missing key or corrupt bundle blocks activation.
@@ -481,9 +503,9 @@ cargo run --quiet --locked --manifest-path "$starter/Cargo.toml" -- check |
 
 ### Git-backed Studio in local Compose
 
-Use a **trusted primary Git checkout**. Both normal profiles keep source browsing
-read-only. They still support the existing catalog publication flow for unlinked
-applications. Linking is explicit. It disables catalog draft writes, publication
+Use a **trusted primary Git checkout**. The root Compose file keeps
+both connectors off by default. Unlinked applications retain the existing
+catalog publication flow. Linking is explicit. It disables catalog draft writes, publication
 and restores on the harness, even if the local writer later becomes unavailable.
 A local browser proposal is never a registered project. New Studio-managed
 source requires a server-selected repository, project, branch and reviewed map.
@@ -497,19 +519,51 @@ Compose project name and any existing network override for all commands.
 export AGENT360_LOCAL_REPOSITORY=local/agent360
 export AGENT360_LOCAL_BRANCH="$(git branch --show-current)"
 export AGENT360_LOCAL_ROLE=creator
+export AGENT360_LOCAL_SETTINGS_BRANCH="$AGENT360_LOCAL_BRANCH"
+export AGENT360_STUDIO_LINKED=gtm-agents
 studio_compose() {
-  docker compose -f docker-compose.yaml -f docker-compose.studio-local.yaml --profile gtm-agents "$@"
+  docker compose --profile gtm-agents "$@"
 }
 studio_compose up -d --build --wait example-gtm-agents-studio-web
 ```
 
-Set the branch in the shell, as above. Compose reads command substitutions in `.env` as literal text. If you use `docker-compose.override.yaml`, include `-f docker-compose.override.yaml` between the two files. Rerun the same linked command after rebuilding so the stack keeps this configuration. The writer checks the current branch on every request. To switch branches, explicitly select the new branch and recreate the writer.
+To use the full stack, set `AGENT360_STUDIO_LINKED=full` and run
+`docker compose --profile full up -d --build --wait`. Compose automatically
+loads the root file and your local network override. Keep these values in the
+shell or save literal names in the ignored `.env` file. Compose treats shell
+command substitutions there as literal text. Change the grant and recreate the
+writer to switch branches. The linked harness keeps direct publishing disabled
+even if the writer is unavailable.
 
-The override also enables [Connect project](SOURCE_PROVIDERS.md#local-gtm-connector-in-compose) with one-time host approval. When moving to a different checkout, set `AGENT360_LOCAL_SOURCE_VOLUME` to a fresh volume name for that checkout and repeat approval. Keep the original volume for its original checkout. Leave the variable unchanged when rebuilding the same checkout. To enable discovery alone, use the read-only `docker-compose.studio-source.yaml` override.
+Linked mode includes [Connect project](SOURCE_PROVIDERS.md#local-gtm-connector-in-compose)
+with one-time host approval. For discovery alone, unset `AGENT360_STUDIO_LINKED`
+and set `AGENT360_STUDIO_SOURCE` to the selected profile. When moving to a
+different checkout, select a fresh `AGENT360_LOCAL_SOURCE_VOLUME` and approve
+the new checkout. Preserve that volume during subsequent builds.
 
-This uses the existing GTM stack and its environment (including Slack HTTP
-configuration). The same override works with `--profile full`. Starting the
-selected service brings up its dependencies. The ordinary full stack also
+#### Edit an agent through Git
+
+Open **Agents → HR → Settings**. Edit the display name, approved model, maximum
+model calls, internal visibility or schemas, then choose **Review diff**.
+Check the branch, commit and changed lines. **Back to editing** invalidates the
+displayed review. **Cancel** discards the form. **Apply locally** writes only
+the reviewed source changes. Rebuild the harness to activate them. Settings by
+stage compares the build with the running configuration.
+
+Studio rewrites the literal `LlmAgent::new` display name and emits
+`.prefer_profile(...)` for an approved alternate. The original primary stays
+available for offline fixtures. GTM and HR keep their call budgets in
+`settings/agent-defaults.json`. The configured provider ceiling still applies.
+Internal visibility and schema changes use the agent's registered
+`settings/studio.json` entry. Studio includes every affected file in the diff.
+An unsupported SDK declaration, stale source or absent host grant stays read-only.
+
+The settings-only role uses `AGENT360_LOCAL_BRANCH`. A host can instead add
+`AGENT360_LOCAL_SETTINGS_BRANCH` to a prompt or creator setup. That grants
+only typed agent settings on the extra branch. The original role and branch
+still govern all other edits. A reviewer has no write access.
+
+Starting Studio brings up its dependencies. The ordinary full stack also
 includes the tunnel. Keep the existing Studio token private. A local-only
 writer has no public port, outbound network, runtime credentials or database
 connection. The server checks the numeric loopback origin, session and current
@@ -561,20 +615,16 @@ Writes additionally require the harness author grant and the selected branch.
 |---|---|---|---|
 | `prompt` (default) | Mapped prompt Markdown | Prompt only | None |
 | `creator` | Mapped prompts and generated registration diff | Prompts, new modules and their generated registrations | None |
+| `settings` | Agent settings and generated diff | Reviewed agent settings only | None |
 | `author` | Authorized mapped files and all owners | Markdown, Rust, JSON | None |
 | `reviewer` | Authorized sources | None | None |
-| `operator` | Registered catalog | None | None |
 
 Review preview is a local comparison. Remote approval, submission and release
 grants are separate and unavailable in this writer. A different tenant, project,
 application, incomplete owner grants or unverified checkout cannot write.
-The writer stores vetted source drafts and temporary recovery data privately in
-its own SQLite volume. Shared review and audit metadata contain identifiers,
-hashes, outcomes and times only. The additive PostgreSQL schema does not make
-the runtime catalog a source editor. Recovery preserves a concurrently edited
-output and its backup for manual reconciliation when rollback is unsafe.
-Stop the writer before inspecting a conflicting checkout and its adjacent
-`.studio-*` backups. Do not commit temporary files.
+The writer retains per-actor drafts, reviews and a recovery journal in the private `/state/local.sqlite` volume. Sockets use mode 0600 and the same UID as Studio. The reader has its own state and read-only Git mount. The writer has no network and can change only the mounted source tree. It never gets the Docker socket, harness credentials, model keys or Slack secrets.
+
+An incomplete or incompatible journal blocks further writes. Stop the writer, back up its volume and the checkout, and compare the recovery row with the affected files and adjacent `.studio-*` backups. Reconcile the intended state before restoring a compatible checkpoint. Never commit temporary files or discard the state volume to clear an error.
 
 New SDK source trees can use `agent360_sdk::project::scaffold` and
 `agent360_sdk::project::validate`. Register components in Rust, then generate
@@ -591,47 +641,9 @@ a disposable PostgreSQL database. The test rolls back its fixture schema.
 
 ### Unlinked developer source access
 
-Start a writable local API as above. In a private shell, export
-`AGENT360_DEVELOPER_TOKEN` with the same value as your authorized Studio token.
-Use a trusted checkout with no secrets in registered files. Start from the
-repository root and use a canonical absolute path.
+For local SDK development only, run a separate private writer with `agent360 studio connector writer` on the isolated checkout mounts described above. Set `AGENT360_STUDIO_SYNC_WRITER` on the loopback Axum server to its Unix socket. Also set `AGENT360_SOURCE_PROJECT` to the application ID and `AGENT360_DEVELOPER_TOKEN` to the dedicated development Studio token. This requires full catalog and edit access and an unlinked harness. The normal generated stack leaves it disabled. Keep all credentials out of the writer environment.
 
-```sh
-export AGENT360_SOURCE_ROOT="$(cd apps/examples/gtm-agents && pwd -P)"
-export AGENT360_SOURCE_SYNC=1
-```
-
-Both services must use numeric loopback hosts. The current local workspace
-must be tenant `local`, environment `development` and project `default`
-(or the explicit `AGENT360_SOURCE_PROJECT`). The API must grant edit and full
-catalog access. Production builds exclude the writer.
-
-The project supplies [studio.bindings.json](../apps/examples/gtm-agents/studio.bindings.json).
-Set `version` to 1, `project` to the registered application name and
-`components` to a map of catalog keys to relative paths under `src/`.
-A connected application
-must also expose the Studio admin API. For a step use its exact registration
-key, including the JSON pair of workflow and node names. Grant only files
-safe to disclose in full. The server checks real paths, links, file size and
-common credential patterns. Pattern checks cannot identify every secret.
-
-* **Source** opens registered Rust and Markdown files. Editing a shared file
-  changes the entire file, including other functions in it. Review the diff
-  and confirm within 60 seconds. Source changes require a manual rebuild.
-* **Sync to code** compares active component settings or a reviewed draft
-  with source defaults. Prompts map to Markdown. Projects that register
-  `configuration/defaults` must supply a formatted JSON object and load it
-  into `RuntimeSettings.source_defaults` as GTM does with
-  `src/agent360_src/settings/studio.json`.
-  It stores component-level overrides for agent settings, schemas, selected
-  models, surface and tool bindings and versioned step schemas. Keep the
-  provider and allowed models compatible with the target environment.
-* An intervening source edit or catalog generation invalidates confirmation.
-  Copy unsaved edits before reloading. Check the Git diff and rebuild manually.
-  Existing published overrides remain subject to catalog reconciliation.
-  Studio never executes, commits or deploys edited code.
-* Workflow topology, approvals and handler logic are registered in code.
-  Browser plans stay local until explicitly imported in a linked checkout.
+Source and Sync previews bind the exact change, generation, authenticated session and current Git base. Only a confirmed review can update authorized files. Settings can come from the published version, a registered history revision or a draft. Inspect the unstaged diff and rebuild the harness after applying changes.
 
 ## Traces and export
 

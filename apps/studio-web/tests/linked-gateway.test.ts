@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
-import { execute } from "../src/api/gateway.server";
-import { localSource } from "../src/api/checkout.server";
+import { execute } from "./migration/gateway.server";
+import { localSource } from "./migration/checkout.server";
 
 test("linked discovery fails closed without an authenticated, scoped development writer", async () => {
   const restore = { ...process.env };

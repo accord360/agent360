@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { database, Writer } from "../writer/writer.ts";
+import { database, Writer } from "./migration/writer.ts";
 
 const compiled =
   process.env.AGENT360_TEST_SOURCES === "stdin"

@@ -40,7 +40,7 @@ Studio parses the link locally. It uses the same connector requests and grants a
 
 ### Local GTM connector in Compose
 
-For read-only discovery, set `AGENT360_LOCAL_REPOSITORY=accord360/agent360` (or your checkout label). Add `-f docker-compose.studio-source.yaml` after your usual base and override files when starting the `gtm-agents` or `full` profile. Keep the same Compose project name and rebuild Studio. The base file alone leaves discovery disabled. The [development writer override](STUDIO.md#git-backed-studio-in-local-compose) already includes discovery and separately enables writing.
+For read-only discovery, set `AGENT360_LOCAL_REPOSITORY=accord360/agent360` (or your checkout label) and `AGENT360_STUDIO_SOURCE=full`, leave `AGENT360_STUDIO_LINKED` unset and run `docker compose --profile full up -d --build --wait`. Use `gtm-agents` in both places for the smaller profile. Keep the same project name. The root file includes both connectors. [Linked mode](STUDIO.md#git-backed-studio-in-local-compose) enables discovery and a separately authorized writer.
 
 1. Visit [Connect project](http://127.0.0.1:3000/connect-project) and choose **Open local repository**.
 2. Run the displayed approval command on your workstation for your own request only. Use the same Compose project and files as above. Choose **Continue** within five minutes. Cancel or start again if the request expires.
@@ -78,7 +78,7 @@ The adapter schema includes `token_env`. Studio GitHub sessions use only the sig
 
 ### Trusted development setup
 
-Build the SDK CLI from trusted Agent360 code with `cargo build --locked -p agent360-sdk --bin agent360`. Keep connector configuration and SQLite state in a private directory outside all project checkouts. Use a dedicated account with read-only access to approved repositories. In containers, use container-visible paths. A host binary built for macOS will not run inside a Linux Studio container.
+Build the Agent360 CLI from trusted Agent360 code with `cargo build --locked -p agent360-cli --bin agent360`. Keep connector configuration and SQLite state in a private directory outside all project checkouts. Use a dedicated account with read-only access to approved repositories. In containers, use container-visible paths. A host binary built for macOS will not run inside a Linux Studio container.
 
 1. Set `AGENT360_LOCAL_CHECKOUT` on the connector host to a canonical absolute path. Run `target/debug/agent360 sources identify`. This prints a checkout identity based on that host's Git directory. A checkout moved or replaced on disk needs new approval. Use that identity for both repository fields below. A remote is optional.
 2. Set `AGENT360_SOURCE_CONFIG` to the absolute path of an operator-managed JSON file. Replace the example ID, paths and expiration with your own values. `expires_ms` is an absolute Unix time in milliseconds. The example deliberately starts expired. This development connector serves a single trusted tenant and principal. Use separate grants, secrets and private state for different principals. The browser cannot select the principal or extend a grant.
@@ -137,7 +137,8 @@ The [standalone example](../packages/sdk/examples/custom-source/src/main.rs) cal
 
 ```sh
 cargo test --locked -p agent360-sdk --test sources
-cargo build --locked -p agent360-sdk --bin agent360 --example source_fixture
+cargo build --locked -p agent360-cli --bin agent360
+cargo build --locked -p agent360-sdk --example source_fixture
 export AGENT360_TEST_CLI="$PWD/target/debug/agent360"
 export AGENT360_TEST_SOURCE_FIXTURE="$PWD/target/debug/examples/source_fixture"
 (cd apps/studio-web && bun test tests/sources.test.tsx)

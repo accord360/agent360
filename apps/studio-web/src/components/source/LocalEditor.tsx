@@ -50,7 +50,7 @@ export function Repository({
           Target <b>{repo.target}</b>
         </span>
         <span className="git-mode">
-          {repo.writable ? "Local checkout" : "Read only"}
+          {repo.writable ? "Local checkout" : repo.settingsGranted ? "Agent settings only" : "Read only"}
         </span>
       </div>
       <div>

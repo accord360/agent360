@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { execute } from "../src/api/gateway.server";
+import { execute } from "./migration/gateway.server";
 
 test("surface setup limits credential forwarding and redacts failures", async () => {
   const original = new Map(["AGENT360_SERVER", "AGENT360_STUDIO_CONNECTIONS", "AGENT360_PUBLIC_API"]
