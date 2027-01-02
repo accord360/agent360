@@ -153,6 +153,7 @@ export type Command = {
     | "schedule-list"
     | "schedule-status"
     | "schedule-history"
+    | "run-exchange"
     | "run-events"
     | "trace"
     | "harness-metrics"

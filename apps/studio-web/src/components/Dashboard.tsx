@@ -1,21 +1,11 @@
 import { friendlyName } from "./Collection";
 import { RegistryButton } from "@accord360/ui";
 
-import { useEffect, useState } from "react";
-import {
-  Button,
-  Card,
-  CardHeader,
-  CardBody,
-  StatusBadge,
-  Skeleton,
-} from "@accord360/ui";
+import { Button, Card, CardHeader, CardBody } from "@accord360/ui";
 import {
   ArrowUpRight,
   ArrowRight,
-  Activity,
   Bot,
-  Boxes,
   ChevronRight,
   MessageSquare,
   Workflow,
@@ -25,10 +15,7 @@ import {
   Terminal,
 } from "lucide-react";
 import type { App, Item, Rights } from "../api";
-import { listRuns, type Run } from "../api/runs";
-
-import { HarnessActivity } from "./HarnessActivity";
-import { label } from "./Collection";
+import { Operations } from "./Operations";
 
 type Props = {
   app: App;
@@ -48,168 +35,6 @@ function related(items: Item[], kind: string, id: string) {
       return [];
     }
   });
-}
-function statusTone(value: string) {
-  switch (value.toLowerCase()) {
-    case "succeeded":
-      return "success";
-    case "failed":
-    case "timedout":
-      return "danger";
-    case "running":
-    case "queued":
-      return "info";
-    default:
-      return "warning";
-  }
-}
-// Include only timestamped runs. Keep the distribution anchored to the latest
-// observed run so a quiet workspace does not imply a live polling interval.
-function RunVolume({ runs }: { runs: Run[] }) {
-  const latest = runs[0]?.created_ms;
-  if (!latest) return null;
-  const interval = 5 * 60_000;
-  const end = (Math.floor(latest / interval) + 1) * interval;
-  const start = end - 12 * interval;
-  const buckets = Array.from({ length: 12 }, () => 0);
-  for (const run of runs) {
-    if (run.created_ms && run.created_ms >= start && run.created_ms < end)
-      buckets[Math.floor((run.created_ms - start) / interval)]++;
-  }
-  const max = Math.max(1, ...buckets);
-  const format = (ms: number) =>
-    new Date(ms).toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  return (
-    <figure className="run-volume">
-      <figcaption>
-        Run starts · 5 min intervals{" "}
-        <span>
-          {new Date(latest).toLocaleDateString(undefined, {
-            month: "short",
-            day: "numeric",
-          })}
-        </span>
-      </figcaption>
-      <div className="bars">
-        {buckets.map((count, i) => (
-          <div
-            key={i}
-            title={format(start + i * interval) + " · " + count + " runs"}
-          >
-            <span>{count || ""}</span>
-            <i style={{ height: Math.max(2, (count / max) * 42) + "px" }} />
-          </div>
-        ))}
-      </div>
-      <div className="axis">
-        <span>{format(start)}</span>
-        <span>{format(end)}</span>
-      </div>
-    </figure>
-  );
-}
-function Recent({ inspect }: { inspect: Props["inspect"] }) {
-  const [runs, setRuns] = useState<Run[]>();
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let current = true;
-    listRuns()
-      .then((data) => {
-        if (current) setRuns(data.runs);
-      })
-      .catch((e) => {
-        if (current) setError(e.message);
-      });
-    return () => {
-      current = false;
-    };
-  }, []);
-  const recent = runs?.filter((r) => r.created_ms).slice(0, 5);
-  const counts = new Map<string, number>();
-  for (const r of runs ?? [])
-    counts.set(r.status, (counts.get(r.status) ?? 0) + 1);
-  return (
-    <Card className="activity-card">
-      <CardHeader>
-        <h2>
-          <Activity />
-          Run activity
-        </h2>
-        <Button variant="ghost" onClick={() => inspect()}>
-          Runs &amp; traces <ArrowRight />
-        </Button>
-      </CardHeader>
-      <CardBody>
-        {error ? (
-          <p role="alert">{error}</p>
-        ) : !runs ? (
-          <Skeleton className="h-24 w-full" />
-        ) : !runs.length ? (
-          <p>No visible runs yet. Send a message to an agent to start a run.</p>
-        ) : (
-          <>
-            <div className="dashboard-counts">
-              <strong>{runs.length}</strong>
-              <small>
-                {runs.length === 200
-                  ? "latest visible runs"
-                  : runs.length === 1
-                    ? "visible run"
-                    : "visible runs"}
-              </small>
-              {[...counts].map(([status, count]) => (
-                <StatusBadge key={status} tone={statusTone(status)}>
-                  {count} {status}
-                </StatusBadge>
-              ))}
-            </div>
-            {recent?.length ? (
-              <>
-                <RunVolume runs={runs} />
-                <h3>Recent runs</h3>
-                {recent.map((r) => (
-                  <RegistryButton
-                    variant="ghost"
-                    key={r.id}
-                    className="dash-row run-row"
-                    onClick={() => inspect(r.id)}
-                    title={"Inspect trace " + r.id}
-                  >
-                    <span className="dash-name">
-                      {r.workflow}
-                      <small>
-                        {r.agent ?? "Workflow"} · {r.id.slice(0, 8)}
-                      </small>
-                    </span>
-                    <time dateTime={new Date(r.created_ms!).toISOString()}>
-                      {new Date(r.created_ms!).toLocaleString(undefined, {
-                        month: "short",
-                        day: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </time>
-                    <StatusBadge tone={statusTone(r.status)}>
-                      {r.status}
-                    </StatusBadge>
-                    <ChevronRight />
-                  </RegistryButton>
-                ))}
-              </>
-            ) : (
-              <p>
-                Earlier runs have no recorded start time. Open Runs &amp; traces
-                to inspect them.
-              </p>
-            )}
-          </>
-        )}
-      </CardBody>
-    </Card>
-  );
 }
 export function Dashboard({
   app,
@@ -244,6 +69,7 @@ export function Dashboard({
           </Button>
         )}
       </div>
+      {rights.traces && <Operations inspect={inspect} />}
       <div className="catalog-stats">
         {stats.map(({ name, icon: Icon }) => (
           <Card key={name}>
@@ -358,10 +184,7 @@ export function Dashboard({
             </CardBody>
           </Card>
         </div>
-        {rights.traces && <Recent inspect={inspect} />}
       </div>
-
-      {rights.traces && <HarnessActivity />}
     </div>
   );
 }

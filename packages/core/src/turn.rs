@@ -61,6 +61,8 @@ pub struct AgentLoopRecord {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ModelIteration {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub span_ids: Vec<String>,
     pub model: String,
     pub attempts: usize,
     pub replayed: bool,
@@ -73,6 +75,8 @@ pub struct ModelIteration {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolActivity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id: Option<String>,
     pub name: String,
     pub succeeded: bool,
     pub duration_ms: u64,

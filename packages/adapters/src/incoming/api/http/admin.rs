@@ -87,6 +87,7 @@ pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
         .route("/v1/admin/harness-metrics", get(harness_metrics::<S>))
         .route("/v1/admin/runs", get(runs::<S>))
         .route("/v1/admin/runs/search", post(run_browser::search::<S>))
+        .route("/v1/admin/runs/{id}/exchange", get(exchange::<S>))
         .route("/v1/admin/runs/{id}/trace", get(trace::<S>))
         .route("/v1/admin/runs/{id}/events", get(history_stream::<S>))
         .route("/v1/admin/component-test", post(test_component::<S>))
@@ -921,6 +922,18 @@ async fn history_stream<S: RunStore + 'static>(
         });
     Ok(Sse::new(futures_util::stream::iter(stream)).into_response())
 }
+async fn exchange<S: RunStore + 'static>(
+    State(state): State<HttpState<S>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> std::result::Result<impl IntoResponse, ApiError> {
+    let a = access(&state, &headers)?;
+    if !a.traces || a.components.is_some() {
+        return Err(forbidden());
+    }
+    let messages = query(move || state.app.studio_exchange(&a.caller, &id)).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], messages))
+}
 async fn trace<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
     headers: HeaderMap,
@@ -975,16 +988,25 @@ async fn trace<S: RunStore + 'static>(
         result["metrics"] = retained_metrics(&signals);
         result["logs"] = signals
             .iter()
-            .map(|s| {
-                json!({
-                    "event": agent360_core::telemetry::vocabulary::event::COMPLETED,
+            .filter_map(|s| {
+                let record = s.application_log()?;
+                Some(json!({
+                    "event":agent360_core::telemetry::vocabulary::event::APPLICATION,"message":record.message,"severity":record.severity,
+                    "activity":s.activity,"duration_seconds":s.duration_seconds,
                     "time_ms":s.started_ms.saturating_add((s.duration_seconds * 1000.0) as u64),
                     "run_id":s.run_id, "span_id":s.context.span_id, "trace_id":s.context.trace_id,
                     "operation":s.operation, "outcome":s.outcome, "reason":s.reason, "trigger":s.trigger
-                })
+                }))
             })
             .collect::<serde_json::Value>();
         result["spans"] = json!(signals);
+        for (span,signal) in result["spans"].as_array_mut().into_iter().flatten().zip(&signals) {
+            if let Some(reason) = signal.reason {
+                span["events"]=json!([{"name":agent360_core::telemetry::vocabulary::event::DIAGNOSTIC,
+                    "time_us":signal.started_ms.saturating_mul(1000).saturating_add((signal.duration_seconds*1e6) as u64),
+                    "reason":reason}]);
+            }
+        }
         Ok(result)
     })
     .await?;
@@ -1170,6 +1192,8 @@ mod tests {
 fn retained_measurements_group_only_bounded_dimensions() {
     use agent360_core::telemetry::{self, Signal, TraceContext};
     let sample = Signal {
+        key_step: true,
+        activity: None,
         workspace: None,
         reason: None,
         started_ms: 0,

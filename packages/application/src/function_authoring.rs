@@ -403,6 +403,7 @@ impl AgentUse<'_> {
         ctx.nested.set(ctx.nested.get() + call.nested_calls());
         let receipt = crate::ToolRegistry::invoke_in(call, ctx.host)?;
         ctx.tools.borrow_mut().push(ToolExchange {
+            span_id: None,
             call_id: request.id,
             tool: self.1.clone(),
             arguments: receipt.request.call.arguments,

@@ -2,7 +2,10 @@
 //! There is no browser-controlled query, upstream URL, tenant or trace ID.
 use agent360_core::{
     Error, Result,
-    telemetry::{self as t, Reason, metrics},
+    telemetry::{
+        self as t, Reason, metrics,
+        vocabulary::{attribute, event},
+    },
 };
 use base64::Engine;
 use reqwest::Client;
@@ -98,12 +101,55 @@ fn valid(s: &str, n: usize) -> bool {
 fn code(value: &Value) -> Option<Reason> {
     serde_json::from_value(value.clone()).ok()
 }
+fn activity<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Value {
+    let number = |key| {
+        let value = get(key)?;
+        value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .or_else(|| value.as_str()?.parse::<u32>().ok())
+            .filter(|n| *n > 0)
+    };
+    let reference = |key| get(key)?.as_str().filter(|id| valid(id, 32));
+    json!({"target":get(attribute::TARGET).and_then(Value::as_str).and_then(t::tool_label),"turn":number(attribute::TURN),"attempt":number(attribute::ATTEMPT),"call":number(attribute::CALL),
+    "tool":get(attribute::TOOL_NAME).and_then(Value::as_str).and_then(t::tool_label),
+    "question_ref":reference(attribute::QUESTION_REF),"reply_ref":reference(attribute::REPLY_REF)})
+}
+// Victoria exposes unrestricted SDK and resource tags. Copy only fields whose
+// producers and possible values are known. Never return process blobs or URLs.
+fn resource(process: &Value, service: Option<&str>) -> Value {
+    let mut fields = json!({});
+    if let Some(name) = service.and_then(t::tool_label)
+        && process["serviceName"] == name
+    {
+        fields["service.name"] = json!(name);
+    }
+    for tag in process["tags"].as_array().into_iter().flatten() {
+        let (Some(key), Some(value)) = (tag["key"].as_str(), tag["value"].as_str()) else {
+            continue;
+        };
+        let allowed = match key {
+            "telemetry.sdk.language" => value == "rust",
+            "telemetry.sdk.name" => value == "opentelemetry",
+            "telemetry.sdk.version" => {
+                value.len() <= 24
+                    && value.split('.').count() == 3
+                    && value.split('.').all(|part| part.parse::<u32>().is_ok())
+            }
+            _ => false,
+        };
+        if allowed {
+            fields[key] = json!(value)
+        }
+    }
+    fields
+}
 fn span(raw: &Value, id: &str) -> Option<Value> {
     if raw["traceID"] != id {
         return None;
     }
     let sid = raw["spanID"].as_str().filter(|s| valid(s, 16))?;
-    let operation = metrics::operation(raw["operationName"].as_str()?);
+    let operation = metrics::operation(raw["operationName"].as_str()?.split(" · ").next()?);
     if operation == "other" {
         return None;
     }
@@ -129,9 +175,117 @@ fn span(raw: &Value, id: &str) -> Option<Value> {
         .filter(|s| valid(s, 16));
     let opaque = |key: &str| tag(key)?.as_str().filter(|s| valid(s, 16));
     let workspace=opaque("agent360.lease").map(|lease|json!({"lease":lease,"operation":opaque("agent360.job"),"consumer":opaque("agent360.consumer"),"adapter":tag("agent360.adapter").and_then(Value::as_str).filter(|v|matches!(*v,"local"|"docker"|"custom"|"files")),"bytes":tag("agent360.bytes").and_then(Value::as_str).and_then(|v|v.parse::<u64>().ok()),"cleanup":tag("agent360.cleanup").and_then(Value::as_str).filter(|v|matches!(*v,"normal"|"check_required"))}));
-    Some(
-        json!({"workspace":workspace,"context":{"span_id":sid,"trace_id":id},"parent_span_id":parent,"operation":operation,"outcome":outcome,"reason":reason,"trigger":trigger,"started_us":raw["startTime"],"started_ms":raw["startTime"].as_u64()?/1000,"duration_seconds":raw["duration"].as_u64()? as f64/1e6}),
-    )
+    // Jaeger fields can include arbitrary exceptions. Only retain our typed event.
+    let events: Vec<_> = raw["logs"].as_array().into_iter().flatten().filter_map(|log| {
+        let fields = log["fields"].as_array()?;
+        let field = |key:&str| fields.iter().find(|f| f["key"]==key).map(|f| &f["value"]);
+        if field("event")? != event::DIAGNOSTIC {return None}
+        Some(json!({"name":event::DIAGNOSTIC,"time_us":log["timestamp"].as_u64(),"reason":code(field("agent360.reason")?)?}))
+    }).take(100).collect();
+    let run_id = tag("agent360.run.id")
+        .and_then(Value::as_str)
+        .filter(|v| valid(v, 32));
+    let execution_id = tag("agent360.execution.id")
+        .and_then(Value::as_str)
+        .filter(|v| valid(v, 64));
+    let mut attributes = json!({});
+    for (key, allowed) in [
+        (
+            "span.kind",
+            &["internal", "client", "server", "producer", "consumer"][..],
+        ),
+        ("otel.scope.name", &["agent360"][..]),
+        ("error", &["unset", "error", "ok", "true", "false"][..]),
+        ("operation", &[operation][..]),
+    ] {
+        if let Some(value) = tag(key)
+            .and_then(Value::as_str)
+            .filter(|v| allowed.contains(v))
+        {
+            attributes[key] = json!(value);
+        }
+    }
+    if let Some(value) = tag("error").and_then(Value::as_bool) {
+        attributes["error"] = json!(value);
+    }
+    let recorded = tag(attribute::KEY_STEP)
+        .and_then(|v| v.as_bool().or_else(|| v.as_str()?.parse::<bool>().ok()));
+    if let Some(flag) = recorded {
+        attributes[attribute::KEY_STEP] = json!(flag);
+    }
+    let key_step = recorded.unwrap_or_else(|| {
+        t::key_step(
+            operation,
+            outcome,
+            reason.is_some()
+                || workspace
+                    .as_ref()
+                    .is_some_and(|w| w["cleanup"] == "check_required")
+                || matches!(attributes["error"], Value::Bool(true))
+                || matches!(attributes["error"].as_str(), Some("error" | "true")),
+        )
+    });
+    let activity = activity(tag);
+    let mut retain = |key: &str, value: Value| {
+        if !value.is_null()
+            && let Some(raw) = tag(key)
+            && (raw == &value
+                || value.is_number() && raw.as_str() == Some(value.to_string().as_str()))
+        {
+            // Preserve the OTLP storage type. The activity projection also
+            // exposes parsed counters for sorting and the timeline.
+            attributes[key] = raw.clone();
+        }
+    };
+    retain("outcome", json!(outcome));
+    retain(attribute::TRIGGER_KIND, json!(trigger));
+    retain(attribute::RUN_ID, json!(run_id));
+    retain(attribute::EXECUTION_ID, json!(execution_id));
+    retain(attribute::REASON, json!(reason));
+    for (k, alias) in [
+        (attribute::TARGET, "target"),
+        (attribute::TURN, "turn"),
+        (attribute::ATTEMPT, "attempt"),
+        (attribute::CALL, "call"),
+        (attribute::TOOL_NAME, "tool"),
+        (attribute::QUESTION_REF, "question_ref"),
+        (attribute::REPLY_REF, "reply_ref"),
+    ] {
+        retain(k, activity[alias].clone());
+    }
+    if let Some(w) = &workspace {
+        for (key, alias) in [
+            ("lease", "lease"),
+            ("job", "operation"),
+            ("consumer", "consumer"),
+            ("adapter", "adapter"),
+            ("bytes", "bytes"),
+            ("cleanup", "cleanup"),
+        ] {
+            retain(&format!("agent360.{key}"), w[alias].clone());
+        }
+    }
+    let withheld = raw["tags"]
+        .as_array()?
+        .len()
+        .saturating_sub(attributes.as_object()?.len());
+    let event_fields: usize = raw["logs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e["fields"].as_array().map(Vec::len))
+        .sum();
+    let start = raw["startTime"].as_u64()?;
+    Some(json!({
+        "attributes":attributes, "activity":activity, "events":events,
+        "key_step":key_step, "key_step_source":if recorded.is_some(){"recorded"}else{"legacy"},
+        "withheld":{"span":withheld,"events":event_fields.saturating_sub(2*events.len())},
+        "run_id":run_id, "execution_id":execution_id, "workspace":workspace,
+        "context":{"span_id":sid,"trace_id":id}, "parent_span_id":parent,
+        "operation":operation, "outcome":outcome, "reason":reason, "trigger":trigger,
+        "started_us":start, "started_ms":start/1000,
+        "duration_seconds":raw["duration"].as_u64()? as f64/1e6
+    }))
 }
 fn issue(row: &mut Value, signal: &Value) {
     if signal["reason"].is_null() {
@@ -147,6 +301,26 @@ fn issue(row: &mut Value, signal: &Value) {
     if rank(signal) > rank(&row["diagnostic"]) {
         row["diagnostic"] = json!({"operation":signal["operation"],"outcome":signal["outcome"],"reason":signal["reason"],"span":signal["context"]["span_id"]});
     }
+}
+fn project_log(row: &Value, id: &str, sid: &str, operation: &str) -> Value {
+    let outcome = metrics::outcome(row["outcome"].as_str().unwrap_or(""));
+    let reason = code(&row["agent360.reason"]);
+    let mut entry = json!({
+        "context":{"span_id":sid},"span_id":sid,"trace_id":id,"event":t::SIGNAL,
+        "time":row["_time"].as_str().filter(|s|s.len()<=40 && s.chars().all(|c|c.is_ascii_digit()||"-:.TZ+".contains(c))),
+        "operation":operation,"outcome":outcome,"reason":reason,
+        "trigger":row["agent360.trigger.kind"].as_str().filter(|v|matches!(*v,"user_message"|"cron"|"webhook")),
+        "duration_seconds":row["duration_seconds"].as_str().and_then(|v|v.parse::<f64>().ok()).filter(|n|n.is_finite() && *n>=0.0)
+    });
+    if row[attribute::LOG_VERSION] == "1"
+        && let Some(record) = t::application_log(operation, outcome, reason)
+    {
+        entry["activity"] = activity(|key| row.get(key));
+        entry["event"] = json!(event::APPLICATION);
+        entry["message"] = json!(record.message);
+        entry["severity"] = json!(record.severity);
+    }
+    entry
 }
 async fn logs(ids: &[&str], diagnostic: bool) -> Option<Vec<Value>> {
     let mut query = format!("trace_id:in({})", ids.join(","));
@@ -171,7 +345,7 @@ async fn logs(ids: &[&str], diagnostic: bool) -> Option<Vec<Value>> {
         if operation == "other" {
             continue;
         }
-        entries.push(json!({"context":{"span_id":sid},"span_id":sid,"trace_id":id,"event":t::SIGNAL,"time":row["_time"].as_str().filter(|s|s.len()<=40 && s.chars().all(|c|c.is_ascii_digit()||"-:.TZ+".contains(c))),"operation":operation,"outcome":metrics::outcome(row["outcome"].as_str().unwrap_or("")),"reason":code(&row["agent360.reason"])}));
+        entries.push(project_log(&row, id, sid, operation));
     }
     Some(entries)
 }
@@ -210,8 +384,9 @@ pub(crate) async fn diagnostic_rows(rows: &mut [Value]) -> bool {
 }
 type Totals = std::collections::BTreeMap<(&'static str, &'static str), f64>;
 
-async fn totals(metric: &str, time: u64) -> Option<Totals> {
-    let expr = format!(r#"sum by (operation,outcome) (increase({{__name__="{metric}"}}[5m]))"#);
+async fn totals(metric: &str, time: u64, seconds: u64) -> Option<Totals> {
+    let expr =
+        format!(r#"sum by (operation,outcome) (increase({{__name__="{metric}"}}[{seconds}s]))"#);
     let bytes = read(
         "http://victoria-metrics:8428/api/v1/query",
         &[("query", &expr), ("time", &time.to_string())],
@@ -238,7 +413,7 @@ async fn totals(metric: &str, time: u64) -> Option<Totals> {
 
 /// Fixed service-wide query. No run, trace, arbitrary label or query is accepted.
 pub(crate) async fn dashboard() -> Value {
-    dashboard_at(agent360_core::unix_time_ms() / 1000).await
+    dashboard_at(agent360_core::unix_time_ms() / 1000, 300).await
 }
 
 // Include the first scrape after completion without querying into the future.
@@ -251,18 +426,18 @@ fn window_end(data: &Value, now: u64) -> Option<u64> {
 
 pub(crate) async fn run_metrics(data: &Value) -> Value {
     match window_end(data, agent360_core::unix_time_ms() / 1000) {
-        Some(end) => dashboard_at(end).await,
+        Some(end) => dashboard_at(end, 300).await,
         None => json!({"status":"unavailable"}),
     }
 }
 
-async fn dashboard_at(time: u64) -> Value {
+pub(crate) async fn dashboard_at(time: u64, seconds: u64) -> Value {
     if !enabled() {
         return json!({"status":"disabled"});
     }
     let (counts, durations) = tokio::join!(
-        totals(t::COUNT, time),
-        totals("agent360.operation.duration_seconds_sum", time)
+        totals(t::COUNT, time, seconds),
+        totals("agent360.operation.duration_seconds_sum", time, seconds)
     );
     let Some(counts) = counts else {
         return json!({"status":"unavailable"});
@@ -278,7 +453,7 @@ async fn dashboard_at(time: u64) -> Value {
             json!({"operation":operation,"outcome":outcome,"count":count,"mean_ms":mean_ms})
         })
         .collect();
-    json!({"status":"ok","end":time,"seconds":300,"rows":rows})
+    json!({"status":"ok","end":time,"seconds":seconds,"rows":rows})
 }
 
 pub(crate) async fn enrich(data: &mut Value) {
@@ -306,11 +481,37 @@ pub(crate) async fn enrich(data: &mut Value) {
         .filter_map(|(i, s)| Some((s["context"]["span_id"].as_str()?.to_owned(), i)))
         .collect();
     let mut count = 0;
-    for s in remote.into_iter().flatten().filter_map(|v| span(v, &id)) {
+    let service = std::env::var("OTEL_SERVICE_NAME").ok();
+    for raw_span in remote.into_iter().flatten() {
+        let Some(mut s) = span(raw_span, &id) else {
+            continue;
+        };
+        if let Some(process) = raw_span["processID"]
+            .as_str()
+            .and_then(|key| payload.as_ref()?["data"][0]["processes"].get(key))
+        {
+            let resource = resource(process, service.as_deref());
+            let total = process["tags"].as_array().map_or(0, Vec::len)
+                + usize::from(process["serviceName"].is_string());
+            s["withheld"]["resource"] =
+                json!(total.saturating_sub(resource.as_object().map_or(0, |m| m.len())));
+            s["resource"] = resource;
+        }
         count += 1;
         issue(data, &s);
         let sid = s["context"]["span_id"].as_str().unwrap();
         if let Some(&i) = seen.get(sid) {
+            for key in ["attributes", "resource", "withheld"] {
+                if s[key].is_object() {
+                    spans[i][key] = s[key].clone();
+                }
+            }
+            if s["events"]
+                .as_array()
+                .is_some_and(|events| !events.is_empty())
+            {
+                spans[i]["events"] = s["events"].clone();
+            }
             if spans[i]["started_ms"] == s["started_ms"] {
                 spans[i]["started_us"] = s["started_us"].clone();
             }
@@ -377,12 +578,68 @@ fn service_window_uses_run_time_and_caps_at_now() {
 mod tests {
     use super::*;
     #[test]
+    fn versioned_logs_use_reviewed_messages_only() {
+        let mut row = json!({"outcome":"failure","agent360.reason":"timeout","_msg":"private","severity":"private"});
+        let legacy = project_log(&row, "trace", "span", t::MODEL);
+        assert!(legacy["message"].is_null() && legacy["severity"].is_null());
+        row[attribute::LOG_VERSION] = json!("1");
+        let entry = project_log(&row, "trace", "span", t::MODEL);
+        assert_eq!(entry["severity"], "ERROR");
+        assert_eq!(entry["message"], "Model request failed");
+        assert!(!entry.to_string().contains("private"));
+    }
+    #[test]
+    fn inspector_attribute_types_and_resource_boundary() {
+        let id = "a".repeat(32);
+        let process = json!({"serviceName":"agent360-gtm","tags":[
+          {"key":"telemetry.sdk.name","value":"opentelemetry"},
+          {"key":"telemetry.sdk.language","value":"rust"},
+          {"key":"telemetry.sdk.version","value":"0.32.0"},
+          {"key":"host.name","value":"private"},{"key":"telemetry.sdk.version","value":"private"}
+        ]});
+        assert_eq!(
+            resource(&process, Some("agent360-gtm"))
+                .as_object()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert!(resource(&process, Some("different"))["service.name"].is_null());
+        assert!(!resource(&process, None).to_string().contains("private"));
+        let raw = json!({"traceID":id,"spanID":"b".repeat(16),"operationName":"agent360.tool · qualify_lead","duration":1000,"startTime":50000,
+            "tags":[{"key":"operation","value":"agent360.tool"},{"key":"outcome","value":"success"},
+            {"key":"error","value":false},{"key":"span.kind","value":"internal"},
+            {"key":"otel.scope.name","value":"agent360"},{"key":"gen_ai.tool.name","value":"qualify_lead"},
+            {"key":"agent360.turn","value":"2"},{"key":"agent360.target","value":"https://private"},
+            {"key":"exception.message","value":"private"},{"key":"agent360.question.ref","value":"private"}]});
+        let safe = span(&raw, &id).unwrap();
+        assert_eq!(safe["attributes"]["error"], false);
+        assert_eq!(safe["attributes"]["agent360.turn"], "2");
+        assert_eq!(safe["withheld"]["span"], 3);
+        assert_eq!(safe["key_step"], true);
+        assert_eq!(safe["key_step_source"], "legacy");
+        let mut overridden = raw.clone();
+        overridden["tags"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key":"agent360.key_step","value":false}));
+        let low = span(&overridden, &id).unwrap();
+        assert_eq!(low["key_step"], false);
+        assert_eq!(low["key_step_source"], "recorded");
+        assert_eq!(safe["attributes"]["span.kind"], "internal");
+        assert_eq!(safe["activity"]["turn"], 2);
+        assert_eq!(safe["activity"]["tool"], "qualify_lead");
+        assert!(!safe.to_string().contains("private"));
+    }
+    #[test]
     fn project_only_safe_fields_from_matching_trace() {
         let id = "a".repeat(32);
         let mut raw = json!({"traceID":id,"spanID":"b".repeat(16),"operationName":"agent360.policy","duration":4500,"startTime":65000,
             "tags":[{"key":"outcome","value":"fallback"},{"key":"agent360.reason","value":"qualification_missing"},{"key":"content","value":"private"}]});
         assert!(span(&raw, &"c".repeat(32)).is_none());
+        raw["logs"] = json!([{"timestamp":66000,"fields":[{"key":"event","value":event::DIAGNOSTIC},{"key":"agent360.reason","value":"timeout"},{"key":"exception","value":"private"}]}]);
         let safe = span(&raw, &id).unwrap();
+        assert_eq!(safe["events"][0]["reason"], "timeout");
         assert_eq!(safe["reason"], "qualification_missing");
         assert_eq!(safe["started_ms"], 65);
         assert_eq!(safe["started_us"], 65000);

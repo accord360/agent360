@@ -189,6 +189,8 @@ pub struct Approval {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttemptRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_loops: Vec<agent360_core::AgentLoopRecord>,
     pub step: String,
@@ -369,6 +371,7 @@ pub fn run_graph(
         parent
     };
     let mut trace = telemetry::Operation::continue_from(telemetry::WORKFLOW, &parent);
+    trace.identify(id, &[&graph.id]);
     if let Some(pin) = &context.release_pin {
         trace.execution(pin, id);
     }
@@ -419,6 +422,15 @@ pub fn run_graph(
                 });
             }
             return Err(Error("workflow plan changed".into()));
+        }
+        if matches!(
+            run.status,
+            RunStatus::Paused
+                | RunStatus::WaitingForInput
+                | RunStatus::WaitingForApproval
+                | RunStatus::Failed
+        ) {
+            trace.identify(id, &["resume", &graph.id]);
         }
         (saved.revision, run)
     } else {
@@ -581,7 +593,9 @@ pub fn run_graph(
     let run = session.snapshot();
     session.trace.outcome(match run.status {
         RunStatus::Succeeded => telemetry::SUCCESS,
-        RunStatus::WaitingForApproval => telemetry::PAUSED,
+        RunStatus::WaitingForApproval | RunStatus::WaitingForInput | RunStatus::Paused => {
+            telemetry::PAUSED
+        }
         RunStatus::Cancelled => telemetry::CANCELLED,
         _ => telemetry::FAILURE,
     });
@@ -635,6 +649,7 @@ fn walk(
             .ok_or_else(|| Error("unknown graph node".into()))?;
         let path = format!("{prefix}/{index}:{}", node.id);
         let snapshot = session.snapshot();
+        step_signal.identify(&snapshot.id, &[&node.id]);
         let record = if let Some(record) = snapshot.steps.get(&path) {
             record.clone()
         } else {
@@ -783,6 +798,7 @@ fn walk(
                 }
                 step.attempts += 1;
                 step.attempt_history.push(AttemptRecord {
+                    span_id: Some(step_signal.context().span_id),
                     agent_loops: vec![],
                     step: path.clone(),
                     number: step.attempts,
@@ -798,6 +814,13 @@ fn walk(
             })?;
             session.check_control()?;
             context.attempt = session.snapshot().steps[&path].attempts as u32;
+            step_signal.activity(
+                &context.run_id,
+                telemetry::Activity {
+                    attempt: Some(context.attempt as usize),
+                    ..Default::default()
+                },
+            );
             context.agent_loops = Some(Default::default());
             context.trace = Some(step_signal.context());
             context.waiting_connection = Default::default();

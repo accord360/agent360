@@ -28,7 +28,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Collector) as server, tempfile.Tempor
                "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{server.server_port}",
                "OTEL_SERVICE_NAME": "fixture-server"}
     output = subprocess.check_output(
-        [*binary, "start-cli", "agents", "chat", "gtm", "Private-fixture-payload",
+        [*binary, "start-cli", "agents", "chat", "gtm", "Qualify Acme: 30 seats and USD 1200 monthly budget.",
          "--event", "private-event", "--thread", "private-thread", "--json"],
         env=env, cwd=tmp, timeout=30)
     run_id = json.loads(output)["run_id"].encode()
@@ -37,7 +37,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Collector) as server, tempfile.Tempor
 for signal in ["logs", "traces", "metrics"]:
     payload = b"".join(batches["/v1/" + signal])
     assert b"fixture-server" in payload and b"agent360.dispatch" in payload
-    assert b"private-" not in payload.lower()
+    assert b"private-" not in payload.lower() and b"acme" not in payload.lower()
     assert (run_id in payload) == (signal != "metrics")
 print("OTLP traces, logs, metrics and redaction passed")
 
@@ -67,20 +67,56 @@ def attributes(record):
 
 spans = {}
 for span in records("traces", ExportTraceServiceRequest, "resource_spans", "scope_spans", "spans"):
-    assert span.name in catalog["operation"].values(), span.name
+    operation=attributes(span)[labels["OPERATION"]]
+    assert operation in catalog["operation"].values()
+    assert span.name.split(" · ")[0] == operation
+    assert span.end_time_unix_nano >= span.start_time_unix_nano
     assert span.trace_id and span.span_id
+    flag = next(kv.value for kv in span.attributes if kv.key == catalog["attribute"]["KEY_STEP"])
+    assert flag.WhichOneof("value") == "bool_value"
+    if operation in ["agent360.dispatch", "agent360.tool", "agent360.model"]:
+        assert flag.bool_value
+    if operation == "agent360.storage.read" and attributes(span)[labels["OUTCOME"]] == "success":
+        assert not flag.bool_value
     spans[span.trace_id, span.span_id] = span
 
 matched = set()
+log_count = 0
 for log in records("logs", ExportLogsServiceRequest, "resource_logs", "scope_logs", "log_records"):
     span = spans[log.trace_id, log.span_id]
     assert log.event_name in catalog["event"].values(), log.event_name
-    assert log.body.string_value == span.name
+    log_count += 1
+    assert log.event_name == catalog["event"]["APPLICATION"]
+    assert attributes(log)[catalog["attribute"]["LOG_VERSION"]] == "1"
+    assert log.body.string_value and log.body.string_value != span.name
+    assert log.severity_text in {"INFO", "WARN", "ERROR"} and log.severity_number
+    assert log.time_unix_nano == span.end_time_unix_nano
+    if attributes(span)[labels["OPERATION"]] == catalog["operation"]["DISPATCH"]:
+        assert log.body.string_value == "Run dispatched"
+    if attributes(log).get(labels["OUTCOME"]) == "success":
+        assert span.name not in {"agent360.storage.read", "agent360.storage.write"}
     for key in [*allowed, catalog["attribute"]["RUN_ID"]]:
         assert attributes(span).get(key) == attributes(log).get(key)
     if attributes(log).get(catalog["attribute"]["RUN_ID"]) == run_id.decode():
         matched.add(log.trace_id)
 assert len(matched) == 1
+run_spans = [s for s in spans.values() if s.trace_id in matched]
+for kind, count in [("DISPATCH", 1), ("WORKFLOW", 1), ("STEP", 3), ("MODEL", 2), ("TOOL", 1)]:
+    selected = [s for s in run_spans if attributes(s)[labels["OPERATION"]] == catalog["operation"][kind]]
+    assert len(selected) == count, kind
+    for span in selected:
+        assert " · " in span.name
+        if kind != "DISPATCH":
+            assert (span.trace_id, span.parent_span_id) in spans
+        if kind == "TOOL":
+            assert span.name.endswith(" · qualify_lead")
+            assert attributes(span)[catalog["attribute"]["CALL"]] == "1"
+        if kind == "DISPATCH":
+            assert attributes(span)[catalog["attribute"]["QUESTION_REF"]]
+    if kind == "MODEL":
+        assert sorted(attributes(s)[catalog["attribute"]["TURN"]] for s in selected) == ["1", "2"]
+assert 0 < log_count < len(spans)
+print(f"Captured {log_count} application logs across {len(spans)} spans")
 
 seen = set()
 for metric in records("metrics", ExportMetricsServiceRequest, "resource_metrics", "scope_metrics", "metrics"):
@@ -99,7 +135,7 @@ print("SDK and Studio catalog, correlated spans and logs, metric units and bound
 # A single successful dispatch has one terminal measurement, even though many
 # nested operations ran. The scoped IDs must not appear as metric dimensions.
 dispatch = catalog["operation"]["DISPATCH"]
-terminals = [s for s in spans.values() if s.name == dispatch]
+terminals = [s for s in spans.values() if attributes(s)[labels["OPERATION"]] == dispatch]
 assert len(terminals) == 1 and terminals[0].trace_id in matched
 assert attributes(terminals[0])[labels["OUTCOME"]] == catalog["outcome"]["SUCCESS"]
 counts = [

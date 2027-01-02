@@ -94,7 +94,7 @@ impl GraphRun {
                 .iter()
                 .map(|a| {
                     json!({
-                        "number":a.number, "start":a.started_unix_ms, "end":a.finished_unix_ms,
+                        "span_id":a.span_id,"number":a.number, "start":a.started_unix_ms, "end":a.finished_unix_ms,
                         "outcome":a.outcome, "loops":a.agent_loops
                     })
                 })

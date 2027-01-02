@@ -137,7 +137,7 @@ pub(crate) mod tests {
             .await;
         assert!(telemetry::current_context().is_none());
         let text = output.text();
-        assert!(text.contains("operation completed"));
+        assert!(text.contains("Identity check failed"));
         assert!(text.contains(&expected.trace_id));
         assert!(!text.contains("xapp-private-error-body"));
         for line in text.lines() {

@@ -6,32 +6,95 @@ Full catalog access and trace permission are required for both views.
 
 ## Where to look
 
-- [Dashboard](http://127.0.0.1:3000/) → Harness activity queries VictoriaMetrics independently
-  of run selection. Refresh for the last five minutes ending at the server timestamp shown in
-  local time. Counts are counter increases grouped by operation and outcome. Rates divide by five
-  minutes. Mean durations divide histogram sum increases by operation counts. A dash means
-  latency is missing. Sampling and resets may affect short windows. A workflow may issue many
-  model, storage and tool operations. Never sum these as a count of runs.
+- [Dashboard](http://127.0.0.1:3000/) shows run health for the selected hour, six hours,
+  day, week or 30 days. **Latest activity** moves the end to just after the last dated run.
+  **Return to now** restores the current window. Both run charts and **Harness operations**
+  use the displayed interval. The catalog remains available below the dashboard.
+- Run volume includes all authorized root starts in the interval, including runs still in progress.
+  Success rate divides successes by successes, failures and cancellations combined. Latency
+  uses nearest-rank percentiles of terminal runs with known durations. Select a bar for
+  one of twelve time buckets. A dash means insufficient data. Recent runs and failures
+  each show up to five entries. Their limits do not apply to the charts or totals.
+- Harness operations use VictoriaMetrics counter increases grouped by operation and outcome.
+  Rates use the selected interval. Sampling, retention and resets may affect these values.
+  One workflow may issue many model, storage and tool operations.
 - [Runs & traces](http://127.0.0.1:3000/runs) searches authorized history before pagination.
-  Search by run, trace, workflow, agent, parent run or diagnostic. Use **Search conversations**
+  The top level shows one row per authorized root trace. Explicit children are excluded
+  before search, counts and pagination. Legacy roots without a valid trace ID use their
+  run ID. Open **Related runs** inside a run to browse its authorized descendants.
+  Child run URLs and **Parent run** continue to work. Search by run, trace, workflow,
+  agent or diagnostic. Use **Search conversations**
   for a conversation ID or text from a conversation you can read. Message matches include
   the conversation’s runs. Studio sends searches in the body of `POST /v1/admin/runs/search`
   and returns summaries without message bodies. Source is the recorded reply surface or child
   workflow. A dash indicates no source was recorded.
 - Filter by status, source and time. Sort by start time, duration or workflow name. Use **Reset**
   to clear the filters. **All runs** returns to the same filters and page during navigation.
+  Choose 10, 25 or 50 runs per page below the results. Changing the page size or a
+  filter returns to the first page. For three or more pages, type a page number and
+  press Enter to jump directly to it. Escape restores the current page number.
   Search text stays out of deep links. Diagnostic filters use retained logs when available.
   If that lookup times out, Studio warns that some matches may be missing.
 - Open `/runs/<run-id>` directly to inspect one run. **Timeline** orders span starts and log
   events by timestamp with unknown times last. Times are local. Expand a row to see its UTC
   timestamp and isolate matching span IDs. The **Logs** view contains only log events.
-  **Traces** shows a waterfall and hides routine successful storage work by default.
-  With no spans, the waterfall uses timed step attempts when available.
+  Elapsed time starts at the first timed span, retained span event or log, even when
+  earlier than the run record. Filtering or changing views keeps that origin.
+  **Traces** groups children under their recorded parent. Expand or collapse branches
+  and select an operation to inspect timing, identifiers, diagnostics, retained span
+  events and matching logs. Detached rows have missing or inconsistent parent links.
+  With no spans, timed step attempts appear separately when available.
+  **Key steps** isolates triggers, workflow actions, agents, model and tool calls,
+  integrations, delivery and diagnostic outcomes. Routine successful storage calls stay
+  in the full view. New spans record a boolean `agent360.key_step`. A producer can set
+  `Operation::set_key_step` explicitly. The same rule classifies older spans at read time
+  with a legacy label. Search for `agent360.key_step=false` to find routine operations.
+  The filter keeps the full time scale and parent IDs, independent of **Critical path**.
+  Search for a span, zoom the time scale or adjust inspector width. The approximate critical
+  path follows the latest-finishing branch and measures the union of its timed intervals.
+  Parent links alone cannot establish which parallel work blocked completion.
+  Drag the divider or focus it and press the arrow keys to resize the inspector. On a
+  narrow screen the inspector sits below the chart. Search attributes by key or value
+  and choose a group to limit the results. Escape or **Clear** resets the filter.
+  Values retain their stored types. Scope, resource, event and context fields are
+  grouped separately, and excluded telemetry fields contribute to a withheld count.
+  **Logs** supports severity filtering and links to matching spans. Legacy severity is unknown.
+- The run exchange shows the question, recorded steps, model turns, tool outcomes and
+  final response when retained. Missing span links, absent public plans and unreadable
+  messages stay explicit. A recorded response does not establish successful delivery.
+  The exchange endpoint requires trace access and same-caller run and conversation ownership.
+  It reads exact run-specific messages separately, without caching or guessing from nearby turns.
+  A matching opaque reference links the question or reply to a span. For earlier traces,
+  the unique same-run user-message dispatch root can resolve the question. Only a single
+  successful reply directly beneath that root on a trace without conflicting runs qualifies
+  for historical reply resolution. Resolved text is searchable inside the selected inspector
+  and stays outside the waterfall search and telemetry.
+- Execution shows input and output for each selected step attempt when the text
+  matches exactly one authorized message. Studio uses the attempt span ID or, for
+  older records without one, the same run's node, visit order and attempt number.
+  Missing or ambiguous links leave the value unavailable. Model timing,
+  retry and call metadata are shown when retained. Studio does not display private model
+  reasoning, raw prompts or raw completions. A tool detail requires retained history, an
+  exact run, agent, step, attempt, tool and span match and a developer-approved projection.
+  GTM permits reviewed qualification fields and pilot categories. Other company names
+  are masked in structured tool details. Zero measured calls and unavailable evidence
+  are distinguished. The live GTM model guard continues to exclude the sample calculator.
+  The Northwind Demo and Contoso Demo turns use the test-only offline GTM provider and
+  the registered qualification tool. These persistent local test runs count in run health.
+- New application logs use reviewed milestones such as model responses and delivery,
+  with severity, duration, operation, outcome, trace and span IDs and available reason
+  codes. OTLP uses the `agent360.application` event and `agent360.log.version` log
+  attribute. Spans with reason codes carry an `agent360.diagnostic` event.
+  Routine successful reads and writes still contribute spans and metrics.
+  Studio hides legacy success logs by default. Use the toggle or search to include
+  them. Legacy entries have no inferred message or severity. The inspector omits raw
+  error bodies, arbitrary tags and unrecognized events. Durable workflow events
+  remain separate from timestamped span diagnostics.
 - **Execution** shows the recorded workflow path and agent loops. **Events** shows durable
   transitions. Expand **Run context** for release, access and pinned configuration.
   A run may finish before later Slack updates. Where creation time is missing, Studio labels
   the first attempt. A successful run can include a recovered stage error or policy fallback.
-- **Metrics** groups the selected trace’s measured operations. The separate VictoriaMetrics
+- **Metrics** separates measured model and tool activity from other trace operations. The separate VictoriaMetrics
   table covers the whole harness over five minutes ending one minute after completion
   (or creation if the end is missing), capped at the current time. This gives the exporter
   time to report activity. A long run may span more than this window. Metrics, logs and
@@ -60,13 +123,24 @@ a blocked unverified decision. See [GTM intake](../apps/examples/gtm-agents/READ
 
 ## Storage and privacy
 
+Span names may include a registered model, tool, app operation or MCP server and method.
+Metrics use stable operation names. Turn, call and attempt numbers and opaque message
+references help correlate spans and logs without copying tool payloads or message text.
+
+PostgreSQL and SQLite project canonical conversation state into `conversations` and
+`conversation_messages`. Join `workflow_run_messages` on application, caller and workflow
+run ID for exact incoming and reply links. The view also checks the conversation and
+recorded user. An absent link is normal for a scheduled run or incomplete history.
+The projections store metadata only and follow canonical updates and deletes.
+Opening a store backfills unambiguous retained records without rewriting old telemetry.
+
 Direct asynchronous OTLP/HTTP uses these internal endpoints and persistent named volumes.
 
 | Service and image version | Ingest | Studio reads |
 | --- | --- | --- |
 | [VictoriaLogs v1.53.0](https://docs.victoriametrics.com/victorialogs/data-ingestion/opentelemetry/) | 9428 /insert/opentelemetry/v1/logs | [LogsQL](https://docs.victoriametrics.com/victorialogs/querying/) by trace ID |
 | [VictoriaTraces v0.12.1](https://docs.victoriametrics.com/victoriatraces/data-ingestion/) | 10428 /insert/opentelemetry/v1/traces | [Jaeger](https://docs.victoriametrics.com/victoriatraces/querying/) by trace ID |
-| [VictoriaMetrics v1.148.0](https://docs.victoriametrics.com/victoriametrics/url-examples/#opentelemetryv1metrics) | 8428 /opentelemetry/v1/metrics | Fixed five-minute queries at /api/v1/query |
+| [VictoriaMetrics v1.148.0](https://docs.victoriametrics.com/victoriametrics/url-examples/#opentelemetryv1metrics) | 8428 /opentelemetry/v1/metrics | Bounded range queries at /api/v1/query |
 
 The one-shot telemetry-init generates a private password on a separate volume.
 Only the harness and stores mount it read-only. The internal Docker network uses HTTP

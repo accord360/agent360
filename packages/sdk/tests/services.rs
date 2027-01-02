@@ -1101,6 +1101,22 @@ impl AppAdapter for DigestApp {
 }
 #[test]
 fn subscribers_are_data_never_principals() -> Result<()> {
+    use agent360_core::telemetry as t;
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<t::Signal>>);
+    impl t::TelemetrySink for Capture {
+        fn record(&self, signal: t::Signal) {
+            if matches!(
+                signal.operation,
+                t::TOOL | t::STEP | t::DELIVERY | t::WORKFLOW | t::DISPATCH
+            ) {
+                self.0.lock().unwrap().push(signal)
+            }
+        }
+    }
+    let capture = Arc::new(Capture::default());
+    assert!(t::install(capture.clone()).is_ok());
+
     use agent360_sdk::{ChatSurface, Model, ProjectAgent, prelude::EchoProvider};
     let calls = DeliveryLog::default();
     let build = |name| {
@@ -1186,6 +1202,29 @@ fn subscribers_are_data_never_principals() -> Result<()> {
     assert_eq!(run.workflow, reply.workflow);
     assert_eq!(reply.status, RunStatus::Succeeded, "{:?}", reply.error);
     assert_eq!(reply.context.caller, "alice");
+    for executed in [&run, &reply] {
+        let trace = app.run_trace_context(&executed.id).unwrap();
+        let captured = capture.0.lock().unwrap();
+        let spans = captured
+            .iter()
+            .filter(|s| s.context.trace_id == trace.trace_id)
+            .collect::<Vec<_>>();
+        for target in [
+            "app.directory.deliver",
+            "mcp.search.find",
+            "app.mail.deliver",
+        ] {
+            let span = spans
+                .iter()
+                .find(|s| s.activity.as_ref().and_then(|a| a.target.as_deref()) == Some(target))
+                .expect("registered integration target");
+            assert_eq!(span.outcome, t::SUCCESS);
+            assert!(span.duration_seconds >= 0.0);
+            assert!(spans.iter().any(|p| p.operation == t::STEP
+                && Some(&p.context.span_id) == span.parent_span_id.as_ref()));
+            assert!(!serde_json::to_string(span).unwrap().contains("vault:"));
+        }
+    }
     let performed = calls.lock().unwrap();
     assert_eq!(performed.len(), 6);
     for (i, (app, to, credential)) in performed.iter().enumerate() {

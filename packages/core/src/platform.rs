@@ -527,6 +527,8 @@ impl<T: crate::RunStore + ?Sized> crate::RunStore for Arc<T> {
 /// A call/result pair is one history item so trimming never splits the pair.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolExchange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id: Option<String>,
     pub call_id: String,
     pub tool: String,
     pub arguments: Value,

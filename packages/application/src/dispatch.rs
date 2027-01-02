@@ -154,6 +154,7 @@ fn trimming_history_keeps_whole_authorized_exchanges() {
         step_id: "s".into(),
         attempt: 1,
         exchange: agent360_core::ToolExchange {
+            span_id: None,
             call_id: n.to_string(),
             tool: "check".into(),
             arguments: serde_json::json!({"n":n}),
@@ -170,6 +171,7 @@ fn trimming_history_keeps_whole_authorized_exchanges() {
     assert_eq!(exchange.result, Some(serde_json::json!(4)));
 }
 
+type ToolInspection = fn(&str, &Value, bool) -> Option<Value>;
 type ToolRedactor = dyn Fn(&mut agent360_core::ToolExchange) + Send + Sync;
 #[derive(Clone)]
 pub struct ToolHistoryPolicy {
@@ -219,6 +221,8 @@ pub struct LongTermMemory {
 }
 #[derive(Debug, Clone, Default)]
 pub struct LoopPolicy {
+    /// Explicitly approved projection of retained inputs and outputs for Studio only.
+    pub inspect_tool_history: Option<ToolInspection>,
     pub hooks: crate::TurnHooks,
     pub metadata: serde_json::Value,
     pub errors: crate::ErrorProcessors,
@@ -962,6 +966,7 @@ impl<S: RunStore> Application<'_, S> {
             trusted_traceparent.and_then(telemetry::TraceContext::parse),
             !initial,
         );
+        signal.identify(&receipt.run_id, &[kind, &event.trigger]);
         let _context = signal.enter_context();
         if let Some(p) = &receipt.service_pin {
             self.retain_service_pin(&receipt.run_id, p)?;
@@ -1048,7 +1053,7 @@ impl<S: RunStore> Application<'_, S> {
                 &receipt.release,
             )?
         };
-        let messages = if let Some(id) = &conversation {
+        let messages: Vec<ConversationMessage> = if let Some(id) = &conversation {
             let existing = self.conversation(caller, id)?;
             if run.status == RunStatus::Succeeded
                 && !existing.messages.iter().any(|m| {
@@ -1079,13 +1084,28 @@ impl<S: RunStore> Application<'_, S> {
         } else {
             vec![]
         };
+        let mut activity = telemetry::Activity::default();
+        for message in messages.iter().filter(|m| m.run_id == run.id) {
+            if message.id == format!("{}/incoming", run.id) {
+                activity.question_ref = Some(telemetry::message_ref(&message.id))
+            }
+            if message.id == format!("{}/result", run.id) {
+                activity.reply_ref = Some(telemetry::message_ref(&message.id))
+            }
+        }
+        if activity.question_ref.is_some() || activity.reply_ref.is_some() {
+            signal.activity(&run.id, activity)
+        }
         signal.outcome(if run.status == RunStatus::Queued {
             telemetry::QUEUED
         } else if run.status == RunStatus::Succeeded {
             telemetry::SUCCESS
         } else if run.status == RunStatus::Cancelled {
             telemetry::CANCELLED
-        } else if run.status == RunStatus::WaitingForApproval {
+        } else if matches!(
+            run.status,
+            RunStatus::WaitingForApproval | RunStatus::WaitingForInput | RunStatus::Paused
+        ) {
             telemetry::PAUSED
         } else {
             telemetry::FAILURE

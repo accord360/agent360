@@ -21,6 +21,7 @@
   {"action":"schedule-status","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},
   {"action":"schedule-history","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},
   {"action":"run-events","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},
+  {"action":"run-exchange","request":{"id":"fixture"},"status":200},
   {"action":"trace","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},
   {"action":"harness-metrics","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},
   {"action":"runs","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},

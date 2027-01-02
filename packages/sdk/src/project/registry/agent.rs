@@ -153,6 +153,14 @@ impl LlmAgent {
         self.agent.policy.execution.errors = errors;
         self
     }
+    /// Review a retained value for Studio. The last argument identifies a result.
+    pub fn inspect_tool_history(
+        mut self,
+        project: fn(&str, &Value, bool) -> Option<Value>,
+    ) -> Self {
+        self.agent.policy.execution.inspect_tool_history = Some(project);
+        self
+    }
     pub fn tool_policy(mut self, policy: ToolPolicy) -> Self {
         self.agent.policy.execution.tools = policy;
         self

@@ -487,6 +487,7 @@ async fn actual_http_chat_stream_and_scoped_event_replay() {
 }
 #[test]
 fn configured_cron_and_webhook_share_dispatch_and_dedup() {
+    let capture = signals();
     let store = Arc::new(MemoryRunStore::default());
     let mut c = config(store.clone(), Arc::new(Provider::default()));
     let n = Node {
@@ -616,6 +617,26 @@ fn configured_cron_and_webhook_share_dispatch_and_dedup() {
             .unwrap()
             .unwrap();
         assert!(traces.insert(saved.value["trace_id"].as_str().unwrap().to_owned()));
+        let records = capture.0.lock().unwrap();
+        let events = records
+            .iter()
+            .filter(|s| s.context.trace_id == saved.value["trace_id"])
+            .collect::<Vec<_>>();
+        let root_span = events
+            .iter()
+            .find(|s| s.parent_span_id.is_none() && s.operation == telemetry::DISPATCH)
+            .unwrap();
+        assert!(matches!(root_span.trigger, Some("cron" | "webhook")));
+        let workflow = events
+            .iter()
+            .find(|s| {
+                s.operation == telemetry::WORKFLOW
+                    && s.parent_span_id.as_ref() == Some(&root_span.context.span_id)
+            })
+            .unwrap();
+        assert!(events.iter().any(|s| s.operation == telemetry::STEP
+            && s.parent_span_id.as_ref() == Some(&workflow.context.span_id)
+            && s.activity.as_ref().unwrap().target.as_deref() == Some("echo")));
     }
     assert_eq!(result.run.output, Some(json!({"task":1})));
 }
@@ -905,6 +926,14 @@ fn later_turn_has_structured_redacted_tool_pairs_and_long_term_writes_are_explic
         None,
     )
     .unwrap();
+    let (_, detail) = app.studio_trace(&caller, &first.run.id).unwrap();
+    let attempt = &detail["flow"]["visits"][0]["attempts"][0];
+    assert!(attempt["span_id"].is_string());
+    let turn = &attempt["loops"][0]["iterations"][0];
+    assert!(turn["span_ids"][0].is_string());
+    assert_eq!(turn["tools"][0]["name"], "lookup");
+    assert!(turn["tools"][0]["span_id"].is_string());
+    assert!(!detail.to_string().contains("do-not-retain"));
     let seen = provider.seen.lock().unwrap();
     let later: Value = serde_json::from_str(&seen[2].last().unwrap().text_content()).unwrap();
     let pair = later["history"]
@@ -2795,7 +2824,11 @@ async fn studio_history_and_search_are_authorized_without_recorded_spans() {
         }
         router.clone().oneshot(builder.body(Body::empty()).unwrap())
     };
-    for path in [format!("/{id}/events"), format!("/{id}/trace")] {
+    for path in [
+        format!("/{id}/events"),
+        format!("/{id}/trace"),
+        format!("/{id}/exchange"),
+    ] {
         assert_eq!(
             request(path.clone(), "fixture", 0, true)
                 .await
@@ -2818,6 +2851,14 @@ async fn studio_history_and_search_are_authorized_without_recorded_spans() {
     assert_eq!(data["logs"], json!([]));
     assert!(!data["events"].as_array().unwrap().is_empty());
     assert_eq!(data["service_metrics"]["status"], "disabled");
+    assert!(!data.to_string().contains("private customer question"));
+    let exchange = app.studio_exchange(&caller, id).unwrap();
+    assert_eq!(exchange["question"]["text"], "private customer question");
+    assert!(exchange["answer"]["text"].as_str().is_some());
+    assert!(
+        app.studio_exchange(&VerifiedCaller::new("unrelated").unwrap(), id)
+            .is_err()
+    );
     let denied = Request::builder()
         .method("POST")
         .uri("/v1/admin/runs/search")
@@ -2851,6 +2892,24 @@ async fn studio_history_and_search_are_authorized_without_recorded_spans() {
                 .unwrap();
         assert_eq!(page["total"], expected);
         assert!(!page.to_string().contains("private customer question"));
+    }
+    for (token, expected) in [("fixture", 1), ("other", 0)] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/admin/runs/search")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"dashboard":{"hours":24,"latest":true}}).to_string(),
+            ))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        let report: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(report["stats"]["count"], expected);
+        assert!(!report.to_string().contains("private customer question"));
     }
     let tid = data["trace_id"].as_str().unwrap();
     for (token, count) in [("fixture", 1), ("other", 0)] {
@@ -3990,4 +4049,97 @@ fn postgres_studio_confirmation_keeps_catalog_readable() {
             }
         });
     app.snapshot(None).unwrap();
+}
+
+#[test]
+fn spanless_exchange_links_only_authorized_attempt_messages() {
+    let db = Arc::new(MemoryRunStore::default());
+    let app = Application::from_config(config(db.clone(), Arc::new(Provider::default()))).unwrap();
+    let caller = VerifiedCaller::new("exchange-owner").unwrap();
+    let mut message = event("sales", "web", "legacy", "thread");
+    message.payload = json!("original question");
+    let id = app.dispatch(message, &caller, None).unwrap().run.id;
+    let scope = "execution:platform-test";
+    let saved = db.load(scope, &id).unwrap().unwrap();
+    let mut run = saved.value;
+    let step = run["steps"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap();
+    let attempt = &mut step["attempt_history"][0];
+    attempt.as_object_mut().unwrap().remove("span_id");
+    attempt["input"] = json!("original question");
+    attempt["output"] = json!("private intermediate");
+    let expected = json!({
+        "node":step["node"], "order":step["order"], "number":step["attempt_history"][0]["number"],
+        "input_message":"question", "output_message":null
+    });
+    db.compare_exchange(scope, &id, Some(saved.revision), run)
+        .unwrap();
+    let exchange = app.studio_exchange(&caller, &id).unwrap();
+    assert_eq!(exchange["legacy_attempts"], json!([expected]));
+    assert!(!exchange.to_string().contains("private intermediate"));
+    assert!(
+        app.studio_exchange(&VerifiedCaller::new("other").unwrap(), &id)
+            .is_err()
+    );
+}
+
+#[test]
+fn exchange_requires_precise_retained_evidence_within_each_thread() {
+    let mut cfg = config(
+        Arc::new(MemoryRunStore::default()),
+        Arc::new(Provider::default()),
+    );
+    let store = Arc::new(MemoryRunStore::default());
+    cfg.conversation_store = Some(store.clone());
+    let app = Application::from_config(cfg).unwrap();
+    let caller = VerifiedCaller::new("exchange-owner").unwrap();
+    let send = |surface: &str, turn: &str| {
+        let mut message = event("sales", surface, turn, "shared-name");
+        message.payload = json!(turn);
+        app.dispatch(message, &caller, None).unwrap().run
+    };
+    let first = send("slack", "one");
+    let second = send("slack", "two");
+    let web = send("web", "three");
+    assert_eq!(first.context.conversation, second.context.conversation);
+    assert_ne!(first.context.conversation, web.context.conversation);
+    let exchange = |id: &str| app.studio_exchange(&caller, id).unwrap();
+    assert_eq!(exchange(&first.id)["question"]["text"], "one");
+    assert_eq!(exchange(&second.id)["question"]["text"], "two");
+    assert_ne!(
+        exchange(&first.id)["answer"]["ref"],
+        exchange(&second.id)["answer"]["ref"]
+    );
+    let (key, saved) = store
+        .list("conversations")
+        .unwrap()
+        .into_iter()
+        .find(|(_, s)| s.value["id"].as_str() == first.context.conversation.as_deref())
+        .unwrap();
+    let mut changed = saved.value;
+    let rows = changed["messages"].as_array_mut().unwrap();
+    rows.retain(|m| m["run_id"] != first.id);
+    let incoming = rows
+        .iter()
+        .find(|m| m["author"] == caller.id())
+        .unwrap()
+        .clone();
+    rows.push(incoming);
+    let rev = store
+        .compare_exchange("conversations", &key, Some(saved.revision), changed.clone())
+        .unwrap();
+    assert!(exchange(&first.id)["question"].is_null());
+    assert!(exchange(&first.id)["answer"].is_null());
+    assert!(exchange(&second.id)["question"].is_null());
+    assert!(exchange(&second.id)["answer"]["text"].is_string());
+    changed["user_id"] = json!("different-user");
+    store
+        .compare_exchange("conversations", &key, Some(rev), changed)
+        .unwrap();
+    assert!(app.studio_exchange(&caller, &second.id).is_err());
+    assert_eq!(exchange(&web.id)["question"]["text"], "three");
 }
