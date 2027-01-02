@@ -393,6 +393,22 @@ fn webhook_existing_and_new_notifications_are_replyable_after_sqlite_restart() {
 }
 #[test]
 fn cron_delivers_to_three_fixture_users_and_invalid_batch_sends_nothing() {
+    use agent360_core::telemetry as t;
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<t::Signal>>);
+    impl t::TelemetrySink for Capture {
+        fn record(&self, signal: t::Signal) {
+            if matches!(
+                signal.operation,
+                t::TOOL | t::STEP | t::DELIVERY | t::WORKFLOW | t::DISPATCH
+            ) {
+                self.0.lock().unwrap().push(signal)
+            }
+        }
+    }
+    let capture = Arc::new(Capture::default());
+    assert!(t::install(capture.clone()).is_ok());
+
     let store = Arc::new(MemoryRunStore::default());
     seed(store.as_ref());
     let transport = Arc::new(Transport::default());
@@ -424,6 +440,26 @@ fn cron_delivers_to_three_fixture_users_and_invalid_batch_sends_nothing() {
         RunStatus::Succeeded
     );
     assert_eq!(transport.0.lock().unwrap().len(), 3);
+    {
+        let context = app.run_trace_context(&parent.id).unwrap();
+        let signals = capture.0.lock().unwrap();
+        let spans = signals
+            .iter()
+            .filter(|s| s.context.trace_id == context.trace_id)
+            .collect::<Vec<_>>();
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.operation == t::WORKFLOW && s.outcome == t::PAUSED)
+        );
+        assert_eq!(
+            spans
+                .iter()
+                .filter(|s| s.operation == t::DELIVERY && s.outcome == t::SUCCESS)
+                .count(),
+            3
+        );
+    }
     assert!(app.tick(0).unwrap().is_empty());
     assert_eq!(
         app.child_runs(

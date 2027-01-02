@@ -48,6 +48,8 @@ pub const STORAGE_WRITE: &str = "agent360.storage.write";
 pub const SCHEDULER: &str = "agent360.scheduler";
 pub const REJECTED: &str = "rejected";
 pub const CANCELLED: &str = "cancelled";
+mod application_log;
+pub use application_log::{ApplicationLog, application_log};
 mod diagnostics;
 pub use diagnostics::{Reason, observe_model, policy_fallback};
 pub mod metrics;
@@ -163,6 +165,9 @@ pub struct WorkspaceEvidence {
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Signal {
+    pub key_step: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Activity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceEvidence>,
     pub reason: Option<Reason>,
@@ -199,7 +204,65 @@ static SINK: OnceLock<Arc<dyn TelemetrySink>> = OnceLock::new();
 pub fn install(sink: Arc<dyn TelemetrySink>) -> Result<(), Arc<dyn TelemetrySink>> {
     SINK.set(sink)
 }
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Activity {
+    pub target: Option<String>,
+    pub turn: Option<usize>,
+    pub attempt: Option<usize>,
+    pub call: Option<usize>,
+    pub tool: Option<String>,
+    pub question_ref: Option<String>,
+    pub reply_ref: Option<String>,
+}
+/// Only opaque message identifiers, never message content.
+pub fn message_ref(message_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(message_id.as_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+pub fn tool_label(name: &str) -> Option<&str> {
+    (!name.is_empty()
+        && name.len() <= 96
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
+    .then_some(name)
+}
+/// Shared by new operations and read-time estimates for pre-flag traces.
+/// Importance is a span attribute, never a metric dimension.
+pub fn key_step(operation: &str, outcome: &str, diagnostic: bool) -> bool {
+    diagnostic
+        || matches!(
+            outcome,
+            FAILURE | FALLBACK | REJECTED | CANCELLED | PAUSED | QUEUED
+        )
+        || matches!(
+            operation,
+            DISPATCH
+                | RUN
+                | WORKFLOW
+                | STEP
+                | AGENT
+                | MODEL
+                | TOOL
+                | SUBWORKFLOW
+                | DELEGATION
+                | RETRY
+                | APPROVAL
+                | REPLY
+                | DELIVERY
+                | SLACK_ACCEPT
+                | SLACK_WORK
+                | SCHEDULER
+        )
+}
+
 pub struct Operation {
+    key_step_override: Option<bool>,
+    activity: Option<Activity>,
     workspace: Option<WorkspaceEvidence>,
     execution_id: Option<String>,
     reason: Option<Reason>,
@@ -251,6 +314,8 @@ impl Operation {
         let trace = tracing::info_span!(parent:span.and_then(tracing::Span::id),SIGNAL,operation=name,trace_id=%context.trace_id,span_id=%context.span_id,parent_span_id=parent.as_deref().unwrap_or(""));
         metrics::global().started(name);
         Self {
+            key_step_override: None,
+            activity: None,
             context,
             parent,
             name,
@@ -290,6 +355,28 @@ impl Operation {
             _ => None,
         };
         operation
+    }
+    /// Accept registry keys only, never endpoint URLs, IDs supplied by providers or inputs.
+    pub fn identify(&mut self, run: &str, parts: &[&str]) {
+        if valid_hex(run, 32) {
+            self.run_id = Some(run.to_owned())
+        }
+        if !parts.is_empty() && parts.iter().all(|s| tool_label(s).is_some()) {
+            let target = parts.join(".");
+            if tool_label(&target).is_some() {
+                self.activity.get_or_insert_with(Default::default).target = Some(target);
+            }
+        }
+    }
+    pub fn activity(&mut self, run: &str, activity: Activity) {
+        if valid_hex(run, 32) {
+            self.run_id = Some(run.to_owned())
+        }
+        let mut activity = activity;
+        if activity.target.is_none() {
+            activity.target = self.activity.take().and_then(|a| a.target)
+        }
+        self.activity = Some(activity);
     }
     pub fn context(&self) -> TraceContext {
         self.context.clone()
@@ -355,6 +442,10 @@ impl Operation {
             },
         });
     }
+    /// Override the classification for this operation, including an explicit false.
+    pub fn set_key_step(&mut self, value: bool) {
+        self.key_step_override = Some(value);
+    }
     pub fn reason(&mut self, reason: Reason) {
         self.reason = Some(reason);
     }
@@ -369,6 +460,18 @@ pub fn current_context() -> Option<TraceContext> {
 impl Drop for Operation {
     fn drop(&mut self) {
         let signal = Signal {
+            key_step: self.key_step_override.unwrap_or_else(|| {
+                key_step(
+                    self.name,
+                    self.outcome,
+                    self.reason.is_some()
+                        || self
+                            .workspace
+                            .as_ref()
+                            .is_some_and(|w| w.cleanup == "check_required"),
+                )
+            }),
+            activity: self.activity.take(),
             reason: self.reason,
             workspace: self.workspace.take(),
             started_ms: self.started_ms,
@@ -385,15 +488,31 @@ impl Drop for Operation {
             duration_metric: DURATION,
             count: 1,
         };
-        self.span.in_scope(|| {
-            if signal.outcome == FAILURE || signal.outcome == REJECTED {
-                tracing::warn!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,reason=signal.reason.map(Reason::code).unwrap_or(""),linked_trace_id=signal.link.as_ref().map(|t| t.trace_id.as_str()).unwrap_or(""),duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
-            } else if matches!(signal.operation, STORAGE_READ | STORAGE_WRITE | IDENTITY | SCHEDULER) {
-                tracing::debug!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,reason=signal.reason.map(Reason::code).unwrap_or(""),linked_trace_id=signal.link.as_ref().map(|t| t.trace_id.as_str()).unwrap_or(""),duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
-            } else {
-                tracing::info!(name:SIGNAL,operation=signal.operation,outcome=signal.outcome,reason=signal.reason.map(Reason::code).unwrap_or(""),linked_trace_id=signal.link.as_ref().map(|t| t.trace_id.as_str()).unwrap_or(""),duration_seconds=signal.duration_seconds,count=signal.count,"operation completed");
-            }
-        });
+        if let Some(record) = signal.application_log() {
+            self.span.in_scope(|| {
+                macro_rules! emit {
+                    ($level:expr) => {
+                        tracing::event!(name:SIGNAL,$level,
+                            operation=signal.operation,outcome=signal.outcome,
+                            target_name=signal.activity.as_ref().and_then(|a|a.target.as_deref().or(a.tool.as_deref())).unwrap_or(""),
+                            turn=signal.activity.as_ref().and_then(|a|a.turn),
+                            attempt=signal.activity.as_ref().and_then(|a|a.attempt),
+                            call=signal.activity.as_ref().and_then(|a|a.call),
+                            trace_id=%signal.context.trace_id,span_id=%signal.context.span_id,
+                            reason=signal.reason.map(Reason::code).unwrap_or(""),
+                            trigger=signal.trigger.unwrap_or(""),
+                            linked_trace_id=signal.link.as_ref().map(|t| t.trace_id.as_str()).unwrap_or(""),
+                            duration_seconds=signal.duration_seconds,count=signal.count,
+                            "{}",record.message)
+                    };
+                }
+                match record.severity {
+                    "ERROR" => emit!(tracing::Level::ERROR),
+                    "WARN" => emit!(tracing::Level::WARN),
+                    _ => emit!(tracing::Level::INFO),
+                }
+            });
+        }
         metrics::global().completed(&signal);
         if let Some(host) = HOST_SINK.get() {
             host.record(signal.clone());

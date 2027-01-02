@@ -215,7 +215,7 @@ export default function WorkflowCanvas(props: CanvasProps) {
   );
   return (
     <div className="flow">
-      <div className="flow-toolbar">
+      <div className="flow-toolbar" data-execution={inspection ? true : undefined}>
         <label>
           Inspect step
           <NativeSelect
@@ -330,7 +330,7 @@ export default function WorkflowCanvas(props: CanvasProps) {
               <h2>{title(selected.entry?.name ?? selected.id)}</h2>
               {selected.entry ? (
                 <p>{props.test ? "The test ran the workflow directly." : "This trigger started the run."}</p>
-              ) : rows.length ? <VisitDetails visits={rows} /> :
+              ) : rows.length ? <VisitDetails visits={rows} messages={props.inspection.messages} /> :
                 <p>No recorded visit to this step.</p>}
               {next.length > 0 && paths}
             </>

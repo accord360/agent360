@@ -1,0 +1,6 @@
+INSERT INTO agent360_state(state_id,scope,key,revision,value) VALUES
+('c','conversations','["app","owner","thread"]',1,'{"id":"thread","caller":"owner","application":"app","user_id":"u","messages":[{"id":"a/incoming","run_id":"a","author":"owner","content":"private"},{"id":"a/result","run_id":"a","author":"agent"},{"id":"b/incoming","run_id":"b","author":"owner"},{"id":"b/agent/step/reply","run_id":"b","author":"agent"},{"id":"x/incoming","run_id":"x","author":"owner"},{"id":"y/incoming","run_id":"y","author":"owner"}]}'),
+('a','execution:app','a',1,'{"id":"a","workflow":"flow","release":"v1","status":"succeeded","context":{"application":"app","caller":"owner","conversation":"thread","user_id":"u"}}'),
+('b','execution:app','b',1,'{"id":"b","workflow":"flow","release":"v1","status":"succeeded","context":{"application":"app","caller":"owner","conversation":"thread","user_id":"u"}}'),
+('x','execution:app','x',1,'{"id":"x","workflow":"flow","release":"v1","status":"succeeded","context":{"application":"app","caller":"other","conversation":"thread","user_id":"u"}}'),
+('y','execution:app','y',1,'{"id":"y","workflow":"flow","release":"v1","status":"succeeded","context":{"application":"app","caller":"owner","conversation":"different","user_id":"u"}}');

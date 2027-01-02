@@ -59,6 +59,13 @@ impl SlackAdapter {
                     .run_trace_context(&result.run.id)
                     .map(|parent| telemetry::Operation::continue_from(telemetry::REPLY, &parent))
                     .unwrap_or_else(|| telemetry::Operation::start(telemetry::REPLY));
+                signal.activity(
+                    &result.run.id,
+                    telemetry::Activity {
+                        reply_ref: Some(telemetry::message_ref(&reply.id)),
+                        ..Default::default()
+                    },
+                );
                 let _scope = signal.enter_context();
                 delivery
                     .deliver_reply(&message, &reply.content, &reply.id)

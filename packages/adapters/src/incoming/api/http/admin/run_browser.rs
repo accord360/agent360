@@ -1,5 +1,9 @@
+mod dashboard;
 use super::*;
-use std::{cmp::Ordering, collections::HashMap};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+};
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -15,6 +19,8 @@ enum Order {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Search {
+    dashboard: Option<dashboard::Window>,
+    related_to: Option<String>,
     query: String,
     conversation: String,
     source: String,
@@ -75,6 +81,56 @@ impl Search {
     }
 }
 
+// Called only on summaries already authorized by studio_run_index. Do not
+// promote orphans, or group runs by conversation, workflow or event name.
+fn select_history(rows: &mut Vec<Value>, related: Option<&str>) {
+    if let Some(anchor) = related {
+        let mut children = HashMap::<&str, Vec<&str>>::new();
+        for row in rows.iter() {
+            if let (Some(parent), Some(id)) = (row["parent"].as_str(), row["id"].as_str()) {
+                children.entry(parent).or_default().push(id);
+            }
+        }
+        let mut include = HashSet::new();
+        let mut pending = vec![anchor];
+        if rows.iter().any(|r| r["id"] == anchor) {
+            while let Some(id) = pending.pop() {
+                if include.insert(id.to_owned())
+                    && let Some(nested) = children.get(id)
+                {
+                    pending.extend(nested);
+                }
+            }
+        }
+        rows.retain(|r| r["id"].as_str().is_some_and(|id| include.remove(id)));
+        return;
+    }
+    rows.retain(|row| row["parent"].as_str().is_none_or(str::is_empty));
+    let oldest = Search {
+        order: Order::Oldest,
+        ..Default::default()
+    };
+    rows.sort_by(|a, b| oldest.compare(a, b));
+    let mut runs = HashSet::new();
+    let mut traces = HashSet::new();
+    rows.retain(|row| {
+        let Some(id) = row["id"].as_str() else {
+            return false;
+        };
+        if !runs.insert(id.to_owned()) {
+            return false;
+        }
+        row["trace_id"]
+            .as_str()
+            .filter(|t| {
+                t.len() == 32
+                    && t.bytes().all(|b| b.is_ascii_hexdigit())
+                    && t.bytes().any(|b| b != b'0')
+            })
+            .is_none_or(|t| traces.insert(t.to_ascii_lowercase()))
+    });
+}
+
 // The request body remains private. Only summaries leave this handler.
 pub(super) async fn search<S: RunStore + 'static>(
     State(state): State<HttpState<S>>,
@@ -106,7 +162,21 @@ pub(super) async fn search<S: RunStore + 'static>(
     let reader = app.clone();
     let owner = caller.clone();
     let Json(mut rows) = query(move || reader.studio_run_index(&owner, None)).await?;
+    if filter
+        .related_to
+        .as_ref()
+        .is_some_and(|s| s.len() > 512 || s.is_empty() || filter.dashboard.is_some())
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            Error("Invalid related run".into()),
+        ));
+    }
+    select_history(&mut rows, filter.related_to.as_deref());
     crate::observability::diagnostics(&mut rows);
+    if let Some(window) = filter.dashboard.take() {
+        return dashboard::overview(rows, window).await;
+    }
     // Diagnostic filters must include persisted issues even when the harness cache is cold.
     // Keep a single deadline across all batches so unavailable stores don't block history.
     use crate::observability::victoria;
@@ -164,6 +234,44 @@ pub(super) async fn search<S: RunStore + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn roots_and_explicit_relatives_precede_search_counts_and_pages() {
+        let trace = "b".repeat(32);
+        let rows = vec![
+            json!({"id":"duplicate","trace_id":trace,"created_ms":12,"workflow":"hidden"}),
+            json!({"id":"one","trace_id":trace,"created_ms":1}),
+            json!({"id":"two","trace_id":"c".repeat(32),"created_ms":2}),
+            json!({"id":"one","trace_id":trace,"created_ms":1}),
+            json!({"id":"child","parent":"one","workflow":"hidden"}),
+            json!({"id":"nested","parent":"child"}),
+            json!({"id":"orphan","parent":"restricted"}),
+            json!({"id":"legacy-a","trace_id":null}),
+            json!({"id":"legacy-b","trace_id":"0".repeat(32)}),
+        ];
+        let mut roots = rows.clone();
+        select_history(&mut roots, None);
+        assert_eq!(roots.len(), 4);
+        let search = Search {
+            query: "hidden".into(),
+            ..Default::default()
+        };
+        assert!(!roots.iter().any(|row| search.accepts(row)));
+        roots.sort_by(|a, b| search.compare(a, b));
+        assert_eq!(roots[0]["id"], "two");
+        assert_eq!(roots[1]["id"], "one");
+        assert_eq!(roots[2]["id"], "legacy-a");
+        let mut related = rows.clone();
+        select_history(&mut related, Some("one"));
+        assert!(related.iter().any(|row| row["id"] == "nested"));
+        assert!(
+            related
+                .iter()
+                .all(|row| matches!(row["id"].as_str(), Some("one" | "child" | "nested")))
+        );
+        let mut denied = rows;
+        select_history(&mut denied, Some("restricted"));
+        assert!(denied.is_empty());
+    }
     #[test]
     fn stable_order_missing_durations_and_combined_filters() {
         let mut rows = [

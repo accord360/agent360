@@ -205,7 +205,9 @@ mod tests {
     fn histogram_counts_failures_and_bounds_untrusted_labels() {
         let metrics = Metrics::default();
         let mut signal = Signal {
+            key_step: true,
             reason: None,
+            activity: None,
             workspace: None,
             started_ms: 0,
             run_id: None,

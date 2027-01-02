@@ -292,6 +292,14 @@ impl<'a> ToolRegistry<'a> {
             });
         }
         let mut scoped = context.clone();
+        if let Some(current) = telemetry::current_context()
+            && context
+                .trace
+                .as_ref()
+                .is_some_and(|p| p.trace_id == current.trace_id)
+        {
+            scoped.trace = Some(current);
+        }
         scoped.tool_answer = None;
         let unavailable = || Error("human input requires a durable call-agent step".into());
         if let Some((prompt, schema)) = entry.tool.question() {

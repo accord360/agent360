@@ -1130,6 +1130,143 @@ impl<S: RunStore> Application<'_, S> {
         }
         Ok(std::borrow::Cow::Borrowed(g))
     }
+    /// Resolve only retained messages belonging to this caller and this exact run.
+    /// Operator access to the trace alone never confers conversation access.
+    pub fn studio_exchange(&self, caller: &VerifiedCaller, id: &str) -> Result<Value> {
+        let run = self.inspect_run(id, caller).map_err(|_| missing())?;
+        if run.context.caller != caller.id() || run.id != id {
+            return Err(missing());
+        }
+        let Some(cid) = run.context.conversation.as_deref() else {
+            return Ok(json!({}));
+        };
+        let c = self.conversation(caller, cid).map_err(|_| missing())?;
+        if c.caller != caller.id()
+            || c.id != cid
+            || c.application != self.settings.application
+            || (c.user_id.is_some() && c.user_id != run.context.user_id)
+        {
+            return Err(missing());
+        }
+        let resolve = |question: bool| {
+            let mut matches = c.messages.iter().filter(|m| {
+                if m.run_id != id || m.parent_step.is_some() {
+                    return false;
+                }
+                if question {
+                    return m.id == format!("{id}/incoming")
+                        && m.author == caller.id()
+                        && (m.author_user.is_none() || m.author_user == c.user_id);
+                }
+                m.author != caller.id()
+                    && m.author_user.is_none()
+                    && (m.id == format!("{id}/result")
+                        || (m.id.starts_with(&format!("{id}/{}/", m.author))
+                            && m.id.ends_with("/reply")))
+            });
+            let m = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            let text = m
+                .content
+                .as_str()
+                .or_else(|| m.content.get("text")?.as_str())?;
+            Some(json!({"text":text,"ref":agent360_core::telemetry::message_ref(&m.id)}))
+        };
+        let question = resolve(true);
+        let answer = (run.status == agent360_core::RunStatus::Succeeded)
+            .then(|| resolve(false))
+            .flatten();
+        // A step may expose a reference to an already authorized message, never
+        // an arbitrary input, prompt, provider response or workflow payload.
+        let message_role = |value: &Value| {
+            let text = value.as_str().or_else(|| value.get("text")?.as_str())?;
+            match (
+                question.as_ref().and_then(|q| q["text"].as_str()) == Some(text),
+                answer.as_ref().and_then(|a| a["text"].as_str()) == Some(text),
+            ) {
+                (true, false) => Some("question"),
+                (false, true) => Some("answer"),
+                _ => None,
+            }
+        };
+        let mut details = json!({});
+        let mut legacy_attempts = Vec::new();
+        for step in run.steps.values() {
+            for attempt in &step.attempt_history {
+                let input = message_role(&attempt.input);
+                let output = attempt.output.as_ref().and_then(message_role);
+                if let Some(span) = attempt.span_id.as_deref() {
+                    details[span] = json!({"input_message":input,"output_message":output});
+                } else if input.is_some() || output.is_some() {
+                    // Older snapshots have no span ID. Use the same visit identity
+                    // as execution_flow, without exposing paths or raw values.
+                    legacy_attempts.push(json!({
+                        "node":step.node, "order":step.order, "number":attempt.number,
+                        "input_message":input, "output_message":output
+                    }));
+                }
+                for agent_loop in &attempt.agent_loops {
+                    let Some(agent_policy) = self.policy(&agent_loop.agent) else {
+                        continue;
+                    };
+                    let policy = &agent_policy.tool_history;
+                    let Some(project) = agent_policy
+                        .execution
+                        .inspect_tool_history
+                        .filter(|_| policy.enabled)
+                    else {
+                        continue;
+                    };
+                    for tool in agent_loop.iterations.iter().flat_map(|t| &t.tools) {
+                        let Some(span) = tool.span_id.as_deref() else {
+                            continue;
+                        };
+                        let mut retained = c.history.iter().filter_map(|entry| match entry {
+                            crate::ConversationHistory::Tool {
+                                agent,
+                                run_id,
+                                step_id,
+                                attempt: n,
+                                exchange,
+                                ..
+                            } if agent == &agent_loop.agent
+                                && run_id == id
+                                && step_id == &attempt.step
+                                && *n as usize == attempt.number
+                                && exchange.span_id.as_deref() == Some(span)
+                                && exchange.tool == tool.name =>
+                            {
+                                Some(exchange)
+                            }
+                            _ => None,
+                        });
+                        let Some(exchange) = retained.next() else {
+                            continue;
+                        };
+                        if retained.next().is_some() {
+                            continue;
+                        }
+                        let input = policy
+                            .keep_arguments
+                            .then(|| project(&tool.name, &exchange.arguments, false))
+                            .flatten();
+                        let output = exchange
+                            .result
+                            .as_ref()
+                            .filter(|_| policy.keep_results)
+                            .and_then(|v| project(&tool.name, v, true));
+                        details[span] = json!({"tool":tool.name,"input":input,"output":output});
+                    }
+                }
+            }
+        }
+        Ok(json!({
+            "question":question, "answer":answer, "details":details,
+            "legacy_attempts":legacy_attempts
+        }))
+    }
     pub fn studio_trace(
         &self,
         caller: &VerifiedCaller,

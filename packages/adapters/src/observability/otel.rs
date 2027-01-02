@@ -388,15 +388,24 @@ impl Export {
             return;
         };
         let mut labels = Self::labels(s);
+        labels.push(KeyValue::new(attribute::KEY_STEP, s.key_step));
+        let start = UNIX_EPOCH + Duration::from_millis(s.started_ms);
+        let end = start + Duration::from_secs_f64(s.duration_seconds);
+        let record = s.application_log();
         let mut log = self.logger.create_log_record();
-        log.set_event_name(event::COMPLETED);
-        log.set_trace_context(sc.trace_id(), sc.span_id(), Some(sc.trace_flags()));
-        log.set_severity_number(if s.outcome == "failure" {
-            Severity::Error
-        } else {
-            Severity::Info
-        });
-        log.set_body(s.operation.into());
+        if let Some(record) = record {
+            log.set_timestamp(end);
+            log.set_event_name(event::APPLICATION);
+            log.set_trace_context(sc.trace_id(), sc.span_id(), Some(sc.trace_flags()));
+            log.set_severity_text(record.severity);
+            log.set_severity_number(match record.severity {
+                "ERROR" => Severity::Error,
+                "WARN" => Severity::Warn,
+                _ => Severity::Info,
+            });
+            log.set_body(record.message.into());
+            log.add_attribute(attribute::LOG_VERSION, "1");
+        }
         log.add_attribute(label::OPERATION, s.operation);
         log.add_attribute(label::OUTCOME, s.outcome);
         log.add_attribute(attribute::DURATION_SECONDS, s.duration_seconds);
@@ -436,7 +445,23 @@ impl Export {
             labels.push(KeyValue::new(attribute::EXECUTION_ID, id.clone()));
             log.add_attribute(attribute::EXECUTION_ID, id.clone());
         }
-        if policy.logs.is_some() {
+        if let Some(a) = &s.activity {
+            for (key, value) in [
+                (attribute::TARGET, a.target.clone()),
+                (attribute::TURN, a.turn.map(|n| n.to_string())),
+                (attribute::ATTEMPT, a.attempt.map(|n| n.to_string())),
+                (attribute::CALL, a.call.map(|n| n.to_string())),
+                (attribute::TOOL_NAME, a.tool.clone()),
+                (attribute::QUESTION_REF, a.question_ref.clone()),
+                (attribute::REPLY_REF, a.reply_ref.clone()),
+            ] {
+                if let Some(value) = value {
+                    labels.push(KeyValue::new(key, value.clone()));
+                    log.add_attribute(key, value);
+                }
+            }
+        }
+        if policy.logs.is_some() && record.is_some() {
             self.logger.emit(log);
         }
         if !s.context.sampled || !policy.sampled(&s.context.trace_id) {
@@ -448,10 +473,18 @@ impl Export {
             .and_then(|id| context(&s.context, id))
             .map(|p| Context::new().with_remote_span_context(p))
             .unwrap_or_default();
-        let start = UNIX_EPOCH + Duration::from_millis(s.started_ms);
         let mut builder = self
             .tracer
-            .span_builder(s.operation)
+            .span_builder(
+                match s
+                    .activity
+                    .as_ref()
+                    .and_then(|a| a.target.as_deref().or(a.tool.as_deref()))
+                {
+                    Some(target) => format!("{} · {}", s.operation, target),
+                    None => s.operation.to_owned(),
+                },
+            )
             .with_trace_id(sc.trace_id())
             .with_span_id(sc.span_id())
             .with_start_time(start)
@@ -463,7 +496,14 @@ impl Export {
             builder = builder.with_status(Status::error("operation failed"))
         }
         let mut span = builder.start_with_context(&self.tracer, &parent);
-        span.end_with_timestamp(start + Duration::from_secs_f64(s.duration_seconds));
+        if let Some(reason) = s.reason {
+            span.add_event_with_timestamp(
+                event::DIAGNOSTIC,
+                end,
+                vec![KeyValue::new(attribute::REASON, reason.code())],
+            );
+        }
+        span.end_with_timestamp(end);
     }
 }
 
@@ -485,6 +525,8 @@ mod retention_tests {
             };
             for started_ms in 0..5 {
                 bridge.record(Signal {
+                    key_step: true,
+                    activity: None,
                     workspace: None,
                     reason: None,
                     started_ms,

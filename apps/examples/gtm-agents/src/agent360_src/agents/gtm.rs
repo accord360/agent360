@@ -22,6 +22,7 @@ pub(crate) fn gtm() -> Result<LlmAgent> {
         .description(
             "Helps engineering teams evaluate Agent360, plan a pilot and draft follow-ups.",
         )
+        .inspect_tool_history(inspect_history)
         .tools([
             plan_agent360_pilot::attachment(),
             qualify_lead::attachment(),
@@ -53,6 +54,42 @@ pub(crate) fn gtm() -> Result<LlmAgent> {
             .attachment(project_source!("agents/gtm.rs")),
     ]);
     Ok(agent)
+}
+
+// No arbitrary provider values, credentials or free-form company data.
+fn inspect_history(
+    tool: &str,
+    value: &serde_json::Value,
+    output: bool,
+) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let company = || {
+        value["company"]
+            .as_str()
+            .filter(|name| matches!(*name, "Northwind Demo" | "Contoso Demo"))
+            .unwrap_or("[redacted]")
+    };
+    match (tool, output) {
+        (QUALIFY_LEAD, false) => Some(json!({
+            "company":company(), "seats":value["seats"].as_u64()?,
+            "monthly_budget_usd":value["monthly_budget_usd"].as_u64()?
+        })),
+        (QUALIFY_LEAD, true) => Some(json!({
+            "company":company(),"qualified":value["qualified"].as_bool()?,
+            "estimated_monthly_usd":value["estimated_monthly_usd"].as_u64()?,
+            "next_step":value["next_step"].as_str().filter(|s|matches!(*s,"Prepare an internal demo agenda"|"Review team size and budget"))
+        })),
+        ("plan_agent360_pilot", false) => {
+            let input: crate::agent360_src::tools::plan_agent360_pilot::PilotInput =
+                serde_json::from_value(value.clone()).ok()?;
+            serde_json::to_value(input).ok()
+        }
+        ("plan_agent360_pilot", true) => Some(json!({
+            "fit":value["fit"].as_str().filter(|s|matches!(*s,"blocked"|"discovery"|"explore"|"pilot"))?,
+            "experiment_recorded":value["experiment"].is_string(),"pass_if_recorded":value["pass_if"].is_string()
+        })),
+        _ => None,
+    }
 }
 
 fn respond(request: AgentRequest<Qualification>, context: &AgentContext<'_>) -> Result<String> {
@@ -164,4 +201,18 @@ mod tests {
         assert!(sources.references["agent/gtm"].contains(&"processor/lead-qualification".into()));
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn studio_only_exposes_reviewed_tool_fields() {
+    use serde_json::json;
+    let data = json!({"company":"private","credential":"private","seats":8,"monthly_budget_usd":0,"estimated_monthly_usd":200,"qualified":false,"next_step":"private"});
+    let args = inspect_history(QUALIFY_LEAD, &data, false).unwrap();
+    let result = inspect_history(QUALIFY_LEAD, &data, true).unwrap();
+    assert!(!args.to_string().contains("private"));
+    assert!(!result.to_string().contains("private"));
+    assert_eq!(args["monthly_budget_usd"], 0);
+    assert_eq!(result["qualified"], false);
+    assert!(inspect_history("unknown", &data, false).is_none());
 }

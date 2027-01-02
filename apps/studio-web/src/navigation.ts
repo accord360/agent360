@@ -34,6 +34,7 @@ export type StudioSearch = {
   side?: string;
   step?: string;
   tab?: string;
+  span?: string;
   view?: keyof typeof runViews | "operations";
 };
 export function studioSearch(input: Record<string, unknown>): StudioSearch {
@@ -68,6 +69,7 @@ export function studioSearch(input: Record<string, unknown>): StudioSearch {
     out.tab = "tests";
   if (input.view === "operations") out.view = "operations";
   else if (runViewKey(input.view) !== "timeline") out.view = runViewKey(input.view);
+  if ((out.view === "traces" || out.view === "logs") && typeof input.span==="string" && /^[a-f0-9]{16}$/.test(input.span)) out.span=input.span;
   return out;
 }
 

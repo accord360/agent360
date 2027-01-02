@@ -341,6 +341,7 @@ pub(super) const ACTIONS: &[&str] = &[
     "schedule-list",
     "schedule-status",
     "schedule-history",
+    "run-exchange",
     "run-events",
     "trace",
     "harness-metrics",
@@ -565,6 +566,10 @@ pub(super) async fn execute(app: &App, h: &HeaderMap, action: &str, i: Input) ->
                 None,
             )
             .await?
+        }
+        "run-exchange" => {
+            require(rights["traces"] == true)?;
+            s.get(&format!("runs/{}/exchange", id()?)).await?
         }
         "run-events" => {
             s.events(

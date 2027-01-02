@@ -249,6 +249,7 @@ fn run_turn(
     let mut execution = context
         .map(|c| telemetry::Operation::continue_from(telemetry::AGENT, c))
         .unwrap_or_else(|| telemetry::Operation::start(telemetry::AGENT));
+    execution.identify(&invocation.run_id, &[&agent.name]);
     let _context = execution.enter_context();
     let mut history = vec![];
     let mut views = Vec::new();
@@ -429,6 +430,7 @@ fn run_turn(
                 replayed: replay,
                 ..Default::default()
             });
+            let turn = iterations.len();
             let iteration = iterations.last_mut().expect("iteration just started");
             let mut cost = 1;
             let mut response = if let Some((saved, attempts)) = prior {
@@ -452,7 +454,20 @@ fn run_turn(
                     let started = std::time::Instant::now();
                     iteration.attempts += 1;
                     iteration.model.clone_from(&outbound.model);
-                    let attempt = telemetry::observe_model(telemetry::MODEL, |_| {
+                    let attempt = telemetry::observe_model(telemetry::MODEL, |signal| {
+                        signal.activity(
+                            &invocation.run_id,
+                            telemetry::Activity {
+                                turn: Some(turn),
+                                attempt: Some(iteration.attempts),
+                                ..Default::default()
+                            },
+                        );
+                        signal.identify(
+                            &invocation.run_id,
+                            &outbound.model.split('/').collect::<Vec<_>>(),
+                        );
+                        iteration.span_ids.push(signal.context().span_id);
                         let result = if let Some(send) = live {
                             agent360_core::stream_checked(provider, &outbound, |delta| {
                                 if let agent360_core::ModelDelta::Text(text) = delta {
@@ -603,11 +618,21 @@ fn run_turn(
                 emit(AgentPhase::ToolStarted, Some(name));
                 check_run()?;
                 let mut signal = execution.child(telemetry::TOOL);
+                signal.activity(
+                    &invocation.run_id,
+                    telemetry::Activity {
+                        turn: Some(turn),
+                        call: Some(iteration.tools.len() + 1),
+                        tool: telemetry::tool_label(name).map(str::to_owned),
+                        ..Default::default()
+                    },
+                );
                 let _scope = signal.enter_context();
                 let tool = name.clone();
                 let started = std::time::Instant::now();
                 let receipt = crate::ToolRegistry::invoke_in(call, host);
                 iteration.tools.push(agent360_core::ToolActivity {
+                    span_id: Some(signal.context().span_id),
                     name: tool,
                     succeeded: receipt.as_ref().is_ok_and(|r| r.result.is_ok()),
                     duration_ms: started.elapsed().as_millis() as u64,
@@ -647,6 +672,7 @@ fn run_turn(
                     .is_some_and(|p| p.contains(&name))
                 {
                     history.push(agent360_core::ToolExchange {
+                        span_id: Some(signal.context().span_id),
                         call_id: id.clone(),
                         tool: name.clone(),
                         arguments,

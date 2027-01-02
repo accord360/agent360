@@ -6,6 +6,7 @@ import type { Detail } from "../../api";
 import { componentRuns, inspectRun, type Run, type Trace } from "../../api/runs";
 import { pageSize, statuses } from "../../runQuery";
 import { Status, formatTime, duration, summary } from "./Runs";
+import { useExchange } from "./Exchange";
 import { ExecutionInspector } from "./ExecutionInspector";
 
 const empty = { id: "", status: "", hours: 0 };
@@ -117,6 +118,7 @@ function RunDetail({ id, agent, trigger, back }: {
   back: () => void;
 }) {
   const [trace, setTrace] = useState<Trace>();
+  const exchange = useExchange(agent ? undefined : trace);
   const [reload, setReload] = useState(0);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -145,7 +147,7 @@ function RunDetail({ id, agent, trigger, back }: {
               <small>{formatTime(trace.created_ms)} · {duration(trace.duration_ms)} · {trace.workflow}</small>
             </div>
             {summary(trace) && <p>{summary(trace)}</p>}
-            <ExecutionInspector flow={trace.flow} agent={agent} trigger={trigger} />
+            <ExecutionInspector flow={trace.flow} exchange={exchange} agent={agent} trigger={trigger} />
           </>
         )}
     </section>

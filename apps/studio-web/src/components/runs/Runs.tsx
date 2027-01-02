@@ -1,11 +1,22 @@
+import { ExchangeView, useExchange } from "./Exchange";
+import { RunPager } from "./RunPager";
+import { RegistryButton, Button } from "@accord360/ui";
+import { useId, useState, useEffect, useRef } from "react";
 import {
-  RegistryButton,
-  NativeSelectOption,
-  NativeSelect,
-} from "@accord360/ui";
-import { useState, useEffect, useRef } from "react";
-import { Button, TextField } from "@accord360/ui";
-import { ArrowLeft, ChevronRight, RefreshCw } from "lucide-react";
+  ArrowLeft,
+  ChevronRight,
+  RefreshCw,
+  Search,
+  MessagesSquare,
+  ArrowDownUp,
+  Clock3,
+  Radio,
+  CircleDot,
+  RotateCcw,
+  ChevronDown,
+  Check,
+  X,
+} from "lucide-react";
 import type { Rights } from "../../api";
 import {
   searchRuns,
@@ -19,11 +30,13 @@ import { Link } from "@tanstack/react-router";
 import { runViews } from "../../navigation";
 import { statuses } from "../../runQuery";
 import { ExecutionInspector } from "./ExecutionInspector";
-import { RunMetrics, RunSignals, chronological, spanTime } from "./RunSignals";
+import { RunMetrics, RunSignals } from "./RunSignals";
+import { Waterfall } from "./Waterfall";
 import "./Runs.css";
 import { RunRelease } from "./RunRelease";
 import { PinnedSettings } from "../source/SettingsComparison";
 import terms from "../../telemetry.json";
+export { Waterfall };
 export const formatTime = (ms?: number | null) =>
   ms == null
     ? "Time unavailable"
@@ -95,136 +108,6 @@ export function summary(run: Run) {
           ". Inspect the corresponding operation and recorded events.")
     : undefined;
 }
-export function Waterfall({ trace }: { trace: Trace }) {
-  const [all, setAll] = useState(false);
-  const [picked, select] = useState("");
-  const spans = [...trace.spans].sort((a, b) =>
-    chronological(spanTime(a), spanTime(b)),
-  );
-  const history = [...(trace.attempts ?? [])].sort((a, b) => a.start - b.start);
-  const historical = !spans.length;
-  const rows = historical
-    ? history.map((a, i) => ({
-        id: String(i),
-        name: a.node + " · attempt " + a.number,
-        start: a.start,
-        end: a.end,
-        outcome: a.outcome,
-        parent: null,
-        reason: "",
-      }))
-    : spans.map((s) => ({
-        id: s.context.span_id,
-        name: stage(s.operation),
-        start: s.started_ms,
-        end: s.started_ms + s.duration_seconds * 1000,
-        outcome: s.outcome,
-        parent: s.parent_span_id,
-        reason: s.reason,
-        workspace: s.workspace,
-      }));
-  if (!rows.length)
-    return (
-      <p>
-        No retained spans or timed attempts. Open Events for the recorded
-        workflow history.
-      </p>
-    );
-  const start = rows.reduce((n, r) => Math.min(n, r.start), Infinity);
-  const width = rows.reduce(
-    (n, r) => Math.max(n, (r.end ?? r.start) - start),
-    0.01,
-  );
-  const parents = new Map(rows.map((r) => [r.id, r.parent]));
-  const hide = (r: (typeof rows)[number]) =>
-    r.outcome === "success" && /^(storage[.]|checkpoint|identity)/.test(r.name);
-  const visible =
-    all || historical || rows.every(hide) ? rows : rows.filter((r) => !hide(r));
-  const active = rows.find((r) => r.id === (picked || trace.diagnostic?.span));
-  return (
-    <section className="run-waterfall">
-      <div className="timing-head">
-        <strong>
-          {historical ? "Recorded step attempts" : "Trace spans"} ·{" "}
-          {visible.length} of {rows.length}
-        </strong>
-        {!historical && rows.some(hide) && (
-          <Button variant="ghost" onClick={() => setAll(!all)}>
-            {all ? "Hide routine operations" : "Show all operations"}
-          </Button>
-        )}
-      </div>
-      {historical && (
-        <p>
-          Spans unavailable. These timings come from saved workflow attempts.
-        </p>
-      )}
-      {active && !historical && (
-        <div className="span-focus">
-          <strong>
-            {active.name} · {active.outcome}
-          </strong>{" "}
-          {active.reason && stage(active.reason)}
-          <br />
-          Span {active.id} · Parent {active.parent ?? "none"} · +
-          {duration(active.start - start)}
-          {"workspace" in active && active.workspace && (
-            <p>
-              {active.workspace.adapter} · {active.workspace.bytes} bytes ·
-              Cleanup {active.workspace.cleanup}
-              <br />
-              Lease {active.workspace.lease} · Operation{" "}
-              {active.workspace.operation} · Consumer{" "}
-              {active.workspace.consumer}
-            </p>
-          )}
-        </div>
-      )}
-      <small>
-        0 ms <span style={{ float: "right" }}>{duration(width)}</span>
-      </small>
-      {visible.map((r) => {
-        let depth = 0,
-          parent = r.parent;
-        while (parent && depth < 5 && parents.has(parent)) {
-          depth++;
-          parent = parents.get(parent) ?? null;
-        }
-        const elapsed = r.end == null ? null : Math.max(0, r.end - r.start);
-        return (
-          <button
-            className="span-row"
-            type="button"
-            key={r.id}
-            disabled={historical}
-            aria-pressed={!historical && active === r}
-            onClick={() => select(r.id)}
-            title={formatTime(r.start) + " · " + r.outcome}
-          >
-            <span style={{ paddingLeft: depth * 6 }}>
-              {r.name}
-              <small>
-                {stage(r.outcome)} {r.reason && " · " + stage(r.reason)}
-              </small>
-            </span>
-            <span className="track">
-              {elapsed != null && (
-                <i
-                  data-state={r.outcome}
-                  style={{
-                    left: ((r.start - start) / width) * 100 + "%",
-                    width: (elapsed / width) * 100 + "%",
-                  }}
-                />
-              )}
-            </span>
-            <small>{duration(elapsed)}</small>
-          </button>
-        );
-      })}
-    </section>
-  );
-}
 export function matches(run: Run, filter: string, status: string) {
   return (
     (status === "all" ||
@@ -270,18 +153,113 @@ function Choice({
   options: Record<string, string>;
   change: (value: string) => void;
 }) {
+  const [open, show] = useState(false);
+  const control = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const entries = Object.entries(options);
+  const current = String(value);
+  const selected = entries.findIndex(([k]) => k === current);
+  function focus(index: number) {
+    list.current
+      ?.querySelectorAll("button")
+      [(index + entries.length) % entries.length]?.focus();
+  }
+  useEffect(() => {
+    if (open) focus(selected);
+  }, [open]);
+  const Icon =
+    label === "Source"
+      ? Radio
+      : label === "Time range"
+        ? Clock3
+        : label === "Run status"
+          ? CircleDot
+          : ArrowDownUp;
+  function close() {
+    show(false);
+    control.current?.focus();
+  }
   return (
-    <NativeSelect
-      aria-label={label}
-      value={String(value)}
-      onChange={(e) => change(e.target.value)}
+    <div
+      className="run-choice"
+      data-active={selected > 0}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) show(false);
+      }}
     >
-      {Object.entries(options).map(([key, name]) => (
-        <NativeSelectOption key={key} value={key}>
-          {name}
-        </NativeSelectOption>
-      ))}
-    </NativeSelect>
+      <button
+        type="button"
+        ref={control}
+        aria-label={label + ", " + options[current]}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        onClick={() => show(!open)}
+        onKeyDown={(e) => {
+          if (["ArrowDown", "ArrowUp"].includes(e.key)) {
+            e.preventDefault();
+            show(true);
+          }
+        }}
+      >
+        <Icon size={15} />
+        <span>{options[current]}</span>
+        <ChevronDown size={14} />
+      </button>
+      {open && (
+        <div
+          className="run-menu"
+          ref={list}
+          id={listId}
+          role="listbox"
+          aria-label={label}
+        >
+          {entries.map(([key, name], i) => (
+            <button
+              key={key}
+              role="option"
+              type="button"
+              tabIndex={-1}
+              aria-selected={key === current}
+              onClick={() => {
+                change(key);
+                close();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  close();
+                  return;
+                }
+                if (e.key === "Tab") {
+                  close();
+                  return;
+                }
+                const moves: Record<string, number> = {
+                  ArrowDown: i + 1,
+                  ArrowUp: i - 1,
+                  Home: 0,
+                  End: entries.length - 1,
+                };
+                if (Object.hasOwn(moves, e.key)) {
+                  e.preventDefault();
+                  focus(moves[e.key]);
+                } else if (e.key.length === 1 && e.key !== " ") {
+                  const match = entries.findIndex(([, n]) =>
+                    n.toLowerCase().startsWith(e.key.toLowerCase()),
+                  );
+                  if (match >= 0) focus(match);
+                }
+              }}
+            >
+              {name}
+              {key === current && <Check size={14} />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -296,6 +274,27 @@ function RunList({
   const [error, fail] = useState("");
   const [revision, refresh] = useState(0);
   const { offset, limit } = filters;
+  const results = useRef<HTMLDivElement>(null);
+  const focusPage = useRef(false);
+  useEffect(() => {
+    if (page && focusPage.current) {
+      focusPage.current = false;
+      results.current?.focus({ preventScroll: true });
+      results.current?.scrollIntoView({ block: "start" });
+    }
+  }, [page]);
+  const active = [
+    filters.query,
+    filters.conversation,
+    filters.status,
+    filters.source,
+    filters.hours,
+    filters.order !== "newest",
+  ].filter(Boolean).length;
+  const maxDuration = Math.max(
+    1,
+    ...(page?.runs.map((r) => r.duration_ms ?? 0) ?? []),
+  );
   useEffect(() => {
     let current = true;
     fail("");
@@ -327,87 +326,127 @@ function RunList({
     };
   }, [filters, revision]);
   function change(patch: Partial<RunSearch>) {
+    focusPage.current = false;
     set({ ...filters, offset: 0, ...patch });
   }
   return (
     <section className="workbench runs-browser" aria-label="Run history">
       <div className="section-title">
-        <h1>Runs &amp; traces</h1>
+        {filters.related_to ? (
+          <h2>Related runs</h2>
+        ) : (
+          <div>
+            <h1>Runs &amp; traces</h1>
+            <small>Root traces · Open a run to see related workflows</small>
+          </div>
+        )}
         <Button variant="secondary" onClick={() => refresh(revision + 1)}>
           <RefreshCw size={15} />
           Refresh
         </Button>
       </div>
-      <div className="runs-searches">
-        <TextField
-          type="search"
-          aria-label="Search runs"
-          maxLength={128}
-          value={filters.query}
-          placeholder="Search by run, trace, workflow or agent"
-          onChange={(e) => change({ query: e.target.value })}
-        />
-        <TextField
-          type="search"
-          aria-label="Search conversations"
-          maxLength={128}
-          value={filters.conversation}
-          placeholder="Search conversations by ID or message"
-          onChange={(e) => change({ conversation: e.target.value })}
-        />
-      </div>
-      <div className="runs-options">
-        <Choice
-          label="Run status"
-          value={filters.status}
-          change={(status) => change({ status })}
-          options={{
-            "": "All statuses",
-            ...Object.fromEntries(
-              statuses.map((s) => [s, stage(s[0].toUpperCase() + s.slice(1))]),
-            ),
-            fallback: "Policy fallbacks",
-            failure: "Stage errors",
-          }}
-        />
-        <Choice
-          label="Source"
-          value={filters.source}
-          change={(source) => change({ source })}
-          options={{
-            "": "All sources",
-            Slack: "Slack",
-            Web: "Web",
-            Workflow: "Workflow",
-          }}
-        />
-        <Choice
-          label="Time range"
-          value={filters.hours}
-          change={(v) => change({ hours: Number(v) })}
-          options={{
-            0: "All time",
-            1: "Last hour",
-            24: "Last 24 hours",
-            168: "Last 7 days",
-            720: "Last 30 days",
-          }}
-        />
-        <Choice
-          label="Sort runs"
-          value={filters.order}
-          change={(order) => change({ order })}
-          options={{
-            newest: "Newest first",
-            oldest: "Oldest first",
-            longest: "Longest first",
-            shortest: "Shortest first",
-            workflow: "Workflow A–Z",
-          }}
-        />
-        <Button variant="ghost" onClick={() => set({ ...defaults })}>
-          Reset
-        </Button>
+      <div className="run-toolbar" role="search" aria-label="Find runs">
+        <div className="runs-searches">
+          {(["query", "conversation"] as const).map((key) => {
+            const general = key === "query",
+              Icon = general ? Search : MessagesSquare;
+            const name = general ? "runs" : "conversations";
+            return (
+              <div className="run-find" key={key} data-active={!!filters[key]}>
+                <Icon size={16} />
+                <input
+                  type="search"
+                  aria-label={"Search " + name}
+                  maxLength={128}
+                  autoComplete="off"
+                  placeholder={
+                    general
+                      ? "Search by run, trace, workflow or agent"
+                      : "Conversation ID or message"
+                  }
+                  value={filters[key]}
+                  onChange={(e) => change({ [key]: e.target.value })}
+                />
+                {filters[key] && (
+                  <button
+                    type="button"
+                    aria-label={"Clear " + name + " search"}
+                    onClick={(e) => {
+                      e.currentTarget.parentElement
+                        ?.querySelector("input")
+                        ?.focus();
+                      change({ [key]: "" });
+                    }}
+                  >
+                    <X size={15} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div className="runs-options">
+          <Choice
+            label="Run status"
+            value={filters.status}
+            change={(status) => change({ status })}
+            options={{
+              "": "All statuses",
+              ...Object.fromEntries(
+                statuses.map((s) => [
+                  s,
+                  stage(s[0].toUpperCase() + s.slice(1)),
+                ]),
+              ),
+              fallback: "Policy fallbacks",
+              failure: "Stage errors",
+            }}
+          />
+          <Choice
+            label="Source"
+            value={filters.source}
+            change={(source) => change({ source })}
+            options={{
+              "": "All sources",
+              Slack: "Slack",
+              Web: "Web",
+              Workflow: "Workflow",
+            }}
+          />
+          <Choice
+            label="Time range"
+            value={filters.hours}
+            change={(v) => change({ hours: Number(v) })}
+            options={{
+              0: "All time",
+              1: "Last hour",
+              24: "Last 24 hours",
+              168: "Last 7 days",
+              720: "Last 30 days",
+            }}
+          />
+          <Choice
+            label="Sort runs"
+            value={filters.order}
+            change={(order) => change({ order })}
+            options={{
+              newest: "Newest first",
+              oldest: "Oldest first",
+              longest: "Longest first",
+              shortest: "Shortest first",
+              workflow: "Workflow A–Z",
+            }}
+          />
+          <button
+            type="button"
+            className="run-clear"
+            disabled={!active}
+            onClick={() => set({ ...defaults, related_to: filters.related_to })}
+          >
+            <RotateCcw size={14} />
+            Reset{active > 0 && <span>{active}</span>}
+          </button>
+        </div>
       </div>
       {page?.diagnostics_partial && (
         <p role="status">
@@ -424,87 +463,113 @@ function RunList({
           No matching runs. Try another search or reset the filters.
         </p>
       ) : (
-        <>
-          <div className="panel runs-table">
-            <div className="runs-grid runs-head" aria-hidden="true">
-              <span>Workflow / Run</span>
-              <span>Status</span>
-              <span>Source / Agent</span>
-              <span>Conversation</span>
-              <span>Started</span>
-              <span>Duration</span>
-              <span />
-            </div>
-            {page.runs.map((r) => (
-              <div key={r.id} className="runs-grid runs-record">
-                <div>
+        <div
+          className="panel runs-table"
+          ref={results}
+          tabIndex={-1}
+          role="group"
+          aria-label={
+            "Run results, page " +
+            (Math.floor(offset / limit) + 1) +
+            " of " +
+            Math.ceil(page.total / limit)
+          }
+        >
+          <div className="runs-grid runs-head" aria-hidden="true">
+            <span>Workflow / Run</span>
+            <span>Status</span>
+            <span>Source / Agent</span>
+            <span>Conversation</span>
+            <span>Started</span>
+            <span title="Bars relative to the longest run on this page">
+              Duration
+            </span>
+            <span />
+          </div>
+          {page.runs.map((r) => (
+            <div key={r.id} className="runs-grid runs-record">
+              <div>
+                <Link
+                  to="/runs/$runId"
+                  params={{ runId: r.id }}
+                  search={{}}
+                  title={r.id}
+                >
+                  {r.workflow}
+                  <small>{r.id.slice(0, 12)}</small>
+                </Link>
+                {(r.diagnostic?.span || r.status === "failed") && (
                   <Link
+                    className="run-diagnose"
                     to="/runs/$runId"
                     params={{ runId: r.id }}
-                    search={{}}
-                    title={r.id}
+                    search={{ view: "traces", span: r.diagnostic?.span }}
+                    title={
+                      r.diagnostic?.operation ??
+                      r.failed_step ??
+                      "Inspect trace"
+                    }
                   >
-                    {r.workflow}
-                    <small>{r.id.slice(0, 12)}</small>
+                    {(
+                      r.diagnostic?.reason ??
+                      r.reason ??
+                      "Inspect trace"
+                    ).replaceAll("_", " ")}{" "}
+                    ↗
                   </Link>
-                </div>
-                <Status run={r} />
-                <div>
-                  {r.source ?? "—"}
-                  <small>{r.agent ?? r.agents?.join(", ")}</small>
-                </div>
-                {r.conversation_id ? (
-                  <button
-                    type="button"
-                    title={r.conversation_id}
-                    aria-label={"Filter by conversation " + r.conversation_id}
-                    onClick={() => change({ conversation: r.conversation_id! })}
-                  >
-                    {r.conversation_id.slice(0, 10)}…
-                  </button>
-                ) : (
-                  <span>—</span>
                 )}
-                <div>
-                  {formatTime(r.created_ms)}
-                  {r.time_from_attempt && <small>First attempt</small>}
-                </div>
-                <span>{duration(r.duration_ms)}</span>
-                <ChevronRight size={16} aria-hidden="true" />
               </div>
-            ))}
-          </div>
-          <div className="runs-pager">
-            <small role="status">
-              {offset + 1}–{offset + page.runs.length} of{" "}
-              {page.total.toLocaleString()} runs
-            </small>
-            <Choice
-              label="Runs per page"
-              value={limit}
-              options={{
-                10: "10 per page",
-                25: "25 per page",
-                50: "50 per page",
-              }}
-              change={(v) => change({ limit: Number(v) })}
-            />
-            <Button
-              variant="secondary"
-              disabled={!offset}
-              onClick={() => change({ offset: offset - limit })}
-            >
-              Previous
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={offset + limit >= page.total}
-              onClick={() => change({ offset: offset + limit })}
-            >
-              Next
-            </Button>
-          </div>
-        </>
+              <Status run={r} />
+              <div>
+                {r.source ?? "—"}
+                <small>{r.agent ?? r.agents?.join(", ")}</small>
+              </div>
+              {r.conversation_id ? (
+                <button
+                  type="button"
+                  title={r.conversation_id}
+                  aria-label={"Filter by conversation " + r.conversation_id}
+                  onClick={() => change({ conversation: r.conversation_id! })}
+                >
+                  {r.conversation_id.slice(0, 10)}…
+                </button>
+              ) : (
+                <span>—</span>
+              )}
+              <div>
+                {formatTime(r.created_ms)}
+                {r.time_from_attempt && <small>First attempt</small>}
+              </div>
+              <span
+                className="run-duration"
+                title="Relative to longest on this page"
+              >
+                {duration(r.duration_ms)}
+                {r.duration_ms != null && (
+                  <i>
+                    <b
+                      data-failed={r.status === "failed"}
+                      style={{
+                        width: (100 * r.duration_ms) / maxDuration + "%",
+                      }}
+                    />
+                  </i>
+                )}
+              </span>
+              <ChevronRight size={16} aria-hidden="true" />
+            </div>
+          ))}
+          <RunPager
+            offset={offset}
+            limit={limit}
+            count={page.runs.length}
+            total={page.total}
+            onPage={(offset, limit) => {
+              focusPage.current = true;
+              set({ ...filters, offset, limit });
+            }}
+          />
+        </div>
       )}
     </section>
   );
@@ -513,9 +578,10 @@ function RunList({
 type RunsProps = {
   rights: Rights;
   initialRun?: string;
+  initialSpan?: string;
   initialFilter?: string;
   tab: string;
-  visit: (id?: string, view?: string) => void;
+  visit: (id?: string, view?: string, span?: string) => void;
   describe: (title: string) => void;
 };
 export function Runs(props: RunsProps) {
@@ -530,10 +596,6 @@ export function Runs(props: RunsProps) {
       {...props}
       key={props.initialRun}
       initialRun={props.initialRun}
-      related={(query) => {
-        set({ ...defaults, query });
-        props.visit();
-      }}
     />
   ) : (
     <RunList filters={filters} set={set} />
@@ -542,13 +604,19 @@ export function Runs(props: RunsProps) {
 
 function RunDetail({
   initialRun,
+  initialSpan,
   rights,
   tab,
   visit,
   describe,
-  related,
-}: RunsProps & { initialRun: string; related: (id: string) => void }) {
+}: RunsProps & { initialRun: string }) {
+  const [showRelated, toggleRelated] = useState(false);
+  const [related, setRelated] = useState<RunSearch>({
+    ...defaults,
+    related_to: initialRun,
+  });
   const [trace, setTrace] = useState<Trace>();
+  const exchange = useExchange(trace);
   const [error, fail] = useState("");
   const [pending, loading] = useState(false);
   const seq = useRef(0);
@@ -642,7 +710,11 @@ function RunDetail({
           </Button>
         )}
         {trace && (
-          <Button variant="ghost" onClick={() => related(trace.id)}>
+          <Button
+            variant="ghost"
+            aria-expanded={showRelated}
+            onClick={() => toggleRelated(!showRelated)}
+          >
             Related runs
           </Button>
         )}
@@ -658,6 +730,7 @@ function RunDetail({
           Refresh
         </Button>
       </div>
+      {trace && showRelated && <RunList filters={related} set={setRelated} />}
       {error ? (
         <p role="alert">{error}</p>
       ) : !trace ? (
@@ -698,6 +771,11 @@ function RunDetail({
               <p>{summary(trace)}</p>
             </div>
           )}
+          <ExchangeView
+            data={exchange}
+            trace={trace}
+            onSpan={(span) => visit(trace.id, "Traces", span)}
+          />
           <div className="run-ids">
             <span>
               Run <code>{trace.id}</code>
@@ -839,13 +917,27 @@ function RunDetail({
           )}
           <div className="panel signal-panel">
             {(tab === "Timeline" || tab === "Logs") && (
-              <RunSignals key={tab} trace={trace} logsOnly={tab === "Logs"} />
+              <RunSignals
+                key={tab + initialSpan}
+                trace={trace}
+                logsOnly={tab === "Logs"}
+                initialSpan={initialSpan}
+                onSpan={(span) => visit(trace.id, "Traces", span)}
+              />
             )}
-            {tab === "Traces" && <Waterfall trace={trace} />}
+            {tab === "Traces" && (
+              <Waterfall
+                exchange={exchange}
+                key={trace.id + initialSpan}
+                trace={trace}
+                initialSpan={initialSpan}
+                onLogs={(span) => visit(trace.id, "Logs", span)}
+              />
+            )}
             {tab === "Metrics" && <RunMetrics trace={trace} />}
             {tab === "Execution" && (
               <>
-                <ExecutionInspector flow={trace.flow} />
+                <ExecutionInspector flow={trace.flow} exchange={exchange} />
                 {trace.agent && (
                   <ExecutionInspector flow={trace.flow} agent={trace.agent} />
                 )}

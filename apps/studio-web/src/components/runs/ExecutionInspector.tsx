@@ -1,4 +1,5 @@
 import { lazy, Suspense, useMemo } from "react";
+import type { Exchange } from "./Exchange";
 import type { AgentLoop, ExecutionFlow, Visit } from "../../execution";
 import { executionPath } from "../../execution";
 import { title } from "../../triggeredWorkflows";
@@ -44,7 +45,21 @@ function Loop({ loop }: { loop: AgentLoop }) {
   );
 }
 
-export function VisitDetails({ visits }: { visits: Visit[] }) {
+type Messages = ReturnType<typeof executionPath>["messages"];
+
+function AttemptValues({ input, output }: ReturnType<Messages>) {
+  const value = (text?: string) => text == null
+    ? <small>Unavailable · not recorded or withheld</small>
+    : text === "" ? <small>Empty text</small> : text;
+  return (
+    <dl className="attempt-values">
+      <dt>Input</dt><dd>{value(input)}</dd>
+      <dt>Output</dt><dd>{value(output)}</dd>
+    </dl>
+  );
+}
+
+export function VisitDetails({ visits, messages }: { visits: Visit[]; messages: Messages }) {
   return visits.map(v => (
     <section key={v.order} className="visit">
       <strong>#{v.order + 1} · {words(v.status)}</strong>
@@ -56,6 +71,7 @@ export function VisitDetails({ visits }: { visits: Visit[] }) {
           <p>Attempt {a.number} · {words(a.outcome)}
             {a.end != null && " · " + Math.max(0, a.end - a.start) + " ms"}</p>
           <small>{new Date(a.start).toLocaleString()}</small>
+          <AttemptValues {...messages(v, a)} />
           {a.loops.map((loop, i) => <Loop loop={loop} key={i} />)}
         </div>
       ))}
@@ -74,13 +90,14 @@ export function BoundaryTime({ value, fallback }: { value?: number | null; fallb
   </time>;
 }
 
-export function ExecutionInspector({ flow, agent, trigger, test = false }: {
+export function ExecutionInspector({ flow, exchange, agent, trigger, test = false }: {
   flow?: ExecutionFlow;
+  exchange?: Exchange | null;
   agent?: string;
   trigger?: NonNullable<import("../workflows/WorkflowView").Topology["entries"]>[number];
   test?: boolean;
 }) {
-  const inspection = useMemo(() => flow && executionPath(flow), [flow]);
+  const inspection = useMemo(() => flow && executionPath(flow, exchange), [flow, exchange]);
   const graph = useMemo(() => {
     if (!flow?.graph) return;
     // Trigger names come from the selected binding, never a sibling route.
@@ -130,7 +147,7 @@ export function ExecutionInspector({ flow, agent, trigger, test = false }: {
       ) : (
         <>
           <p>The saved plan is unavailable. Showing recorded visits only.</p>
-          {flow.visits.map(v => <div key={v.order}><h4>{title(v.node)}</h4><VisitDetails visits={[v]} /></div>)}
+          {flow.visits.map(v => <div key={v.order}><h4>{title(v.node)}</h4><VisitDetails visits={[v]} messages={inspection.messages} /></div>)}
         </>
       )}
     </section>

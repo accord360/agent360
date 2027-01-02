@@ -1309,9 +1309,8 @@ impl<S: RunStore> StepHost for Application<'_, S> {
             | ComponentCall::ConnectedApp { .. }
             | ComponentCall::Mcp { .. } => telemetry::TOOL,
             ComponentCall::Workflow { .. } | ComponentCall::FanOut { .. } => telemetry::SUBWORKFLOW,
-            ComponentCall::Delivery { .. } | ComponentCall::NotificationBatch { .. } => {
-                telemetry::TOOL
-            }
+            ComponentCall::Delivery { .. } => telemetry::DELIVERY,
+            ComponentCall::NotificationBatch { .. } => telemetry::SUBWORKFLOW,
             ComponentCall::Model { .. } => telemetry::MODEL,
             ComponentCall::Delegate { .. } => telemetry::DELEGATION,
             ComponentCall::Remember { .. } => telemetry::MEMORY,
@@ -1321,6 +1320,22 @@ impl<S: RunStore> StepHost for Application<'_, S> {
             .as_ref()
             .map(|c| telemetry::Operation::continue_from(operation, c))
             .unwrap_or_else(|| telemetry::Operation::start(operation));
+        let run = &context.run_id;
+        match target {
+            ComponentCall::Agent { key }
+            | ComponentCall::Tool { key }
+            | ComponentCall::Workflow { key } => signal.identify(run, &[key]),
+            ComponentCall::ConnectedApp { app, operation } => {
+                signal.identify(run, &["app", app, operation])
+            }
+            ComponentCall::Mcp { server, tool } => signal.identify(run, &["mcp", server, tool]),
+            ComponentCall::Model { provider, model } => signal.identify(run, &[provider, model]),
+            ComponentCall::NotificationBatch { sink } => signal.identify(run, &["notify", sink]),
+            ComponentCall::Delivery { sink } => signal.identify(run, &[sink]),
+            ComponentCall::Delegate { target, .. } => signal.identify(run, &[target]),
+            ComponentCall::FanOut { workflow, .. } => signal.identify(run, &[workflow]),
+            ComponentCall::Remember { agent } => signal.identify(run, &[agent]),
+        }
         let _context = signal.enter_context();
         let mut execution_context = context.clone();
         execution_context.trace = Some(signal.context());

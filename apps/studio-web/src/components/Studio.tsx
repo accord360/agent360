@@ -567,14 +567,14 @@ function useWorkspace() {
       },
     });
   }
-  function runView(id?: string, view = "Timeline", replace = false) {
+  function runView(id?: string, view = "Timeline", replace = false, span?:string) {
     const name = runViewKey(view.toLowerCase());
     if (id)
       void go({
         to: "/runs/$runId",
         params: { runId: id },
         search: {
-          view: name === "timeline" ? undefined : name,
+          view: name === "timeline" ? undefined : name,span,
         },
         replace,
       });
@@ -836,7 +836,7 @@ function useWorkspace() {
       catalog,
     },
     dashboard: { app, components, rights, refreshId, error, navigate, page },
-    runs: { rights, initialRun, traceTab, runView, setTraceTitle },
+    runs: { rights, initialRun, traceTab, runView, setTraceTitle,span:query.span },
   };
 }
 type Workspace = Exclude<ReturnType<typeof useWorkspace>, React.ReactElement>;
@@ -873,7 +873,7 @@ export function DashboardPage() {
 }
 export function RunsPage() {
   const { app, search: initialFilter } = useSession().editor;
-  const { rights, initialRun, traceTab, runView, setTraceTitle } =
+  const { rights, initialRun, traceTab, runView, setTraceTitle,span } =
     useSession().runs;
   if (!rights.traces) return <p role="alert">Trace access is required.</p>;
   if (initialRun?.startsWith("test-"))
@@ -885,7 +885,8 @@ export function RunsPage() {
       initialRun={initialRun}
       initialFilter={initialFilter}
       tab={traceTab}
-      visit={runView}
+      initialSpan={span}
+      visit={(id,view,focus)=>runView(id,view,false,focus)}
       describe={setTraceTitle}
     />
   );

@@ -26,10 +26,38 @@ export type Run = {
   release: string;
   parent?: string;
 };
-type Span = {
-  workspace?: { lease: string; operation: string; consumer: string; adapter:string; bytes:number; cleanup:string } | null;
+export type Activity = {
+  target?: string;
+  turn?: number;
+  attempt?: number;
+  call?: number;
+  tool?: string;
+  question_ref?: string;
+  reply_ref?: string;
+};
+export type Span = {
+  key_step?: boolean;
+  key_step_source?: "legacy" | "recorded";
+  attributes?: Record<string, string | number | boolean>;
+  resource?: Record<string, string | number | boolean>;
+  withheld?: { span?: number; events?: number; resource?: number };
+  activity?: Activity;
+  trigger?: string;
+  run_id?: string;
+  execution_id?: string;
+  events?: { name: string; time_us?: number; reason?: string }[];
+  count?: number;
+  link?: { trace_id: string; span_id: string };
+  workspace?: {
+    lease: string;
+    operation: string;
+    consumer: string;
+    adapter: string;
+    bytes: number;
+    cleanup: string;
+  } | null;
   reason?: string;
-  context: { span_id: string };
+  context: { span_id: string; trace_id?: string; sampled?: boolean };
   parent_span_id: string | null;
   operation: string;
   outcome: string;
@@ -144,6 +172,11 @@ export type Trace = Run & {
     { version: string; references: string[]; effect: string }
   >;
   logs?: Array<{
+    activity?: Activity;
+    message?: string;
+    severity?: string;
+    trigger?: string;
+    duration_seconds?: number;
     time_ms?: number;
     time?: string;
     reason?: string;
@@ -167,10 +200,18 @@ export type Trace = Run & {
 export function listRuns(base = 0) {
   return api<{ runs: Run[]; next?: number }>({ action: "runs", base });
 }
-export function componentRuns(key: string, workflow: string, base: number,
-  filters: { status: string; id: string; since?: number }) {
+export function componentRuns(
+  key: string,
+  workflow: string,
+  base: number,
+  filters: { status: string; id: string; since?: number },
+) {
   return api<{ runs: Run[]; next: number | null }>({
-    action: "runs", key, id: workflow, base, config: filters,
+    action: "runs",
+    key,
+    id: workflow,
+    base,
+    config: filters,
   });
 }
 export function inspectRun(id: string) {
@@ -181,6 +222,7 @@ export function runEvents(id: string, base: number) {
 }
 
 export type RunSearch = {
+  related_to?: string;
   query: string;
   conversation: string;
   status: string;
@@ -197,5 +239,33 @@ export function searchRuns({ hours, ...filters }: RunSearch) {
       ...filters,
       ...(hours ? { since: Date.now() - hours * 3600000 } : {}),
     },
+  });
+}
+
+export type RunStats = {
+  count: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  timed: number;
+  p50: number | null;
+  p95: number | null;
+  p99: number | null;
+};
+export type Overview = {
+  start: number;
+  end: number;
+  untimed: number;
+  stats: RunStats;
+  buckets: RunStats[];
+  recent: Run[];
+  failures: Run[];
+  metrics: import("./metrics").HarnessMetrics;
+  diagnostics_partial: boolean;
+};
+export function overview(hours: number, latest: boolean) {
+  return api<Overview>({
+    action: "search-runs",
+    config: { dashboard: { hours, latest } },
   });
 }
