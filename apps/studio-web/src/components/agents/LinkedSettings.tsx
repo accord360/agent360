@@ -63,6 +63,7 @@ export function LinkedSettings({
   const key = "studio/settings/" + detail.component.id;
   const profiles = detail.profiles?.eligible ?? [];
   const selected = profiles.find((p) => p.key === model);
+  const ceiling = detail.reviewed?.active?.effective_limit ?? detail.reviewed?.effective_limit;
   const min = initial.limits?.minimum ?? 1;
   const max = initial.limits?.maximum;
   const valid =
@@ -182,6 +183,8 @@ export function LinkedSettings({
                 />
                 <small>
                   Source range {min}–{max}. Provider limits still apply.
+                  {ceiling != null && <> Running environment ceiling: {ceiling} calls.
+                    Changing the source maximum cannot raise this ceiling.</>}
                 </small>
               </label>
             )}

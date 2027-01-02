@@ -29,7 +29,20 @@ test("tool assignments require the same generation, authorized pair and visible 
     name: "echo",
     enabled: false,
   });
-  expect(() => assignment(agent, key, { ...binding, generation: 3 })).toThrow();
+  expect(
+    assignment(agent, key, { ...binding, tool_description: " Echo input " })
+      .description,
+  ).toBe("Echo input");
+  expect(
+    assignment(agent, key, { ...binding, tool_description: null }).description,
+  ).toBeUndefined();
+  expect(() =>
+    assignment(agent, key, {
+      ...binding,
+      tool_description: "Hidden",
+      generation: 3,
+    }),
+  ).toThrow();
   expect(() =>
     assignment(agent, key, {
       ...binding,

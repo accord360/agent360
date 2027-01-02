@@ -108,3 +108,38 @@ export async function checkPlayground(page, { allowInference = false } = {}) {
     assert.deepEqual(blocked, []);
   }
 }
+
+// Also usable with the offline agent interface fixture.
+export async function checkAgentDestinations(page, denied = false) {
+  const nav = page.getByRole("navigation", {name:"Agent destinations"});
+  await nav.waitFor();
+  if (denied) {
+    await page.getByText(/Private chat requires/).waitFor();
+    assert.equal(await page.locator(".pg textarea").count(),0);
+    return;
+  }
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator(".pg textarea").waitFor();
+    assert.equal(await page.locator(".pg h2").count(),1);
+    const picker=nav.locator("select");
+    if (width===320) {
+      await picker.focus();
+      await picker.press("t");
+      await picker.press("e");
+      await picker.press("Enter");
+    } else {
+      const tests=nav.getByRole("button",{name:"Tests",exact:true});
+      await tests.focus();
+      await tests.press("Enter");
+    }
+    await page.locator(".test-library").waitFor();
+    await page.goBack();
+    if (width===320 && new URL(page.url()).searchParams.get("tab")==="runs") await page.goBack();
+    await page.locator(".pg textarea").waitFor();
+    await page.reload();
+    await page.locator(".pg textarea").waitFor();
+    assert.equal(await picker.inputValue(),"Playground");
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
+}

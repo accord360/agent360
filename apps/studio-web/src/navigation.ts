@@ -34,6 +34,7 @@ export type StudioSearch = {
   side?: string;
   step?: string;
   tab?: string;
+  review?: "files" | "tools" | "surfaces" | "versions";
   span?: string;
   view?: keyof typeof runViews | "operations";
 };
@@ -58,6 +59,12 @@ export function studioSearch(input: Record<string, unknown>): StudioSearch {
   ] as const) {
     const value = input[key];
     if (typeof value === "string" && value) out[key] = value;
+  }
+  if (out.component?.startsWith("agent/")) {
+    if (out.tab === "source") delete out.tab;
+    else if (!out.tab && (input.review === "files" || input.review === "tools" ||
+      input.review === "surfaces" || input.review === "versions"))
+      out.review = input.review;
   }
   if (out.tab === "chat" && out.component?.startsWith("agent/")) {
     out.tab = "playground";
@@ -90,7 +97,7 @@ export function detailTabs(
   else tabs.push("Test");
   if (kind === "route") return tabs;
   tabs.push("Versions", "References");
-  if (options.source) tabs.push("Source");
+  if (kind !== "agent" && options.source) tabs.push("Source");
   return tabs;
 }
 

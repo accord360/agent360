@@ -2912,6 +2912,44 @@ async fn studio_history_and_search_are_authorized_without_recorded_spans() {
         assert!(!report.to_string().contains("private customer question"));
     }
     let tid = data["trace_id"].as_str().unwrap();
+    // The implicit reply fixture has no recorded surface. Only the second invocation is Web.
+    app.run_workflow(
+        "sales-flow",
+        "recorded-web",
+        json!("example"),
+        Invocation {
+            caller: caller.id().into(),
+            reply_surface: Some("web".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let filtered = format!("?trace_id={tid}&agent=sales&source=Web&limit=1");
+    assert_eq!(
+        request(filtered.clone(), "fixture", 0, true)
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    for (token, source, offset, expected) in [
+        ("fixture", "Web", 0, 1),
+        ("fixture", "Web", 1, 0),
+        ("fixture", "Slack", 0, 0),
+        ("other", "Web", 0, 0),
+    ] {
+        let path = format!("?agent=sales&source={source}&limit=1&offset={offset}");
+        let response = request(path, token, 0, false).await.unwrap();
+        assert_eq!(response.status(), 200);
+        let page: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(page["applied_source"], source);
+        if expected == 1 {
+            assert_eq!(page["runs"][0]["id"], "recorded-web");
+        }
+        assert_eq!(page["runs"].as_array().unwrap().len(), expected);
+    }
     for (token, count) in [("fixture", 1), ("other", 0)] {
         let page = request(format!("?trace_id={tid}&agent=sales"), token, 0, false)
             .await
@@ -2919,6 +2957,10 @@ async fn studio_history_and_search_are_authorized_without_recorded_spans() {
         let parsed: Value =
             serde_json::from_slice(&to_bytes(page.into_body(), usize::MAX).await.unwrap()).unwrap();
         assert_eq!(parsed["runs"].as_array().unwrap().len(), count);
+        assert!(parsed.get("applied_source").is_none());
+        if count == 1 {
+            assert!(parsed["runs"][0]["source"].is_null());
+        }
     }
     let last = result.run.events.last().unwrap().sequence;
     for cursor in [0, last] {

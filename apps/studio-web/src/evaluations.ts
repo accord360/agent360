@@ -25,7 +25,7 @@ export type Case = {
   input: string;
   evalId: string;
 };
-export type Report = { output?: unknown; failed?: boolean; flow?: ExecutionFlow };
+export type Report = { tested_generation?: number; output?: unknown; failed?: boolean; flow?: ExecutionFlow };
 export const builtIn: Evaluation = {
   id: "present", name: rules.present, rule: "present", expected: "",
 };

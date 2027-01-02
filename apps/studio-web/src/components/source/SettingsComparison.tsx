@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Config, type Detail } from "../../api";
 import type { Trace } from "../../api/runs";
 import "./SettingsComparison.css";
+import { compareFields } from "../../comparison";
 
 const show = (v: unknown) =>
   v === undefined ? "—" : typeof v === "string" ? v : JSON.stringify(v);
@@ -19,14 +20,51 @@ export function SettingsComparison({
   if (!view) return null;
   const { active, candidate } = view;
   const effective = active?.effective_limit ?? view.effective_limit;
+  const running = active?.config ?? detail.component.config;
+  const source = detail.default;
+  const proposed = candidate?.unavailable
+    ? undefined
+    : candidate?.removed
+      ? {}
+      : candidate?.config;
+  const stages = { source, checkout, draft, proposed };
   const fields = Array.from(
-    new Set([
-      ...Object.keys(detail.component.config),
-      ...Object.keys(candidate?.config ?? {}),
-      ...Object.keys(checkout ?? {}),
-      ...Object.keys(draft ?? {}),
-    ]),
+    new Set(
+      [running, ...Object.values(stages)].flatMap((stage) =>
+        Object.keys(stage ?? {}),
+      ),
+    ),
   );
+  const differences = new Map(
+    Object.entries(stages).map(([name, stage]) => {
+      const complete = name === "source" || name === "proposed";
+      const rows = stage
+        ? compareFields({ current: running }, { current: stage }, complete)
+        : [];
+      return [name, new Map(rows.map((row) => [row.field, row.change]))];
+    }),
+  );
+  const runningLabel = active ? "Running · Active" : "Running locally";
+  const stageLabels = {
+    source: "Build source",
+    proposed: candidate?.commit
+      ? "Candidate · " + candidate.commit.slice(0, 10)
+      : "Candidate",
+    draft: "Draft",
+    checkout: "Checkout",
+  };
+  function cell(name: keyof typeof stages, field: string, fallback: string) {
+    const stage = stages[name];
+    const change = differences.get(name)?.get(field);
+    return (
+      <td data-stage={stageLabels[name]}>
+        {stage ? show(stage[field]) : fallback}
+        {change && (
+          <strong className="stage-change">{change} vs running</strong>
+        )}
+      </td>
+    );
+  }
   if (!fields.length) return null;
   const column = (label: string, commit?: string) => (
     <th scope="col">
@@ -37,6 +75,10 @@ export function SettingsComparison({
   return (
     <section className="settings-stages" aria-label="Git settings comparison">
       <h3>Settings by stage</h3>
+      <p>
+        Build source shows the settings supplied with the build. Compare the
+        proposed candidate with what runs in this environment.
+      </p>
       {view.drift && (
         <p role="alert">
           {view.status === "verified"
@@ -47,15 +89,24 @@ export function SettingsComparison({
       {view.status === "read-only" && (
         <p>Read-only discovery. This store cannot retain verified releases.</p>
       )}
-      <div className="settings-table">
+      {candidate?.removed && !candidate.unavailable && (
+        <p>The candidate removes this component.</p>
+      )}
+      <div
+        className="settings-table"
+        role="region"
+        aria-label="Stage values"
+        tabIndex={0}
+      >
         <table>
           <thead>
             <tr>
               <th scope="col">Setting</th>
               {draft !== undefined && column("Draft")}
-              {column(checkout === undefined ? "Build source" : "Checkout")}
+              {checkout !== undefined && column("Checkout")}
+              {column("Build source")}
               {column("Candidate", candidate?.commit)}
-              {column(active ? "Active" : "Running locally", active?.commit)}
+              {column(runningLabel, active?.commit)}
             </tr>
           </thead>
           <tbody>
@@ -70,28 +121,33 @@ export function SettingsComparison({
                     </small>
                   )}
                 </th>
-                {draft !== undefined && (
-                  <td>{draft === null ? "No draft" : show(draft[field])}</td>
+                {draft !== undefined && cell("draft", field, "No draft")}
+                {checkout !== undefined &&
+                  cell("checkout", field, "SDK default")}
+                {cell("source", field, "Unavailable")}
+                {cell(
+                  "proposed",
+                  field,
+                  candidate === null ? "None selected" : "Unavailable",
                 )}
-                <td>
-                  {checkout === null
-                    ? "SDK default"
-                    : show((checkout ?? detail.default)?.[field])}
-                </td>
-                <td>
-                  {!candidate
-                    ? "None selected"
-                    : candidate.unavailable
-                      ? "Unavailable"
-                      : candidate.removed
-                        ? "Removed"
-                        : show(candidate.config?.[field])}
-                </td>
-                <td>
-                  {show((active?.config ?? detail.component.config)[field])}
-                  {field === "max_model_calls" && effective != null && (
+                <td
+                  data-stage={
+                    active?.commit
+                      ? "Running · " + active.commit.slice(0, 10)
+                      : runningLabel
+                  }
+                >
+                  {show(running[field])}
+                  {field === "max_model_calls" && running[field] != null && (
                     <small>
-                      Effective limit {effective} · environment ceiling
+                      Configured maximum
+                      {effective != null && (
+                        <>
+                          {" "}
+                          · Effective limit {effective} · environment ceiling.
+                          Saving this value again won’t raise the ceiling.
+                        </>
+                      )}
                     </small>
                   )}
                 </td>

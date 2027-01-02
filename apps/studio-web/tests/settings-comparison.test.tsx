@@ -34,7 +34,9 @@ test("checkout, draft and candidate never replace running or pinned settings", (
   expect(page).toContain("Checkout");
   expect(page).toContain("Effective limit 3");
   expect(page).toContain("bbbbbbbbbb");
-  expect(page).toMatch(/<td>6<\/td><td>5<\/td><td>8<\/td><td>4/);
+  expect(page).toMatch(
+    /<td[^>]*>6.*<td[^>]*>5.*<td[^>]*>4.*<td[^>]*>8.*<td[^>]*>4/s,
+  );
   const old = render(
     <PinnedSettings
       settings={{
@@ -75,4 +77,43 @@ test("restricted, missing and invalid candidates stay distinct", () => {
     expect(result).toContain("SDK default");
     expect(result).toContain("Database settings differ");
   }
+});
+
+import { compareFields } from "../src/comparison";
+test("identity, structural equality and partial coverage", () => {
+  const a = { a: { x: null, y: { a: 1, b: 2 } }, b: { x: 1 } };
+  const b = { a: { y: { b: 2, a: 1 } }, b: { x: null, z: 2 } };
+  expect(compareFields(a, b).map((r) => r.change)).toEqual([
+    "Removed",
+    "",
+    "Changed",
+    "Added",
+  ]);
+  expect(compareFields(a, b, false).map((r) => r.change)).toEqual([
+    "",
+    "Changed",
+  ]);
+});
+test("GTM running ceiling is distinct from a higher candidate", () => {
+  const view = (active: number, effective_limit?: number) =>
+    render(
+      <SettingsComparison
+        detail={{
+          ...detail,
+          reviewed: {
+            status: "verified",
+            active: { config: config(active), effective_limit },
+            candidate: { config: config(8) },
+          },
+        }}
+      />,
+    );
+  expect(view(8, 4)).toContain(
+    "8<small>Configured maximum · Effective limit 4",
+  );
+  expect(view(8, 4)).not.toContain("Running locally");
+  expect(view(4)).toContain("8<strong");
+  expect(view(4)).toContain("Changed vs running");
+  expect(view(4)).not.toContain("ceiling");
+  expect(view(8)).not.toContain("ceiling");
 });

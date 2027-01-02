@@ -123,7 +123,7 @@ function Contract({ entry }: { entry: Entry }) {
 }
 export function Composition() {
   const {
-    editor: { app, rights, selected, visitTab },
+    editor: { app, rights, selected, visitTab, visitSource },
     dashboard: { refreshId },
   } = useSession();
   const scope = JSON.stringify([app, rights, selected, refreshId]);
@@ -185,7 +185,7 @@ export function Composition() {
         )}
         {rights.edit &&
           (rights.source_sync || rights.checkout?.paths[selected]) && (
-            <Button variant="outline" onClick={() => visitTab("Source")}>
+            <Button variant="outline" onClick={visitSource}>
               Review shared source
             </Button>
           )}
@@ -262,7 +262,7 @@ function Choices({
   used: Use[];
   close: () => void;
 }) {
-  const { rights, visitTab } = useSession().editor;
+  const { rights, visitSource } = useSession().editor;
   const [q, search] = useState("");
   const [key, select] = useState("");
   const { data, state } = useRead(() => definitions<Entry>(), owner);
@@ -288,7 +288,7 @@ function Choices({
               rights.source_sync || rights.checkout?.paths[owner]
                 ? () => {
                     close();
-                    visitTab("Source");
+                    visitSource();
                   }
                 : undefined
             }

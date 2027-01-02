@@ -235,7 +235,7 @@ fn runs(i: &Input) -> Result<String> {
                 i.id.as_deref().filter(|s| !s.is_empty()).ok_or(INVALID)?,
             );
         }
-        for field in ["id", "status"] {
+        for field in ["id", "status", "source"] {
             if let Some(v) = i.config[field].as_str().filter(|v| !v.is_empty()) {
                 q.append_pair(field, v.trim());
             }
@@ -702,4 +702,21 @@ pub(super) async fn execute(app: &App, h: &HeaderMap, action: &str, i: Input) ->
     };
     require(s.active())?;
     Ok(Json(result).into_response())
+}
+
+#[test]
+fn agent_run_source_is_optional_and_encoded() {
+    let mut input = Input {
+        key: Some("agent/a".into()),
+        base: Some(15),
+        config: json!({"status":"Failed"}),
+        ..Input::default()
+    };
+    let path = runs(&input).unwrap();
+    assert_eq!(path, "runs?offset=15&limit=15&agent=a&status=Failed");
+    input.config["source"] = json!("Web&agent=b");
+    assert_eq!(
+        runs(&input).unwrap(),
+        format!("{path}&source=Web%26agent%3Db")
+    );
 }

@@ -21,6 +21,8 @@ export function runQuery({ key, id, config, base = 0 }: Command) {
       if (!id) throw Error("Missing destination workflow.");
       params.set("workflow", id);
     }
+    if (scope[1] === "agent" && typeof config?.source === "string" && config.source.trim())
+      params.set("source", config.source.trim());
     if (typeof config?.status === "string" && statuses.includes(config.status))
       params.set("status", config.status);
     if (typeof config?.id === "string" && config.id.trim())

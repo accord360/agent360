@@ -11,17 +11,15 @@ import {
 import {
   ArrowLeft,
   ChevronRight,
-  FileText,
   GitCompare,
   Plus,
-  Radio,
-  Wrench,
 } from "lucide-react";
 import { Link,useSearch } from "@tanstack/react-router";
 import { AuthoringContext,RetiredWorkflow } from "./composition/AuthoringContext";
 import { api } from "../api";
 import { detailTabs, sections } from "../navigation";
 import { title as surfaceTitle } from "../triggeredWorkflows";
+import { AgentAccess, AgentNavigation } from "./agents/AgentNavigation";
 import { Playground } from "./agents/Playground";
 
 import { WorkspaceAccess } from "./composition/WorkspaceAccess";
@@ -108,23 +106,10 @@ export function CatalogPage() {
     binding,
     displayName,
     visitTab,
+    visitSource,
     catalog,
   } = useSession().editor;
   if(!selected&&query.component&&rights.full_catalog&&app.sources?.replacements?.[query.component])return <RetiredWorkflow app={app} rights={rights} requested={query.component}/>;
-  if (tab === "Playground" && c?.kind === "agent")
-    return (
-      <Playground
-        key={JSON.stringify([
-          app.workspace,
-          app.server,
-          app.application,
-          rights.viewer,
-          c.id,
-        ])}
-        agent={c.id}
-        name={displayName}
-      />
-    );
   const linkedSettings = c?.kind === "agent" && rights.linked && selected
     ? rights.checkout?.agentSettings?.[selected]
     : undefined;
@@ -158,6 +143,44 @@ export function CatalogPage() {
   const linkedSource = sourceKeys.some(
     (k) => rights.checkout?.paths[k]?.length,
   );
+  const developerKeys = sourceKeys.filter(
+    (key) => key !== promptKey && rights.checkout?.paths[key]?.length,
+  );
+  const relatedPrefix: Record<string, string> = {
+    tools: "agent-tool/",
+    surfaces: "binding/",
+    versions: "restore/",
+  };
+  const prefix = relatedPrefix[tab.toLowerCase()];
+  const reviewMapped = tab === "Instructions" ? mappedPrompt
+    : tab === "Settings" ? developerKeys.length > 0
+    : !!prefix && developerKeys.some((key) => key.startsWith(prefix));
+  const preferred = query.review && relatedPrefix[query.review];
+  const reviewKeys = preferred
+    ? developerKeys.filter((key) => key.startsWith(preferred))
+    : developerKeys;
+  const sync = !rights.linked && rights.source_sync;
+  const reviewing = c?.kind === "agent" && tab === "Settings" && !!query.review &&
+    (rights.linked ? reviewKeys.length > 0 : sync);
+  const showSettings = tab === "Settings" && !reviewing;
+  const agentNav = c?.kind === "agent" && <AgentNavigation active={tab} visit={visitTab}
+    tabs={detailTabs("agent", { instructions: !!prompt,
+      playground: tab === "Playground" || (c.config.internal !== true && rights.execute) })} />;
+  if (tab === "Playground" && c?.kind === "agent")
+    return (
+      <div className="agent-chat agent-view">{agentNav}
+      <Playground
+        key={JSON.stringify([
+          app.workspace,
+          app.server,
+          app.application,
+          rights.viewer,
+          c.id,
+        ])}
+        agent={c.id}
+        name={displayName}
+      /></div>
+    );
   return (
     <div className="workbench">
       {!selected && library && (
@@ -287,7 +310,7 @@ export function CatalogPage() {
             select={(key) => navigate(category(key), key, search)}
           />
         ) : c && detail ? (
-          <section className="panel editor">
+          <section className={c.kind === "agent" ? "panel editor agent-view" : "panel editor"}>
             <header className="component-header">
               <KindIcon kind={binding ? "route" : c.kind} />
               <div>
@@ -326,10 +349,8 @@ export function CatalogPage() {
                 </span>
               )}
             </header>
-            <nav className="tabs detail-tabs" aria-label="Component details">
+            {agentNav || (<nav className="tabs detail-tabs" aria-label="Component details">
               {detailTabs(binding ? "route" : c.kind, {
-                instructions: !!prompt,
-                playground: c.config.internal !== true && rights.execute,
                 source: rights.source_sync || linkedSource,
               }).map((t) => (
                 <RegistryButton
@@ -341,31 +362,23 @@ export function CatalogPage() {
                   {t === "References" ? "Where used" : t}
                 </RegistryButton>
               ))}
-            </nav>
-            {c.kind === "agent" && tab === "Settings" && (
-              <div className="agent-setup" role="group" aria-label="Configure agent">
-                {prompt && (
-                  <Button variant="ghost" onClick={() => visitTab("Instructions")}>
-                    <FileText size={17} />
-                    <span>Instructions<small>{prompt.component.config.text ? "View system prompt" : "Set up instructions"}</small></span>
-                    <ChevronRight size={15} />
-                  </Button>
-                )}
-                <Button variant="ghost" onClick={() => visitTab("Tools")}>
-                  <Wrench size={17} />
-                  <span>Tools<small>{toolCount} {toolCount === 1 ? "assignment" : "assignments"}</small></span>
-                  <ChevronRight size={15} />
-                </Button>
-                <Button variant="ghost" onClick={() => visitTab("Surfaces")}>
-                  <Radio size={17} />
-                  <span>Surfaces<small>{c.config.internal ? "Internal only" :
-                    enabledSurfaces?.join(", ") || "No active surfaces"}</small></span>
-                  <ChevronRight size={15} />
-                </Button>
-              </div>
+            </nav>)}
+            {c.kind === "agent" && !reviewing && (
+              <AgentAccess tab={tab} rights={rights} mapped={reviewMapped} review={visitSource}
+                rust={rights.checkout?.paths[selected]?.some((path) => path.endsWith(".rs"))} />
+            )}
+            {c.kind === "agent" && showSettings && sync && (
+              <RegistryButton variant="outline" onClick={visitSource}>
+                Review developer files
+              </RegistryButton>
+            )}
+            {c.kind === "agent" && showSettings && (
+              <p className="agent-note">{toolCount} tool {toolCount === 1 ? "assignment" : "assignments"} · {
+                c.config.internal ? "Internal only" : enabledSurfaces?.join(", ") ||
+                  (enabledSurfaces ? "No active surfaces" : "Surface status unavailable")}</p>
             )}
 
-            {rights.linked &&
+            {!reviewing && rights.linked &&
               rights.checkout?.writers &&
               ["Tools", "Surfaces", "Settings", "Versions"].includes(tab) && (
                 <div className="git-actions">
@@ -410,7 +423,7 @@ export function CatalogPage() {
             {tab !== "Tests" && tab !== "Runs" && !(c.kind === "agent" && tab === "Settings") && (
               <AuthoringContext selected={selected} detail={detail} items={components} app={app} rights={rights} tab={tab}/>
             )}
-            {tab === "Settings" && c.kind === "agent" && rights.linked && (
+            {showSettings && c.kind === "agent" && rights.linked && (
               linkedSettings && rights.checkout ? (
                 <LinkedSettings
                   key={selected + rights.checkout.identity}
@@ -425,7 +438,7 @@ export function CatalogPage() {
                 />
               ) : <p role="status">{settingsReason(rights.checkout)}</p>
             )}
-            {tab === "Settings" && detail.reviewed && (
+            {showSettings && detail.reviewed && (
               <SettingsComparison detail={detail} />
             )}
             {((c.kind === "agent" && tab === "Tools") ||
@@ -439,7 +452,7 @@ export function CatalogPage() {
             )}
             {c.kind === "agent" && tab === "Tools" && (
               <AgentTools
-                key={selected + ":" + detail.generation}
+                key={inspectionKey}
                 detail={detail}
                 rights={rights}
                 blocked={unsaved || busy}
@@ -453,7 +466,7 @@ export function CatalogPage() {
             {c.kind === "agent" && tab === "Surfaces" && (
               <AgentSurfaces
                 sources={app.sources}
-                key={selected + ":" + detail.generation}
+                key={inspectionKey}
                 detail={detail}
                 rights={rights}
                 blocked={unsaved || busy}
@@ -475,12 +488,12 @@ export function CatalogPage() {
             )}
             {tab === "Runs" && (rights.traces ?
               <ComponentRuns key={inspectionKey} detail={detail} scope={selected} /> :
-              <p role="status">Trace access is required to view runs.</p>
+              <p role="status">Ask an administrator for trace access to view runs.</p>
             )}
             {tab === "Tests" && (rights.execute && rights.viewer ?
               <AutomatedTests key={inspectionKey} scope={scope} selected={selected}
                 detail={detail} rights={rights} /> :
-              <p role="status">A signed-in viewer with execute access is required to run tests.</p>
+              <p role="status">{rights.viewer ? "Ask an administrator for execute access to run tests." : "Sign in to run tests."}</p>
             )}
             {tab === "Test" && (
               <ComponentTest
@@ -532,7 +545,7 @@ export function CatalogPage() {
               )}
             {!(binding || c.kind === "workflow" || c.kind === "tool") &&
               c.kind !== "trigger" &&
-              ((tab === "Settings" && !linkedSettings) || (editingPrompt && !mappedPrompt)) &&
+              ((showSettings && !linkedSettings) || (editingPrompt && !mappedPrompt)) &&
               editor && (
                 <>
                   {!editingPrompt && c.kind === "agent" && (
@@ -547,7 +560,7 @@ export function CatalogPage() {
                   )}
                   {!editingPrompt && c.kind === "agent" && detail.model && (
                     <AgentModel
-                      key={selected + ":" + detail.generation}
+                      key={inspectionKey}
                       model={model}
                       select={setModel}
                       detail={detail}
@@ -653,7 +666,7 @@ export function CatalogPage() {
                           {k === "name"
                             ? "Display name"
                             : k === "max_model_calls"
-                              ? "Max model calls"
+                              ? "Max model calls (configured)"
                               : k.replaceAll("_", " ")}
                           {!editable || !field ? (
                             <pre>{display(v)}</pre>
@@ -841,7 +854,7 @@ export function CatalogPage() {
                   )}
                 </>
               )}
-            {tab === "Settings" && c.kind === "agent" && (
+            {showSettings && c.kind === "agent" && (
               <>
                 <AuthoringContext selected={selected} detail={detail} items={components} app={app} rights={rights} tab={tab}/>
                 <WorkspaceAccess app={app} rights={rights} selected={selected} hideEmpty />
@@ -849,7 +862,7 @@ export function CatalogPage() {
             )}
             {tab === "Versions" && c.kind === "agent" && (
               <AgentVersions
-                key={selected + ":" + detail.generation}
+                key={inspectionKey}
                 agent={c.id}
                 base={detail.generation}
                 blocked={unsaved || busy}
@@ -887,17 +900,26 @@ export function CatalogPage() {
                 refresh={refresh}
               />
             )}
-            {tab === "Source" && rights.checkout && (
+            {reviewing && (
+              <>
+                <RegistryButton variant="outline" onClick={() => visitTab("Settings")}>
+                  Back to agent settings
+                </RegistryButton>
+                <h3>Developer review</h3>
+                <Repository rights={rights} app={app} selected={reviewKeys[0]} />
+              </>
+            )}
+            {(tab === "Source" || reviewing) && rights.checkout && (
               <SourcePicker
-                key={selected}
-                keys={sourceKeys}
+                key={selected + (query.review ?? "")}
+                keys={reviewing ? reviewKeys : sourceKeys}
                 context={rights.checkout}
                 effective={String(prompt?.component.config.text ?? "")}
                 dirty={setSourceDirty}
                 refresh={refresh}
               />
             )}
-            {tab === "Source" && rights.source_sync && (
+            {((tab === "Source" && rights.source_sync) || (reviewing && sync)) && (
               <Source
                 key={selected + detail.generation}
                 component={selected}
