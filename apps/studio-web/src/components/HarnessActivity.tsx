@@ -3,7 +3,7 @@ import { Card, CardHeader, CardBody, Button } from "@accord360/ui";
 import { getHarnessMetrics, type HarnessMetrics } from "../api/metrics";
 import "./HarnessActivity.css";
 
-export function MetricsTable({ data }: { data: HarnessMetrics }) {
+export function MetricsTable({ data, historical = false }: { data: HarnessMetrics; historical?: boolean }) {
   if (data.status === "disabled")
     return <p>VictoriaMetrics is not configured for this harness.</p>;
   if (data.status !== "ok")
@@ -31,7 +31,7 @@ export function MetricsTable({ data }: { data: HarnessMetrics }) {
   return (
     <>
       <p>
-        VictoriaMetrics · Last {data.seconds / 60} minutes ·{" "}
+        VictoriaMetrics · {historical ? new Date(data.end * 1000).toLocaleDateString() + " · " : "Last "}{data.seconds / 60} minutes ·{" "}
         {time(data.end - data.seconds)} – {time(data.end)} local time
       </p>
       {!rows.length ? (

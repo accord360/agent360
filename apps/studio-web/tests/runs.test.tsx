@@ -195,3 +195,91 @@ test("isolated evidence belongs to one reply and keeps unavailable spans distinc
   ).not.toContain("fallback recorded");
   expect(html(true)).not.toContain("Send test message");
 });
+
+import {
+  RunSignals,
+  RunMetrics,
+  timeline,
+} from "../src/components/runs/RunSignals";
+import { runViewKey, studioSearch } from "../src/navigation";
+
+test("run timeline preserves sub-millisecond chronology across stores, ties and unknown times", () => {
+  const sample = { operation: "agent360.tool", outcome: "success" };
+  const span = (id: string, us: number) => ({
+    ...sample,
+    context: { span_id: id },
+    parent_span_id: null,
+    started_ms: Math.floor(us / 1000),
+    started_us: us,
+    duration_seconds: 0.001,
+  });
+  const log = (id: string, time?: string) => ({
+    ...sample,
+    event: "completed",
+    span_id: id,
+    time,
+  });
+  const data: Trace = {
+    ...trace,
+    spans: [span("a", 1234567), span("b", 1234000)],
+    logs: [
+      log("z", "bad time"),
+      log("a", "1970-01-01T00:00:01.234567001Z"),
+      log("b", "1970-01-01T00:00:01.234566999Z"),
+      { ...log("d"), time_ms: 1240 },
+      { ...log("b"), time_ms: 1234 },
+    ],
+  };
+  expect(timeline(data).map((row) => [row.kind, row.id])).toEqual([
+    ["Span", "b"],
+    ["Log", "b"],
+    ["Log", "b"],
+    ["Span", "a"],
+    ["Log", "a"],
+    ["Log", "d"],
+    ["Log", "z"],
+  ]);
+  const html = renderToStaticMarkup(<RunSignals trace={data} logsOnly />);
+  expect(html).toContain("5 logs");
+  expect(html).toContain("Unknown time");
+  expect(html).toContain("01.234566999Z");
+  expect(data.spans[0].context.span_id).toBe("a");
+});
+test("run measurements survive a service outage and empty logs are explicit", () => {
+  const data: Trace = {
+    ...trace,
+    service_metrics: { status: "unavailable" },
+    metrics: [
+      {
+        operation: "agent360.tool",
+        outcome: "success",
+        count: 2,
+        duration_seconds: 0.042,
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(<RunMetrics trace={data} />);
+  expect(html).toContain("21 ms");
+  expect(html).toContain("VictoriaMetrics unavailable");
+  expect(renderToStaticMarkup(<RunSignals trace={data} logsOnly />)).toContain(
+    "No logs retained",
+  );
+  const historical = renderToStaticMarkup(
+    <RunMetrics
+      trace={{
+        ...data,
+        service_metrics: { status: "ok", seconds: 300, end: 1000, rows: [] },
+      }}
+    />,
+  );
+  expect(historical).not.toContain("Last 5 minutes");
+  expect(historical).toContain("No operation activity");
+});
+test("run links recognize all inspection views and drop private conversation filters", () => {
+  for (const view of ["traces", "logs", "metrics", "execution", "events"])
+    expect(studioSearch({ view, conversation: "secret" })).toEqual({ view });
+  expect(runViewKey("operations")).toBe("metrics");
+  expect(runViewKey("waterfall")).toBe("traces");
+  expect(runViewKey(undefined)).toBe("timeline");
+  expect(runViewKey("constructor")).toBe("timeline");
+});

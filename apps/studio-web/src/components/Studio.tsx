@@ -42,7 +42,7 @@ import {
   type Version,
 } from "../api";
 import type { ProjectEntry } from "../api/project-components";
-import { detailTabs, libraries, sections } from "../navigation";
+import { detailTabs, libraries, runViewKey, runViews, sections } from "../navigation";
 import { schemaIssue } from "../schemaRules";
 import { stepLibrary } from "../stepLibrary";
 import { graphForTrigger } from "../triggeredWorkflows";
@@ -144,12 +144,7 @@ function useWorkspace() {
   const dashboard = pathname === "/";
   const showEvals = pathname.replace(/\/$/, "") === "/evals";
   const showRuns = pathname === "/runs" || pathname.startsWith("/runs/");
-  const traceTab =
-    query.view === "operations"
-      ? "Operations"
-      : query.view === "events"
-        ? "Events"
-        : "Waterfall";
+  const traceTab = runViews[runViewKey(query.view)];
 
   const [checkingSession, setCheckingSession] = useState(true);
   const [connections, setConnections] = useState<
@@ -572,14 +567,14 @@ function useWorkspace() {
       },
     });
   }
-  function runView(id?: string, view = "Waterfall", replace = false) {
-    const name = view.toLowerCase();
+  function runView(id?: string, view = "Timeline", replace = false) {
+    const name = runViewKey(view.toLowerCase());
     if (id)
       void go({
         to: "/runs/$runId",
         params: { runId: id },
         search: {
-          view: name === "operations" || name === "events" ? name : undefined,
+          view: name === "timeline" ? undefined : name,
         },
         replace,
       });
@@ -877,7 +872,7 @@ export function DashboardPage() {
   );
 }
 export function RunsPage() {
-  const initialFilter = useSession().editor.search;
+  const { app, search: initialFilter } = useSession().editor;
   const { rights, initialRun, traceTab, runView, setTraceTitle } =
     useSession().runs;
   if (!rights.traces) return <p role="alert">Trace access is required.</p>;
@@ -885,6 +880,7 @@ export function RunsPage() {
     return <TestRun id={initialRun.slice(5)} />;
   return (
     <Runs
+      key={JSON.stringify([app.server, app.workspace, app.application, rights.viewer])}
       rights={rights}
       initialRun={initialRun}
       initialFilter={initialFilter}

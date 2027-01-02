@@ -157,6 +157,7 @@ export type Command = {
     | "trace"
     | "harness-metrics"
     | "runs"
+    | "search-runs"
     | "message-preview"
     | "message-action"
     | "agent-tests"

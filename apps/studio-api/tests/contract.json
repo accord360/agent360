@@ -24,6 +24,7 @@
   {"action":"trace","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},
   {"action":"harness-metrics","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},
   {"action":"runs","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},
+  {"action":"search-runs","request":{"config":{"conversation":"fixture search","order":"oldest","limit":25}},"status":200},
   {"action":"message-preview","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},
   {"action":"message-action","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},
   {"action":"agent-tests","request":{"key":"agent/demo","id":"fixture","config":{"input":{},"paused":true},"base":2,"ticket":"approved"},"status":200},

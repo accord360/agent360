@@ -1029,6 +1029,26 @@ impl<S: RunStore> Application<'_, S> {
         route: Option<&str>,
         filter: impl Fn(&Value) -> bool,
     ) -> Result<(Vec<Value>, bool)> {
+        let mut records = self.studio_run_index(caller, route)?;
+        records.retain(filter);
+        records.sort_by(|a, b| {
+            b["created_ms"]
+                .as_u64()
+                .cmp(&a["created_ms"].as_u64())
+                .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+        });
+        let limit = limit.clamp(1, 200);
+        let more = records.len() > offset.saturating_add(limit);
+        Ok((records.into_iter().skip(offset).take(limit).collect(), more))
+    }
+
+    /// Authorized, content-free summaries. Callers can apply cross-page ordering
+    /// without re-reading every execution for each intermediate page.
+    pub fn studio_run_index(
+        &self,
+        caller: &VerifiedCaller,
+        route: Option<&str>,
+    ) -> Result<Vec<Value>> {
         let store = self.runtime.store().state_store().ok_or_else(missing)?;
         let binding = route
             .map(serde_json::from_str::<(String, Option<String>)>)
@@ -1084,16 +1104,7 @@ impl<S: RunStore> Application<'_, S> {
             row["trace_id"] = json!(trace_id);
             records.push(row);
         }
-        records.retain(filter);
-        records.sort_by(|a, b| {
-            b["created_ms"]
-                .as_u64()
-                .cmp(&a["created_ms"].as_u64())
-                .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
-        });
-        let limit = limit.clamp(1, 200);
-        let more = records.len() > offset.saturating_add(limit);
-        Ok((records.into_iter().skip(offset).take(limit).collect(), more))
+        Ok(records)
     }
     pub fn configured_graph(&self, g: &crate::Graph, s: &Snapshot) -> Result<crate::Graph> {
         let mut graph = g.clone();
@@ -1186,6 +1197,15 @@ fn run_summary(run: &crate::GraphRun, detail: bool) -> Value {
         _ => None,
     };
     let mut result = json!({"id":run.id,"created_ms":start,"time_from_attempt":run.created_ms.is_none()&&start.is_some(),"duration_ms":duration,"source":source,"workflow":run.workflow,"status":run.status,"release":run.release,"generation":run.context.config_generation,"agent":run.context.addressed_agent,"parent":run.context.parent_run});
+    // Never use a provider thread, user identity, or raw channel as a conversation ID.
+    if let Some(id) = run
+        .context
+        .conversation
+        .as_deref()
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        result["conversation_id"] = json!(id);
+    }
     result["started_ms"] = json!(run.started_ms);
     result["ended_ms"] = json!(run.ended_ms);
     if run.status == RunStatus::Failed {

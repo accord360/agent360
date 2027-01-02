@@ -8,6 +8,22 @@ export const sections = [
   "/steps",
   "/tools",
 ] as const;
+export const runViews = {
+  timeline: "Timeline",
+  traces: "Traces",
+  logs: "Logs",
+  metrics: "Metrics",
+  execution: "Execution",
+  events: "Events",
+} as const;
+export function runViewKey(view: unknown): keyof typeof runViews {
+  if (view === "operations") return "metrics";
+  if (view === "waterfall") return "traces";
+  return typeof view === "string" && Object.hasOwn(runViews, view)
+    ? (view as keyof typeof runViews)
+    : "timeline";
+}
+
 export type StudioSearch = {
   kind?: ProjectKind;
   section?: import("./api/project-components").ProjectSection;
@@ -18,7 +34,7 @@ export type StudioSearch = {
   side?: string;
   step?: string;
   tab?: string;
-  view?: "events" | "operations";
+  view?: keyof typeof runViews | "operations";
 };
 export function studioSearch(input: Record<string, unknown>): StudioSearch {
   const out: StudioSearch = {};
@@ -50,8 +66,8 @@ export function studioSearch(input: Record<string, unknown>): StudioSearch {
   }
   if (out.tab === "test" && /^(agent|workflow|route)\//.test(out.component ?? ""))
     out.tab = "tests";
-  if (input.view === "events" || input.view === "operations")
-    out.view = input.view;
+  if (input.view === "operations") out.view = "operations";
+  else if (runViewKey(input.view) !== "timeline") out.view = runViewKey(input.view);
   return out;
 }
 

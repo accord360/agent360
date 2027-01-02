@@ -345,6 +345,7 @@ pub(super) const ACTIONS: &[&str] = &[
     "trace",
     "harness-metrics",
     "runs",
+    "search-runs",
     "message-preview",
     "message-action",
     "agent-tests",
@@ -578,6 +579,10 @@ pub(super) async fn execute(app: &App, h: &HeaderMap, action: &str, i: Input) ->
         }
         "services" | "harness-metrics" => s.get(action).await?,
         "runs" => s.get(&runs(&i)?).await?,
+        "search-runs" => {
+            require(rights["traces"] == true)?;
+            s.call("runs/search", Some(i.config), None).await?
+        }
         "message-preview" => {
             s.call(action, Some(i.config["content"].clone()), None)
                 .await?
