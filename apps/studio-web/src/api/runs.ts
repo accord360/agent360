@@ -1,6 +1,8 @@
 import { api } from "./index";
 
 export type Run = {
+  conversation_id?: string;
+  agents?: string[];
   duration_ms?: number | null;
   time_from_attempt?: boolean;
   source?: string | null;
@@ -31,6 +33,7 @@ type Span = {
   parent_span_id: string | null;
   operation: string;
   outcome: string;
+  started_us?: number;
   started_ms: number;
   duration_seconds: number;
 };
@@ -84,6 +87,7 @@ export type Execution =
       sources: Record<string, string[]> | null;
     };
 export type Trace = Run & {
+  service_metrics?: import("./metrics").HarnessMetrics;
   flow?: import("../execution").ExecutionFlow;
   access?:
     | { unavailable: true }
@@ -174,4 +178,24 @@ export function inspectRun(id: string) {
 }
 export function runEvents(id: string, base: number) {
   return api<Trace["events"]>({ action: "run-events", id, base });
+}
+
+export type RunSearch = {
+  query: string;
+  conversation: string;
+  status: string;
+  source: string;
+  hours: number;
+  order: string;
+  offset: number;
+  limit: number;
+};
+export function searchRuns({ hours, ...filters }: RunSearch) {
+  return api<{ runs: Run[]; total: number; diagnostics_partial?: boolean }>({
+    action: "search-runs",
+    config: {
+      ...filters,
+      ...(hours ? { since: Date.now() - hours * 3600000 } : {}),
+    },
+  });
 }

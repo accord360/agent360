@@ -1,5 +1,6 @@
 use super::*;
 mod playground;
+mod run_browser;
 mod surfaces;
 use axum::{http::header, routing::get};
 pub(super) use playground::Tests;
@@ -85,6 +86,7 @@ pub(super) fn routes<S: RunStore + 'static>() -> Router<HttpState<S>> {
         )
         .route("/v1/admin/harness-metrics", get(harness_metrics::<S>))
         .route("/v1/admin/runs", get(runs::<S>))
+        .route("/v1/admin/runs/search", post(run_browser::search::<S>))
         .route("/v1/admin/runs/{id}/trace", get(trace::<S>))
         .route("/v1/admin/runs/{id}/events", get(history_stream::<S>))
         .route("/v1/admin/component-test", post(test_component::<S>))
@@ -986,7 +988,12 @@ async fn trace<S: RunStore + 'static>(
         Ok(result)
     })
     .await?;
-    crate::observability::victoria::enrich(&mut data).await;
+    let times = json!({"created_ms":data["created_ms"],"ended_ms":data["ended_ms"]});
+    let (_, service_metrics) = tokio::join!(
+        crate::observability::victoria::enrich(&mut data),
+        crate::observability::victoria::run_metrics(&times)
+    );
+    data["service_metrics"] = service_metrics;
     if data["stores"]["spans"].as_u64().unwrap_or_default() > 0 {
         data["metrics"] = crate::observability::victoria::measurements(&data["spans"]);
     }

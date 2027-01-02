@@ -2817,6 +2817,41 @@ async fn studio_history_and_search_are_authorized_without_recorded_spans() {
     assert_eq!(data["metrics"], json!([]));
     assert_eq!(data["logs"], json!([]));
     assert!(!data["events"].as_array().unwrap().is_empty());
+    assert_eq!(data["service_metrics"]["status"], "disabled");
+    let denied = Request::builder()
+        .method("POST")
+        .uri("/v1/admin/runs/search")
+        .header("authorization", "Bearer fixture")
+        .header("x-fixture-deny", "1")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    assert_eq!(router.clone().oneshot(denied).await.unwrap().status(), 403);
+    let conversation = data["conversation_id"].as_str().unwrap();
+    assert_eq!(conversation.len(), 32);
+    for (term, token, expected) in [
+        (conversation, "fixture", 1),
+        ("CUSTOMER Question", "fixture", 1),
+        ("customer", "other", 0),
+        ("web-thread", "fixture", 0),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/admin/runs/search")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"conversation":term,"query":"sales","limit":1}).to_string(),
+            ))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        let page: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(page["total"], expected);
+        assert!(!page.to_string().contains("private customer question"));
+    }
     let tid = data["trace_id"].as_str().unwrap();
     for (token, count) in [("fixture", 1), ("other", 0)] {
         let page = request(format!("?trace_id={tid}&agent=sales"), token, 0, false)

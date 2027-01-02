@@ -22,6 +22,12 @@ async fn mock(State(s): State<Arc<Harness>>, req: Request<Body>) -> Response {
             json!({"version":"v1","viewer":if s.version.load(Ordering::SeqCst)>0{"changed"}else{"viewer"},"read":true,"traces":true,"agent_tests":true,"live_confirmation":true,"edit":true,"preview":true,"publish":true,"full_catalog":true,"reviewed_deployment":true,"managed":true,"deployment":true,"authoring":true})
         }
         "/v1/admin/projects" => json!([]),
+        "/v1/admin/runs/search" => {
+            assert_eq!(req.method(), "POST");
+            assert!(req.uri().query().is_none());
+            let body = to_bytes(req.into_body(), 4096).await.unwrap();
+            json!({"filters": serde_json::from_slice::<Value>(&body).unwrap()})
+        }
         "/v1/admin/application" => {
             json!({"application":"demo","workspace":{"project":"default","tenant":"local","environment":"development"}})
         }
@@ -143,6 +149,10 @@ async fn contract() {
         }
         let body = bytes(res).await;
         assert!(!body.contains("never-expose"));
+        if action == "search-runs" {
+            let result: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(result["filters"], case["request"]["config"]);
+        }
         if action == "run-events" {
             assert_eq!(body, "[{\"sequence\":3},{\"sequence\":4}]");
         }

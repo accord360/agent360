@@ -130,7 +130,7 @@ fn span(raw: &Value, id: &str) -> Option<Value> {
     let opaque = |key: &str| tag(key)?.as_str().filter(|s| valid(s, 16));
     let workspace=opaque("agent360.lease").map(|lease|json!({"lease":lease,"operation":opaque("agent360.job"),"consumer":opaque("agent360.consumer"),"adapter":tag("agent360.adapter").and_then(Value::as_str).filter(|v|matches!(*v,"local"|"docker"|"custom"|"files")),"bytes":tag("agent360.bytes").and_then(Value::as_str).and_then(|v|v.parse::<u64>().ok()),"cleanup":tag("agent360.cleanup").and_then(Value::as_str).filter(|v|matches!(*v,"normal"|"check_required"))}));
     Some(
-        json!({"workspace":workspace,"context":{"span_id":sid,"trace_id":id},"parent_span_id":parent,"operation":operation,"outcome":outcome,"reason":reason,"trigger":trigger,"started_ms":raw["startTime"].as_u64()?/1000,"duration_seconds":raw["duration"].as_u64()? as f64/1e6}),
+        json!({"workspace":workspace,"context":{"span_id":sid,"trace_id":id},"parent_span_id":parent,"operation":operation,"outcome":outcome,"reason":reason,"trigger":trigger,"started_us":raw["startTime"],"started_ms":raw["startTime"].as_u64()?/1000,"duration_seconds":raw["duration"].as_u64()? as f64/1e6}),
     )
 }
 fn issue(row: &mut Value, signal: &Value) {
@@ -182,21 +182,31 @@ pub(crate) async fn page(data: &mut Value) {
     let Some(rows) = data["runs"].as_array_mut() else {
         return;
     };
+    diagnostic_rows(rows).await;
+}
+
+pub(crate) async fn diagnostic_rows(rows: &mut [Value]) -> bool {
     let ids: Vec<_> = rows
         .iter()
         .filter_map(|r| r["trace_id"].as_str())
         .filter(|s| valid(s, 32))
         .collect();
     if ids.is_empty() {
-        return;
+        return true;
     }
-    if let Some(entries) = logs(&ids, true).await {
-        for entry in entries {
-            if let Some(row) = rows.iter_mut().find(|r| r["trace_id"] == entry["trace_id"]) {
-                issue(row, &entry)
-            }
+    let Some(entries) = logs(&ids, true).await else {
+        return false;
+    };
+    let complete = entries.len() < 2000;
+    for entry in entries {
+        for row in rows
+            .iter_mut()
+            .filter(|r| r["trace_id"] == entry["trace_id"])
+        {
+            issue(row, &entry)
         }
     }
+    complete
 }
 type Totals = std::collections::BTreeMap<(&'static str, &'static str), f64>;
 
@@ -228,10 +238,28 @@ async fn totals(metric: &str, time: u64) -> Option<Totals> {
 
 /// Fixed service-wide query. No run, trace, arbitrary label or query is accepted.
 pub(crate) async fn dashboard() -> Value {
+    dashboard_at(agent360_core::unix_time_ms() / 1000).await
+}
+
+// Include the first scrape after completion without querying into the future.
+fn window_end(data: &Value, now: u64) -> Option<u64> {
+    data["ended_ms"]
+        .as_u64()
+        .or_else(|| data["created_ms"].as_u64())
+        .map(|t| (t / 1000).saturating_add(60).min(now))
+}
+
+pub(crate) async fn run_metrics(data: &Value) -> Value {
+    match window_end(data, agent360_core::unix_time_ms() / 1000) {
+        Some(end) => dashboard_at(end).await,
+        None => json!({"status":"unavailable"}),
+    }
+}
+
+async fn dashboard_at(time: u64) -> Value {
     if !enabled() {
         return json!({"status":"disabled"});
     }
-    let time = agent360_core::unix_time_ms() / 1000;
     let (counts, durations) = tokio::join!(
         totals(t::COUNT, time),
         totals("agent360.operation.duration_seconds_sum", time)
@@ -272,19 +300,31 @@ pub(crate) async fn enrich(data: &mut Value) {
         .as_ref()
         .and_then(|v| v["data"][0]["spans"].as_array());
     let mut spans = data["spans"].take().as_array().cloned().unwrap_or_default();
-    let mut seen: HashSet<String> = spans
+    let mut seen: HashMap<String, usize> = spans
         .iter()
-        .filter_map(|s| s["context"]["span_id"].as_str().map(str::to_owned))
+        .enumerate()
+        .filter_map(|(i, s)| Some((s["context"]["span_id"].as_str()?.to_owned(), i)))
         .collect();
     let mut count = 0;
     for s in remote.into_iter().flatten().filter_map(|v| span(v, &id)) {
         count += 1;
         issue(data, &s);
-        if seen.insert(s["context"]["span_id"].as_str().unwrap().to_owned()) {
+        let sid = s["context"]["span_id"].as_str().unwrap();
+        if let Some(&i) = seen.get(sid) {
+            if spans[i]["started_ms"] == s["started_ms"] {
+                spans[i]["started_us"] = s["started_us"].clone();
+            }
+        } else {
+            seen.insert(sid.to_owned(), spans.len());
             spans.push(s)
         }
     }
-    spans.sort_by_key(|s| s["started_ms"].as_u64());
+    spans.sort_by_key(|s| {
+        s["started_us"]
+            .as_u64()
+            .or_else(|| s["started_ms"].as_u64().map(|t| t.saturating_mul(1000)))
+            .unwrap_or(u64::MAX)
+    });
     data["spans"] = Value::Array(spans);
     data["stores"] =
         json!({"spans":count,"traces":payload.is_some(),"logs":events.as_ref().map(Vec::len)});
@@ -323,6 +363,16 @@ pub(crate) fn measurements(spans: &Value) -> Value {
     Value::Array(groups.into_iter().map(|((op,outcome,trigger),(count,duration,id))|json!({"operation":op,"outcome":outcome,"trigger":trigger,"count":count,"duration_seconds":duration,"exemplar":{"span_id":id}})).collect())
 }
 
+#[test]
+fn service_window_uses_run_time_and_caps_at_now() {
+    assert_eq!(
+        window_end(&json!({"created_ms":1000,"ended_ms":2500}), 100),
+        Some(62)
+    );
+    assert_eq!(window_end(&json!({"created_ms":80000}), 100), Some(100));
+    assert_eq!(window_end(&json!({}), 100), None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,6 +385,7 @@ mod tests {
         let safe = span(&raw, &id).unwrap();
         assert_eq!(safe["reason"], "qualification_missing");
         assert_eq!(safe["started_ms"], 65);
+        assert_eq!(safe["started_us"], 65000);
         assert_eq!(safe["duration_seconds"], 0.0045);
         assert!(!safe.to_string().contains("private"));
         raw["tags"][1]["value"] = json!("private");

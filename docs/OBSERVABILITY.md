@@ -12,13 +12,30 @@ Full catalog access and trace permission are required for both views.
   minutes. Mean durations divide histogram sum increases by operation counts. A dash means
   latency is missing. Sampling and resets may affect short windows. A workflow may issue many
   model, storage and tool operations. Never sum these as a count of runs.
-- [Runs & traces](http://127.0.0.1:3000/runs) filters loaded runs by status, source, ID,
-  stage or reason. Load more for older records. Compare the workflow status with the diagnostic.
-  A successful workflow may have asked for clarification or recovered from a provider error.
-  The waterfall initially hides routine successful storage work. Show all operations for detail.
-  Operations groups retained spans and shows the selected trace’s lifecycle logs.
-  Events shows durable workflow transitions. Run time ends at the last completed step and
-  may exclude later Slack status updates. When creation time is absent, Studio labels the first attempt.
+- [Runs & traces](http://127.0.0.1:3000/runs) searches authorized history before pagination.
+  Search by run, trace, workflow, agent, parent run or diagnostic. Use **Search conversations**
+  for a conversation ID or text from a conversation you can read. Message matches include
+  the conversation’s runs. Studio sends searches in the body of `POST /v1/admin/runs/search`
+  and returns summaries without message bodies. Source is the recorded reply surface or child
+  workflow. A dash indicates no source was recorded.
+- Filter by status, source and time. Sort by start time, duration or workflow name. Use **Reset**
+  to clear the filters. **All runs** returns to the same filters and page during navigation.
+  Search text stays out of deep links. Diagnostic filters use retained logs when available.
+  If that lookup times out, Studio warns that some matches may be missing.
+- Open `/runs/<run-id>` directly to inspect one run. **Timeline** orders span starts and log
+  events by timestamp with unknown times last. Times are local. Expand a row to see its UTC
+  timestamp and isolate matching span IDs. The **Logs** view contains only log events.
+  **Traces** shows a waterfall and hides routine successful storage work by default.
+  With no spans, the waterfall uses timed step attempts when available.
+- **Execution** shows the recorded workflow path and agent loops. **Events** shows durable
+  transitions. Expand **Run context** for release, access and pinned configuration.
+  A run may finish before later Slack updates. Where creation time is missing, Studio labels
+  the first attempt. A successful run can include a recovered stage error or policy fallback.
+- **Metrics** groups the selected trace’s measured operations. The separate VictoriaMetrics
+  table covers the whole harness over five minutes ending one minute after completion
+  (or creation if the end is missing), capped at the current time. This gives the exporter
+  time to report activity. A long run may span more than this window. Metrics, logs and
+  traces can be unavailable independently. Refresh to pick up delayed exports.
 - For host logs run `docker compose --profile gtm-agents logs --since 10m example-gtm-agents-harness example-gtm-agents-studio-web`.
   Set `AGENT360_LOG_FORMAT=json` for JSON harness stderr. The Studio gateway emits local
   HTTP status, elapsed time and the admin request trace ID. An admin inspection is its own
