@@ -208,6 +208,10 @@ function useWorkspace() {
     );
   const [editing, setEditing] = useState(false);
   const [sourceDirty, setSourceDirty] = useState(false);
+  // Clear the previous editor's dirty flag only after the router accepts navigation.
+  useEffect(() => {
+    if (selected.startsWith("agent/")) setSourceDirty(false);
+  }, [selected, tab, query.review]);
   const unsaved = sourceDirty || dirty || otherDirty || changingModel;
   function abandon() {
     return (
@@ -226,7 +230,20 @@ function useWorkspace() {
       setBusy(false);
     }
   }
+  function clearAgent() {
+    if (detail?.component.kind !== "agent") return;
+    setSelected("");
+    setDetail(undefined);
+    setPrompt(undefined);
+    setInstructions({});
+    setSettings({});
+    setInstructionsReview(undefined);
+    setSettingsReview(undefined);
+    setModel("");
+    setVersions([]);
+  }
   async function load(key: string, cat: Catalog) {
+    clearAgent();
     const n = ++sequence.current;
     async function read(key: string) {
       const [record, h] = await Promise.all([
@@ -374,7 +391,10 @@ function useWorkspace() {
     return true;
   }
   async function refresh() {
+    const request = ++sequence.current;
+    clearAgent();
     const cat = await api<Catalog | Discovery>({ action: "catalog" });
+    if (request !== sequence.current) return;
     if ("projects" in cat) {
       setManaged(cat);
       return;
@@ -557,11 +577,18 @@ function useWorkspace() {
     (typeof c?.config.name === "string" && c.config.name.trim()
       ? c.config.name
       : name);
+  function visitSource() {
+    if (!selected.startsWith("agent/")) return visitTab("Source");
+    const review = tab === "Tools" ? "tools" : tab === "Surfaces" ? "surfaces"
+      : tab === "Versions" ? "versions" : "files";
+    void go({ to: "/agents", search: { ...query, tab: undefined, step: undefined, review } });
+  }
   function visitTab(next: string) {
     void go({
       to: sections[group],
       search: {
         ...query,
+        review: undefined,
         tab: next === "Settings" ? undefined : next.toLowerCase(),
         step: next === "Settings" ? undefined : query.step,
       },
@@ -833,6 +860,7 @@ function useWorkspace() {
       binding,
       displayName,
       visitTab,
+      visitSource,
       catalog,
     },
     dashboard: { app, components, rights, refreshId, error, navigate, page },

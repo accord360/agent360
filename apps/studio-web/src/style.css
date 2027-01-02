@@ -2145,35 +2145,6 @@ button.dash-row:hover {
 .control-placement [role=alert] {color:var(--destructive)}
 .control-progress {overflow-wrap:anywhere;display:grid;gap:.4rem;padding-block:.6rem}
 
-.agent-setup {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
-  gap: 10px;
-  margin-bottom: 24px;
-}
-.agent-setup .a360-button {
-  justify-content: flex-start;
-  text-align: left;
-  border: 1px solid var(--a360-border);
-  border-radius: 10px;
-  gap: 12px;
-  padding: 14px;
-  height: auto;
-  min-width: 0;
-}
-.agent-setup .a360-button > span {
-  flex: 1;
-  min-width: 0;
-}
-.agent-setup .a360-button small {
-  display: block;
-  margin: 3px 0 0;
-  color: var(--a360-muted);
-  font-size: 12px;
-  font-weight: 400;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .agent-general {
   display: flex;
   align-items: center;
@@ -2259,5 +2230,95 @@ button.dash-row:hover {
   .catalog-library a,
   .editor .detail-tabs button {
     padding-inline: 0.6rem;
+  }
+}
+
+/* Agent destinations stay outside the private conversation. */
+.agent-view {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.agent-chat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.agent-nav {
+  flex: none;
+  margin-bottom: 1rem;
+}
+.agent-destinations {
+  display: flex;
+  gap: .25rem;
+  border-bottom: 1px solid var(--a360-border);
+  padding-block: .25rem .5rem;
+}
+.agent-destinations button {
+  padding-inline: .5rem;
+  white-space: nowrap;
+}
+.agent-destinations button[aria-current] {
+  font-weight: 700;
+  color: var(--a360-text);
+  background: var(--a360-accent-soft);
+  text-decoration: underline;
+  text-underline-offset: .3em;
+}
+.agent-picker { display: none; }
+.agent-view :is(small, .agent-note, .settings-stages p, .settings-stages code,
+  .agent-tools p, .test-library p, [data-outcome], [role="status"], .run-summary,
+  .agent-history p, .agent-history summary, .stage-change, .agent-surfaces p,
+  .surface-setup a, .pg time, .pg-author a, .pg-stage, .pg-warning, .pg-report pre,
+  .inspect-table table, .inspect-actions a, .agent-model small, .linked-settings p) {
+  color: var(--a360-text);
+  font-size: .875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.agent-view :focus-visible { outline: 2px solid var(--a360-text); outline-offset: 2px; }
+.agent-view .agent-note { margin-block: .75rem; }
+.stage-change { display: block; margin-top: .25rem; }
+.tool-purpose { flex: 1 1 15rem; min-width: 0; }
+@container (max-width: 880px) {
+  .agent-destinations { display: none; }
+  .agent-picker { display: block; }
+  .agent-view .diff { grid-template-columns: minmax(0, 1fr); }
+  .agent-view :is(header, footer, .inspect-actions) { flex-wrap: wrap; }
+}
+
+.agent-view .run-summary { white-space: normal; min-width: 12rem; max-width: 28rem; }
+
+.version-pickers { display: flex; flex-wrap: wrap; gap: 1rem; margin-block: 1rem; }
+.agent-view .version-field, .agent-view .agent-history summary span:last-child {
+  font-size: .875rem;
+  color: var(--a360-text);
+}
+.agent-view .version-field .diff > div { min-width: 0; }
+.agent-view .agent-history summary { flex-wrap: wrap; }
+
+.agent-view .settings-table { margin-block: 1rem; }
+.agent-view .settings-stages :is(th,td) { font-size: .875rem; }
+.agent-view .settings-stages td:has(.stage-change) { background: var(--a360-accent-soft); }
+@container (max-width: 680px) {
+  .agent-view .settings-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .agent-view .settings-table :is(table,tbody,tr,th,td) {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .agent-view .settings-table tbody th { background: var(--a360-muted-surface); }
+  .agent-view .settings-table td::before {
+    content: attr(data-stage);
+    display: block;
+    font-weight: 600;
+    margin-bottom: .25rem;
   }
 }

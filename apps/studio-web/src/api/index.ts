@@ -82,6 +82,7 @@ export type Detail = {
     candidate?: ReviewedValue | null;
     active?: ReviewedValue;
   } | null;
+  tool_description?: string | null;
   tool_output_schema?: unknown;
   step_schema?: Component | null;
   model?: string | null;

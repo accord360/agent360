@@ -12,11 +12,24 @@ import { ExecutionInspector } from "../runs/ExecutionInspector";
 import { useLibrary } from "./testLibrary";
 
 type Result = {
+  requested: number;
   status: "Running" | "Passed" | "Failed" | "Error";
   report?: Report;
   message?: string;
   evaluation: Evaluation;
 };
+
+export function testVersion(requested: number, report?:Report) {
+  return Number.isSafeInteger(report?.tested_generation)
+    ? "Tested generation " + report!.tested_generation
+    : "Requested generation " + requested + " · Execution version unconfirmed";
+}
+
+export function batchSummary(total:number, passed:number, failed:number, errors:number) {
+  const remaining = total - passed - failed - errors;
+  return (remaining ? "Stopped. " : "") + passed + " passed · " + failed + " assertion failures · " +
+    errors + " execution errors · " + remaining + " unrun";
+}
 
 export function AutomatedTests({ scope, selected, detail, rights }: {
   scope: string; selected: string; detail: Detail; rights: Rights;
@@ -62,22 +75,23 @@ export function AutomatedTests({ scope, selected, detail, rights }: {
   const reset = () => { select(""); setResults({}); setNotice(""); };
   async function run(batch: Case[]) {
     if (busy || reason || batch.some(invalid)) return;
-    if (agent && !confirm("Run " + batch.length + " published agent test(s) for " + id +
+    const requested = detail.generation;
+    if (agent && !confirm("Run " + batch.length + " published agent test(s) for " + id + " at generation " + requested +
       "? Each may call the configured provider, incur charges and execute enabled tools.")) {
       setNotice("Cancelled before execution.");
       return;
     }
-    if (batch.length > 1) reset();
+    reset();
     stop.current = false;
     setBusy(true);
     setNotice("");
-    let finished = 0, passed = 0;
+    let passed = 0, failed = 0, errors = 0;
     try {
       for (const c of batch) {
         if (!alive.current || stop.current) break;
         const evaluation = check(c)!;
         select(c.id);
-        setResults(prev => ({ ...prev, [c.id]: { status: "Running", evaluation } }));
+        setResults(prev => ({ ...prev, [c.id]: { status: "Running", evaluation, requested } }));
         let report: Report | undefined;
         let result: Result;
         try {
@@ -89,21 +103,20 @@ export function AutomatedTests({ scope, selected, detail, rights }: {
           report = await api<Report>({ action: "test-component", key, base: body.base,
             config: { input: body.input }, ticket });
           const ok = evaluate(evaluation, report);
-          result = { status: ok ? "Passed" : "Failed", report, evaluation };
-          if (ok) passed++;
+          result = { requested, status: ok ? "Passed" : "Failed", report, evaluation };
+          if (ok) passed++; else failed++;
         } catch (error) {
-          result = { status: "Error", report, evaluation,
+          errors++;
+          result = { requested, status: "Error", report, evaluation,
             message: error instanceof Error ? error.message : "The test could not run." };
         }
         if (!alive.current) return;
-        finished++;
         setResults(prev => ({ ...prev, [c.id]: result }));
       }
     } finally {
       if (alive.current) {
         setBusy(false);
-        setNotice((finished < batch.length ? "Stopped. " : "") + passed + " passed · " +
-          (finished - passed) + " failed or errored · " + finished + " of " + batch.length + " finished");
+        setNotice(batchSummary(batch.length, passed, failed, errors));
       }
     }
   }
@@ -129,7 +142,8 @@ export function AutomatedTests({ scope, selected, detail, rights }: {
               onClick={() => void run(suite)}><Play size={15} /> Run all</Button>}
         </div>
       </div>
-      <p>{agent ? "Tests use published instructions and enabled tools. A run may incur provider charges." :
+      <p>{agent ? <>Published agent <strong>{id}</strong> · Generation {detail.generation} · {suite.length} cases in suite.
+        Each test may execute enabled tools and incur provider charges.</> :
         binding ? "Tests run the bound workflow directly. The trigger is bypassed." :
         "Tests run the published workflow with the input saved on each case."}</p>
       {reason && <p role="status">{reason}</p>}
@@ -171,6 +185,7 @@ export function AutomatedTests({ scope, selected, detail, rights }: {
         <div className="case-card" key={c.id} data-selected={active === c.id}>
           <div>
             <strong>{c.name}</strong>
+            {agent && results[c.id] && <p>{testVersion(results[c.id].requested, results[c.id].report)}</p>}
             <p>{check(c)?.name ?? "Missing eval"} {invalid(c) && " · " + invalid(c)}</p>
           </div>
           <div className="inspect-actions">

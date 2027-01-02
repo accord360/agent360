@@ -879,6 +879,12 @@ Dashboard opens the application overview. Open Agents for instructions, model, m
 
 For technical definitions, scoped paths, source review and release controls use Project Settings → Diagnostic catalog (/components). The overview omits internal inventory categories. Source access still requires an authorized mapping and a separate review.
 
+Agent pages share a single row of destinations, including Playground when available, Versions and Where used. The underlined destination is current. In a narrow window use **Agent destination** to switch views. Old agent Source bookmarks open Settings.
+
+Review a mapped prompt in **Instructions**. For linked projects, **Settings → Review agent Rust files** appears when the checkout exposes that mapping. Other authorized mappings appear under **Open source review**. Choose a source component to inspect it. Read access alone does not allow writes. Local changes still require review and a rebuild to take effect.
+
+In unlinked development sessions with source sync, use **Settings → Review developer files** for generation-checked review and save. Opening either review leaves the running deployment unchanged.
+
 ## Chat in Playground
 
 Open **Agents → GTM Bot → Playground** or use the shortcut in Agents. Edit the model in Settings and the prompt in Instructions. A new or retried message always uses the configured profile. Start a new thread after the configuration changes.

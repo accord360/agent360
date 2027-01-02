@@ -90,7 +90,22 @@ pub struct Cutover<'a> {
 }
 pub const REVIEWED_DEPLOYMENTS: &str = "reviewed-deployment-v1";
 
+/// A history entry can identify the viewer's own publication without exposing other actors.
+pub struct PublicationInfo {
+    pub published_ms: i64,
+    pub by_viewer: bool,
+}
+
 pub trait CatalogStore: Send + Sync {
+    fn publications(
+        &self,
+        _scope: &str,
+        _generations: &[i64],
+        _viewer: &str,
+    ) -> Result<BTreeMap<i64, PublicationInfo>> {
+        Ok(BTreeMap::new())
+    }
+
     fn legacy_drift(&self, _scope: &str) -> Result<bool> {
         Ok(false)
     }

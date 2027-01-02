@@ -248,7 +248,7 @@ export function Playground({ agent, name }: { agent: string; name: string }) {
         <Button onClick={() => visitTab("Settings")}>Back to agent</Button>
         <p role="status">
           Private chat requires a compatible harness, full catalog, execute and
-          preview access. No message was sent.
+          preview access. Ask an administrator to check these permissions. No message was sent.
         </p>
       </div>
     );
@@ -276,7 +276,7 @@ export function Playground({ agent, name }: { agent: string; name: string }) {
         ) : (
           <>
             {alert}
-            <p>Check the agent’s web binding and Playground permissions.</p>
+            <p>Ask the project maintainer to check the agent’s web binding and Playground permissions.</p>
             <Button onClick={start}>Start over</Button>
           </>
         )}

@@ -138,6 +138,33 @@ fn legacy(tx: &mut Transaction<'_>, scope: &str) -> Result<LegacyCatalog> {
 }
 
 impl CatalogStore for PostgresStore {
+    fn publications(
+        &self,
+        scope: &str,
+        generations: &[i64],
+        viewer: &str,
+    ) -> Result<std::collections::BTreeMap<i64, PublicationInfo>> {
+        let rows=self.client.lock().map_err(db)?.query(
+            "SELECT generation, (EXTRACT(EPOCH FROM min(created_at))*1000)::bigint, bool_and(actor=$3)
+             FROM agent360_config_audit
+             WHERE scope=$1 AND generation=ANY($2) AND action='publish'
+             GROUP BY generation HAVING count(*)=1",
+            &[&scope,&generations,&viewer],
+        ).map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.get(0),
+                    PublicationInfo {
+                        published_ms: row.get(1),
+                        by_viewer: row.get(2),
+                    },
+                )
+            })
+            .collect())
+    }
+
     fn legacy_drift(&self, scope: &str) -> Result<bool> {
         self.transaction(scope, |tx| {
             let Some(row) = tx

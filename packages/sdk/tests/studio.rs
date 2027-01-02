@@ -604,3 +604,72 @@ fn publish_tools_per_agent_and_preserve_pinned_runs() -> Result<()> {
     assert_eq!(app.resume_workflow("pinned")?.output, Some(json!("0")));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires disposable AGENT360_TEST_POSTGRES"]
+fn agent_review_keeps_unrelated_changes_and_rejects_changed_tools() -> Result<()> {
+    let name = agent360_core::telemetry::TraceContext::fresh().trace_id;
+    let create = |with_tool: bool| -> Result<_> {
+        let db = PostgresStore::connect_local(&std::env::var("AGENT360_TEST_POSTGRES").unwrap())?;
+        let mut config = ApplicationConfig::new(db);
+        config.runtime.application = name.clone();
+        config
+            .runtime
+            .studio_tests
+            .insert("agent/sales".into(), json!("example"));
+        for agent in ["sales", "hr"] {
+            let builder = AgentBuilder::new(agent)
+                .model(Model::new(Fixture, "fixture"))
+                .instructions("original");
+            let builder = if agent == "sales" && with_tool {
+                builder.tool(echo::register())
+            } else {
+                builder
+            };
+            config.agents.push(builder.build()?.registration());
+        }
+        Application::from_config(config)
+    };
+    let app = create(false)?;
+    let actor = VerifiedCaller::new("publisher")?;
+    for (base, key) in [(1, "prompt/sales"), (2, "prompt/hr")] {
+        let draft = app.save_edit(&actor, base, key.into(), json!({"text":"edited"}))?;
+        app.publish_edit(&actor, &draft.id)?;
+    }
+    assert!(
+        app.studio_test_report("agent/sales", json!("hello"), 2)
+            .is_err()
+    );
+    let report = app.studio_test_report("agent/sales", json!("hello"), 3)?;
+    assert_eq!(report["tested_generation"], 3);
+    let restored = app.restore_agent(&actor, "sales", 3, 1, |_| true)?;
+    assert_eq!(
+        restored.components["prompt/sales"].config["text"],
+        "original"
+    );
+    assert_eq!(restored.components["prompt/hr"].config["text"], "edited");
+    let generations: Vec<_> = app
+        .agent_history("sales")?
+        .iter()
+        .map(|v| v.generation)
+        .collect();
+    let publications = app.studio_publications(&actor, &generations)?;
+    assert_eq!(publications.keys().copied().collect::<Vec<_>>(), vec![2, 4]);
+    assert!(publications[&4].by_viewer && publications[&4].published_ms > 0);
+    let other = app.studio_publications(&VerifiedCaller::new("reader")?, &generations)?;
+    assert!(!other[&2].by_viewer);
+    let changed = create(true)?;
+    let before = changed.snapshot(None)?;
+    assert!(
+        before
+            .components
+            .contains_key(r#"agent-tool/["sales","echo"]"#)
+    );
+    assert!(
+        changed
+            .restore_agent(&actor, "sales", before.generation, 2, |_| true)
+            .is_err()
+    );
+    assert_eq!(changed.snapshot(None)?.generation, before.generation);
+    Ok(())
+}

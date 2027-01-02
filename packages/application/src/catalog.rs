@@ -465,6 +465,19 @@ impl<S: RunStore> Application<'_, S> {
         }
         Ok(())
     }
+    /// The caller must authorize the agent, assignment and tool together.
+    pub fn assignment_description(&self, id: &str) -> Option<String> {
+        let [agent, name] = serde_json::from_str::<[String; 2]>(id).ok()?;
+        self.components
+            .get(&agent)?
+            .executor
+            .tool_definitions()
+            .into_iter()
+            .find(|tool| tool.name == name)
+            .map(|tool| tool.description)
+            .filter(|text| !text.trim().is_empty())
+    }
+
     pub fn studio_models(&self, key: &str) -> Vec<String> {
         let Some(agent) = self.components.get(key).and_then(|c| c.agent.as_ref()) else {
             return vec![];
@@ -598,6 +611,19 @@ impl<S: RunStore> Application<'_, S> {
         }
         Ok(snap)
     }
+    /// Optional publication evidence for authorized history. Git uses a separate generation space.
+    pub fn studio_publications(
+        &self,
+        viewer: &VerifiedCaller,
+        generations: &[i64],
+    ) -> Result<std::collections::BTreeMap<i64, PublicationInfo>> {
+        if self.git_linked() || generations.is_empty() {
+            return Ok(Default::default());
+        }
+        self.persistent_catalog()?
+            .publications(&self.scope()?, generations, viewer.id())
+    }
+
     /// Only persisted, active states count as agent versions.
     pub fn agent_history(&self, agent: &str) -> Result<Vec<Snapshot>> {
         if let Some(view) = &self.settings.git_releases {

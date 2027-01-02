@@ -204,9 +204,9 @@ export function componentRuns(
   key: string,
   workflow: string,
   base: number,
-  filters: { status: string; id: string; since?: number },
+  filters: { status: string; id: string; since?: number; source?: string },
 ) {
-  return api<{ runs: Run[]; next: number | null }>({
+  return api<{ runs: Run[]; next: number | null; applied_source?: string }>({
     action: "runs",
     key,
     id: workflow,

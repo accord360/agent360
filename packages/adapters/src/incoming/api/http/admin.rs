@@ -606,6 +606,7 @@ async fn detail<S: RunStore + 'static>(
         let choices=if model.is_some(){state.app.studio_models(&d.id)}else{vec![]};
         let defaults=state.app.source_configuration(&key);
         Ok(json!({
+            "tool_description":if d.kind=="agent-tool" && d.references.iter().any(|r|r.starts_with("tool/") && s.components.contains_key(r)) {state.app.assignment_description(&d.id)}else{None},
             "tool_output_schema":if d.kind=="tool"{d.config.get("output")}else{None},
             "test_input":if a.execute&&a.components.is_none(){state.app.studio_test_input(&key)}else{None},"step_schema":step_schema,"testable":testable,"choices":choices,"profiles":model.map(|_|state.app.model_profiles(&d.id)),"model":model,"graph":graph,"generation":s.generation,"component":d,"destinations":destinations,
             "reviewed": if a.components.is_none(){state.app.reviewed_values(&key)?}else{Value::Null},
@@ -633,6 +634,17 @@ async fn agent_versions<S: RunStore + 'static>(
                 if previous.as_ref()==Some(&config){continue}
                 versions.push(json!({"generation":snapshot.generation,"release":snapshot.release,"config":config,"complete":complete}));
                 previous=Some(config);
+            }
+        }
+        if a.components.is_none() {
+            let generations: Vec<_> = versions.iter().filter_map(|v|v["generation"].as_i64()).collect();
+            if let Ok(publications) = state.app.studio_publications(&a.caller,&generations) {
+                for version in &mut versions {
+                    if let Some(info) = version["generation"].as_i64().and_then(|g|publications.get(&g)) {
+                        version["published_ms"]=json!(info.published_ms);
+                        version["published_by_viewer"]=json!(info.by_viewer);
+                    }
+                }
             }
         }
         versions.reverse();
@@ -778,6 +790,7 @@ async fn action<S: RunStore + 'static>(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunSearch {
+    source: Option<String>,
     offset: Option<usize>,
     limit: Option<usize>,
     agent: Option<String>,
@@ -800,6 +813,7 @@ impl RunSearch {
             return false;
         }
         [
+            ("source", &self.source),
             ("workflow", &self.workflow),
             ("status", &self.status),
             ("id", &self.id),
@@ -847,7 +861,11 @@ async fn runs<S: RunStore + 'static>(
                     page.matches(r)
                 })?;
         crate::observability::diagnostics(&mut runs);
-        Ok(json!({"next":more.then(||offset.saturating_add(limit)),"runs":runs}))
+        let mut response = json!({"next":more.then(||offset.saturating_add(limit)),"runs":runs});
+        if let Some(source) = page.source {
+            response["applied_source"] = json!(source);
+        }
+        Ok(response)
     })
     .await?;
     crate::observability::victoria::page(&mut data).await;
@@ -1107,6 +1125,27 @@ async fn playground<S: RunStore + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_intersects_agent_history_before_paging() {
+        let mut query: RunSearch =
+            serde_json::from_value(json!({"agent":"a","status":"Failed","since":5})).unwrap();
+        let records = [
+            json!({"agent":"a","created_ms":10,"status":"Failed","source":null}),
+            json!({"agent":"b","created_ms":9,"status":"Failed","source":"Web"}),
+            json!({"agent":"a","created_ms":8,"status":"Failed","source":"Web"}),
+            json!({"agent":"a","created_ms":7,"status":"Succeeded","source":"Web"}),
+            json!({"agents":["a"],"created_ms":6,"status":"Failed","source":"Web"}),
+            json!({"agent":"a","created_ms":4,"status":"Failed","source":"Web"}),
+        ];
+        assert_eq!(records.iter().filter(|r| query.matches(r)).count(), 3);
+        query.source = Some("Web".into());
+        let mut matches = records.iter().filter(|r| query.matches(r));
+        assert_eq!(matches.next(), Some(&records[2]));
+        assert_eq!(matches.next(), Some(&records[4]));
+        assert!(matches.next().is_none());
+    }
+
     #[test]
     fn topology_filters_branch_labels_and_joins_without_running_routers() {
         use agent360_application::Transition;

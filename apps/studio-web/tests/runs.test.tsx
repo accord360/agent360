@@ -735,3 +735,24 @@ test("run pagination bounds and page jumps use filtered totals and actual result
   expect(many).toContain('max="11"');
   expect(many).not.toContain("disabled");
 });
+
+import { acceptsSource,runContext } from "../src/components/runs/ComponentRuns";
+import { runQuery } from "../src/runQuery";
+test("reject missing or stale source acknowledgements, allow empty matches and clearing",()=>{
+ const page={next:null,runs:[{...trace,source:"Web"}]};
+ expect(acceptsSource("Web",page)).toBe(false);
+ expect(acceptsSource("Slack",{...page,applied_source:"Slack"})).toBe(false);
+ expect(acceptsSource("Slack",{...page,applied_source:"Web"})).toBe(false);
+ expect(acceptsSource("Web",{...page,applied_source:"Web",runs:[]})).toBe(true);
+ expect(acceptsSource("",page)).toBe(true);
+ const query=(source:string)=>runQuery({action:"runs",key:"agent/a",config:{id:"abc",source}});
+ expect(query("Web")).toContain("source=Web");
+ expect(query("")).toContain("id=abc");
+ expect(query("")).not.toContain("source=");
+});
+test("summary uses safe failure evidence only",()=>{
+ const run={...trace,status:"failed",output:"untrusted payload"};
+ expect(runContext(run)).toContain("Failure details unavailable");
+ expect(runContext({...run,failed_step:"lookup"})).toContain("Failed step lookup");
+ expect(runContext({...run,reason:"deadline_exceeded"})).not.toContain(run.output);
+});

@@ -81,11 +81,11 @@ import { detailTabs, libraries, studioSearch, workflowViews } from "../src/navig
 
 test("detail pages start with Settings and group configuration before tests and history", () => {
   const enabled = { instructions: true, playground: true, source: true };
-  const shared = ["Runs", "Tests", "Versions", "References", "Source"];
+  const shared = ["Runs", "Tests", "Versions", "References"];
   expect(detailTabs("agent", enabled)).toEqual([
     "Settings", "Instructions", "Tools", "Surfaces", "Playground", ...shared,
   ]);
-  expect(detailTabs("workflow", enabled)).toEqual(["Settings", "Graph", "Access", ...shared]);
+  expect(detailTabs("workflow", enabled)).toEqual(["Settings", "Graph", "Access", ...shared, "Source"]);
   expect(detailTabs("route", enabled)).toEqual(["Settings", "Graph", "Access", "Runs", "Tests"]);
   expect(detailTabs("trigger", enabled)).toEqual(["Settings"]);
   expect(detailTabs("agent")).toEqual([

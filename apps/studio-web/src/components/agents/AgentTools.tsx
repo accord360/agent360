@@ -4,7 +4,12 @@ import { Wrench } from "lucide-react";
 import { api, type Detail, type Rights } from "../../api";
 import "./AgentTools.css";
 
-export type Assignment = { key: string; name: string; enabled: boolean };
+export type Assignment = {
+  key: string;
+  name: string;
+  enabled: boolean;
+  description?: string;
+};
 export function assignment(
   detail: Detail,
   key: string,
@@ -25,7 +30,13 @@ export function assignment(
     record.generation !== detail.generation
   )
     throw Error("Tool assignments changed. Refresh the agent to review them.");
-  return { name, key, enabled: c.config.enabled };
+  const description = record.tool_description?.trim();
+  return {
+    name,
+    key,
+    enabled: c.config.enabled,
+    ...(description && { description }),
+  };
 }
 type Props = {
   detail: Detail;
@@ -130,7 +141,10 @@ export function AgentTools({
       {rows?.map((row) => (
         <div className="panel" key={row.key}>
           <Wrench size={17} />
-          <strong>{row.name}</strong>
+          <div className="tool-purpose">
+            <strong>{row.name}</strong>
+            <p>{row.description || "Description unavailable"}</p>
+          </div>
           <StatusBadge tone={row.enabled ? "success" : "neutral"}>
             {row.enabled ? "Enabled" : "Disabled"}
           </StatusBadge>
@@ -145,11 +159,7 @@ export function AgentTools({
           )}
         </div>
       ))}
-      {!writable && (
-        <p>
-          Read only. Changing tools requires edit, preview and publish access.
-        </p>
-      )}
+      {blocked && <p>Finish pending changes before editing assignments.</p>}
       {draft && (
         <div className="panel" aria-label="Review tool change">
           <strong>

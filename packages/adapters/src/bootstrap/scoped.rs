@@ -4,7 +4,7 @@ use super::StorageServices;
 use agent360_application::Workspace;
 use agent360_core::{
     Error, Result, RunRecord, RunStore, StateStore, StoreCaps, VersionedState,
-    catalog::{CatalogStore, Draft, Manifest, Snapshot, git},
+    catalog::{CatalogStore, Draft, Manifest, PublicationInfo, Snapshot, git},
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -147,6 +147,15 @@ impl CatalogStore for Scoped {
     }
     fn snapshot(&self, s: &str, g: Option<i64>) -> Result<Option<Snapshot>> {
         self.authorized(s)?.snapshot(s, g)
+    }
+    fn publications(
+        &self,
+        scope: &str,
+        generations: &[i64],
+        viewer: &str,
+    ) -> Result<std::collections::BTreeMap<i64, PublicationInfo>> {
+        self.authorized(scope)?
+            .publications(scope, generations, viewer)
     }
     fn agent_history(&self, s: &str, a: &str) -> Result<Vec<Snapshot>> {
         self.authorized(s)?.agent_history(s, a)

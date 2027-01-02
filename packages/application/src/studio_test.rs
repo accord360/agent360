@@ -34,11 +34,16 @@ impl<S: RunStore> Application<'_, S> {
     /// Keep failures inspectable without returning raw execution errors.
     pub fn studio_test_report(&self, key: &str, input: Value, base: i64) -> Result<Value> {
         let mut flow = None;
-        match self.run_studio_test(key, input, base, &mut flow) {
-            Ok(output) => Ok(json!({"output":output,"flow":flow})),
-            Err(_) if flow.is_some() => Ok(json!({"failed":true,"flow":flow})),
-            Err(error) => Err(error),
+        let mut report = match self.run_studio_test(key, input, base, &mut flow) {
+            Ok(output) => json!({"output":output,"flow":flow}),
+            Err(_) if flow.is_some() => json!({"failed":true,"flow":flow}),
+            Err(error) => return Err(error),
+        };
+        // Agent invocation passed the generation check and used the pinned context.
+        if key.starts_with("agent/") {
+            report["tested_generation"] = json!(base);
         }
+        Ok(report)
     }
 
     fn run_studio_test(

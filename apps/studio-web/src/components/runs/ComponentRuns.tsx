@@ -9,8 +9,21 @@ import { Status, formatTime, duration, summary } from "./Runs";
 import { useExchange } from "./Exchange";
 import { ExecutionInspector } from "./ExecutionInspector";
 
-const empty = { id: "", status: "", hours: 0 };
+const empty = { source: "", id: "", status: "", hours: 0 };
 type Page = { runs: Run[]; next: number | null };
+
+export function runContext(run: Run) {
+  const failure = run.status === "failed";
+  const step = run.failed_step || run.diagnostic?.operation;
+  return [run.workflow, "Generation " + run.generation,
+    step && (run.failed_step ? "Failed step " : "Operation ") + step,
+    summary(run) || (failure && !step ? "Failure details unavailable" : "")
+  ].filter(Boolean).join(" · ");
+}
+
+export function acceptsSource(source: string, result: Page & {applied_source?:string}) {
+  return !source || (source === result.applied_source && result.runs.every(run => run.source === source));
+}
 
 export function ComponentRuns({ scope, detail }: { scope: string; detail: Detail }) {
   const [draft, setDraft] = useState("");
@@ -35,12 +48,16 @@ export function ComponentRuns({ scope, detail }: { scope: string; detail: Detail
     setError("");
     setPage(undefined);
     componentRuns(scope, workflow, offset, {
-      id: filters.id, status: filters.status,
+      id: filters.id, status: filters.status, source: filters.source || undefined,
       since: filters.hours ? anchor - filters.hours * 3600000 : undefined,
     }).then(result => {
-      if (current) setPage(result);
+      if (!current) return;
+      if (acceptsSource(filters.source, result)) setPage(result);
+      else setError("Source filtering unavailable on this server. Select All sources to view history.");
     }).catch(() => {
-      if (current) setError("Could not load runs. Check trace access and the harness version.");
+      if (current) setError(filters.source ?
+        "Could not load filtered runs. Select All sources to retry or check trace access." :
+        "Could not load runs. Check trace access and the harness version.");
     });
     return () => { current = false; };
   }, [scope, workflow, offset, filters, anchor]);
@@ -62,6 +79,11 @@ export function ComponentRuns({ scope, detail }: { scope: string; detail: Detail
       }}>
         <TextField aria-label="Run ID" placeholder="Exact run ID" value={draft}
           onChange={e => setDraft(e.target.value)} />
+        {agent && <NativeSelect aria-label="Run source" value={filters.source}
+          onChange={e => change({ ...filters, source: e.target.value })}>
+          <NativeSelectOption value="">All sources</NativeSelectOption>
+          {["Slack","Web","Workflow"].map(source => <NativeSelectOption key={source} value={source}>{source}</NativeSelectOption>)}
+        </NativeSelect>}
         <NativeSelect aria-label="Run status" value={filters.status}
           onChange={e => change({ ...filters, status: e.target.value, id: draft.trim() })}>
           <NativeSelectOption value="">All statuses</NativeSelectOption>
@@ -83,7 +105,7 @@ export function ComponentRuns({ scope, detail }: { scope: string; detail: Detail
           <div className="inspect-table">
             <table>
               <thead><tr><th>Created</th><th>Run ID</th><th>Status</th>
-                <th>Duration</th><th>{agent ? "Workflow" : "Agent"}</th><th>Source</th><th /></tr></thead>
+                <th>Duration</th><th>{agent ? "Run summary" : "Agent"}</th><th>Source</th><th /></tr></thead>
               <tbody>
                 {page.runs.map(run => (
                   <tr key={run.id} onClick={() => select(run.id)}>
@@ -91,7 +113,7 @@ export function ComponentRuns({ scope, detail }: { scope: string; detail: Detail
                     <td><button onClick={() => select(run.id)} title={run.id}>{run.id}</button></td>
                     <td><Status run={run} /></td>
                     <td>{duration(run.duration_ms)}</td>
-                    <td>{(agent ? run.workflow : run.agent) || "—"}</td>
+                    <td>{agent ? <div className="run-summary">{runContext(run)}</div> : run.agent || "—"}</td>
                     <td>{run.source || "—"}</td><td><ChevronRight size={16} /></td>
                   </tr>
                 ))}
